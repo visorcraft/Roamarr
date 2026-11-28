@@ -305,6 +305,19 @@ test('ntfy server URL and topic validation', () => {
 	expect(isValidNtfyTopic('')).toBe(false);
 });
 
+test.each([
+	'https://localhost',
+	'https://127.0.0.1',
+	'https://169.254.169.254',
+	'https://10.0.0.1',
+	'https://[::1]',
+	'https://[fd00::1]',
+	'https://metadata.google.internal',
+	'https://nas.local'
+])('ntfy server URL validation rejects %s', (url) => {
+	expect(isValidNtfyServerUrl(url)).toBe(false);
+});
+
 test('POSTs to the default ntfy server when only a topic is configured', async () => {
 	const u = makeUser({ email: 'n1@x.c', display_name: 'N1' });
 	updateSettings({ webhookUrl: null, ntfyServerUrl: null, ntfyTopic: 'roamarr-alerts', ntfyToken: null });
@@ -357,6 +370,28 @@ test('skips ntfy when the user disabled the channel or the topic is invalid', as
 
 	// Clean up so no later suite in this process sees a configured topic.
 	updateSettings({ ntfyTopic: null });
+});
+
+test.each([
+	['https://169.254.169.254', { address: '93.184.216.34', family: 4 }],
+	['https://ntfy.example.com', { address: '127.0.0.1', family: 4 }],
+	['https://ntfy.example.com', { address: '169.254.169.254', family: 4 }],
+	['https://ntfy.example.com', { address: 'fd00::1', family: 6 }],
+	['https://ntfy.example.com', null]
+] as const)('skips ntfy delivery to %s with DNS result %j', async (ntfyServerUrl, resolved) => {
+	setWebhookDnsLookupForTests(async () => {
+		if (!resolved) throw new Error('DNS failure');
+		return [resolved];
+	});
+	const u = makeUser();
+	updateSettings({ webhookUrl: null, ntfyServerUrl, ntfyTopic: 'secure-topic', ntfyToken: encrypt('tk_secret') });
+	try {
+		const before = fetches.length;
+		await deliver(Number(u.id), { title: 'T', body: 'B' });
+		expect(fetches.length).toBe(before);
+	} finally {
+		updateSettings({ ntfyServerUrl: null, ntfyTopic: null, ntfyToken: null });
+	}
 });
 
 test('webhook URL validation blocks special-use hostnames and reserved ranges', () => {

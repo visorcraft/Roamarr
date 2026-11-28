@@ -184,18 +184,13 @@ export async function isAllowedWebhookTarget(urlString: string): Promise<boolean
 	return addrs.every((a) => !isPrivateOrLocalHostname(a.address));
 }
 
-/** ntfy server base URL: https only, no embedded credentials. Self-hosted
- * servers on private addresses are allowed (admin-configured, like SMTP). */
+/** ntfy requires HTTPS in addition to the webhook URL restrictions. */
 export function isValidNtfyServerUrl(urlString: string): boolean {
-	let url: URL;
 	try {
-		url = new URL(urlString);
+		return new URL(urlString).protocol === 'https:' && isAllowedWebhookUrl(urlString);
 	} catch {
 		return false;
 	}
-	if (url.protocol !== 'https:') return false;
-	if (url.username || url.password) return false;
-	return true;
 }
 
 /** ntfy topics are letters, digits, dashes and underscores, up to 64 chars. */
@@ -314,6 +309,7 @@ const ntfyChannel: Channel = {
 		if (!s.ntfyTopic || !isValidNtfyTopic(s.ntfyTopic)) return;
 		const server = (s.ntfyServerUrl || DEFAULT_NTFY_SERVER_URL).replace(/\/+$/, '');
 		if (!isValidNtfyServerUrl(server)) return;
+		if (!(await isAllowedWebhookTarget(server))) return;
 		const headers: Record<string, string> = {
 			Title: msg.title,
 			Tags: 'airplane'

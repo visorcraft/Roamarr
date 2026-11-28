@@ -143,7 +143,7 @@ function swapDirectory(target: string, source: string): void {
 		renameSync(sourcePath, targetPath);
 	} catch (err) {
 		// Cross-device or unexpected rename failure: copy instead.
-		cpSync(sourcePath, targetPath, { recursive: true, force: true, dereference: true });
+		cpSync(sourcePath, targetPath, { recursive: true, force: true });
 		rmSync(sourcePath, { recursive: true, force: true });
 	}
 }

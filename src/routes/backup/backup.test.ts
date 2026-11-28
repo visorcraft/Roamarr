@@ -3,9 +3,10 @@ import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createGunzip } from 'node:zlib';
+import { createGunzip, createGzip } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 import tar from 'tar-fs';
+import { pack, type Header } from 'tar-stream';
 import { KitDatabase } from '@visorcraft/mongreldb-kit';
 import { schema as kitSchema } from '$lib/server/db/mongrelSchema';
 import { migrations as kitMigrations } from '$lib/server/db/mongrelMigrations/0001_initial';
@@ -66,7 +67,6 @@ async function createBackupArchive(dbDir: string, attachmentsDir?: string): Prom
 		}
 	}
 
-	const { createGzip } = await import('node:zlib');
 	await pipeline(tar.pack(parent, { entries }), createGzip(), createWriteStream(archivePath));
 	return archivePath;
 }
@@ -173,6 +173,47 @@ test('restore rejects an invalid archive', async () => {
 		getClientAddress: () => '127.0.0.1'
 	} as any);
 	expect(result?.status).toBe(400);
+});
+
+test.each<{ label: string; entry: Partial<Header> & Pick<Header, 'name'> }>([
+	{ label: 'a symlink', entry: { name: 'symbolic', type: 'symlink', linkname: 'regular.txt' } },
+	{ label: 'a hardlink', entry: { name: 'hard', type: 'link', linkname: 'regular.txt' } },
+	{ label: 'a FIFO', entry: { name: 'pipe', type: 'fifo' } },
+	{ label: 'a character device', entry: { name: 'char', type: 'character-device' } },
+	{ label: 'a block device', entry: { name: 'block', type: 'block-device' } },
+	{ label: 'a contiguous file', entry: { name: 'contiguous', type: 'contiguous-file' } },
+	{ label: 'parent traversal', entry: { name: '../escape.txt' } },
+	{ label: 'backslash traversal', entry: { name: '..\\escape.txt' } },
+	{ label: 'an absolute path', entry: { name: '/escape.txt' } },
+	{ label: 'a leading backslash', entry: { name: '\\escape.txt' } },
+	{ label: 'a drive letter', entry: { name: 'C:escape.txt' } },
+	{ label: 'a NUL byte in a PAX path', entry: { name: 'invalid\0name', pax: {} } },
+	{ label: 'the extraction root', entry: { name: '.', type: 'directory' } }
+])('restore rejects $label and cleans up the extraction tree', async ({ entry }) => {
+	const dbDir = join(testRoot, 'roamarr-db');
+	process.env.DATABASE_PATH = dbDir;
+	const archivePath = join(testRoot, 'invalid-entry.tar.gz');
+	const archive = pack();
+	archive.entry({ name: 'regular.txt' }, 'regular file');
+	const name = entry.name.startsWith('/') ? join(testRoot, entry.name) : entry.name;
+	if (!entry.type || entry.type === 'contiguous-file') archive.entry({ ...entry, name }, 'file data');
+	else archive.entry({ ...entry, name });
+	archive.finalize();
+	await pipeline(archive, createGzip(), createWriteStream(archivePath));
+
+	const form = new FormData();
+	form.append('file', fileFrom(archivePath, 'invalid-entry.mongreldb.tar.gz'));
+	const result = await actions.restore({
+		locals: adminLocals(),
+		request: new Request('http://localhost/backup', { method: 'POST', body: form }),
+		cookies: { set: vi.fn() },
+		getClientAddress: () => '127.0.0.1'
+	} as any);
+
+	expect(result).toMatchObject({ status: 400, data: { error: 'Restore failed' } });
+	expect(existsSync(getRestoreMarkerPath(dbDir))).toBe(false);
+	expect(readdirSync(testRoot).filter((name) => name.startsWith('.roamarr-restore-'))).toEqual([]);
+	expect(existsSync(join(testRoot, 'escape.txt'))).toBe(false);
 });
 
 test('restore rejects oversized archives before extracting when a cap is set', async () => {

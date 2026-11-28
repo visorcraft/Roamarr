@@ -1,6 +1,6 @@
 import { fail, redirect, type Actions } from '@sveltejs/kit';
-import { createReadStream, createWriteStream, mkdtempSync, rmSync, unlinkSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { createReadStream, createWriteStream, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createGunzip } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
@@ -18,7 +18,7 @@ import {
 } from '$lib/server/restore';
 import { updateSettings } from '$lib/server/settings';
 import { autoBackupStatus } from '$lib/server/autoBackup';
-import tar from 'tar-fs';
+import { extract } from 'tar-stream';
 import type { PageServerLoad } from './$types';
 
 function userFacingError(e: unknown, fallback: string): string {
@@ -42,6 +42,47 @@ function maxRestoreBytes(): number | null {
 
 function isBackupFilename(name: string): boolean {
 	return ALLOWED_BACKUP_EXTENSIONS.some((ext) => name.endsWith(ext));
+}
+
+async function extractRestoreArchive(archivePath: string, extractRoot: string): Promise<void> {
+	const root = resolve(extractRoot);
+	const archive = extract();
+	let pendingWrite: Promise<void> | undefined;
+	archive.on('entry', ({ name, type, size }, stream, next) => {
+		if (type !== 'file' && type !== 'directory') {
+			return next(new Error('Unsupported backup archive entry type'));
+		}
+		const destination = resolve(root, name);
+		if (
+			name.includes('\0') ||
+			/^[/\\]/.test(name) ||
+			name.split(/[/\\]/).some((segment) => segment === '..' || /^[a-z]:/i.test(segment)) ||
+			!destination.startsWith(root + sep)
+		) {
+			return next(new Error('Invalid backup archive entry path'));
+		}
+
+		try {
+			if (type === 'directory') {
+				if (size !== 0) return next(new Error('Invalid backup archive directory size'));
+				mkdirSync(destination, { recursive: true, mode: 0o700 });
+				stream.resume();
+				return next();
+			}
+			mkdirSync(dirname(destination), { recursive: true, mode: 0o700 });
+			pendingWrite = pipeline(stream, createWriteStream(destination, { flags: 'wx', mode: 0o600 }));
+			void pendingWrite.then(() => next(), next);
+		} catch (error) {
+			next(error as Error);
+		}
+	});
+
+	try {
+		await pipeline(createReadStream(archivePath), createGunzip(), archive);
+	} finally {
+		// Wait for the file stream to close before the caller removes the extraction tree.
+		await pendingWrite;
+	}
 }
 
 export const load: PageServerLoad = ({ locals }) => {
@@ -91,16 +132,16 @@ export const actions: Actions = {
 
 		const dbPath = resolve(getDatabasePath());
 		const dbParent = dirname(dbPath);
-		const archivePath = join(tmpdir(), `roamarr-restore-${Date.now()}.tar.gz`);
 		const extractRoot = mkdtempSync(join(dbParent, '.roamarr-restore-'));
+		let uploadRoot: string | undefined;
 		let markerWritten = false;
 
 		try {
-			// Stream the upload straight to disk instead of materializing the
-			// archive on the heap.
+			uploadRoot = mkdtempSync(join(tmpdir(), 'roamarr-restore-'));
+			const archivePath = join(uploadRoot, 'backup.tar.gz');
 			await pipeline(Readable.fromWeb(file.stream() as any), createWriteStream(archivePath));
 
-			await pipeline(createReadStream(archivePath), createGunzip(), tar.extract(extractRoot));
+			await extractRestoreArchive(archivePath, extractRoot);
 
 			const restoredDbPath = findMongrelDbDirectory(extractRoot);
 			if (!restoredDbPath) {
@@ -130,9 +171,11 @@ export const actions: Actions = {
 			console.error('Restore failed:', original);
 			return fail(400, { error: userFacingError(e, 'Restore failed') });
 		} finally {
-			try {
-				unlinkSync(archivePath);
-			} catch {}
+			if (uploadRoot) {
+				try {
+					rmSync(uploadRoot, { recursive: true, force: true });
+				} catch {}
+			}
 			// When the marker was not written (validation failure, extract error,
 			// etc.) the extraction tree is dead weight next to the live database and
 			// must come down now. When the marker WAS written, applyPendingRestore

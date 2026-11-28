@@ -151,3 +151,19 @@ test('backup and ntfy validation rejects out-of-range or malformed values', asyn
 		ntfyTopic: before.ntfyTopic
 	});
 });
+
+test('omitted numeric lead/poll settings keep current values and invalid values return 400', async () => {
+	const admin = makeKitUser({ id: 205n, email: 'admin8@example.com', password_hash: 'secret', display_name: 'Admin', role: 'admin' });
+	updateSettings({ defaultFlightCheckinLeadHours: 36, defaultDocumentExpiryLeadDays: 45, emailPollIntervalMinutes: 15 });
+	const saved = await POST(settingsEvent(admin, {
+		defaultFlightCheckinLeadHours: undefined, defaultDocumentExpiryLeadDays: undefined, emailPollIntervalMinutes: undefined
+	})) as Response;
+	expect(saved.status).toBe(200);
+	const current = getSettings();
+	expect(current.defaultFlightCheckinLeadHours).toBe(36);
+	expect(current.defaultDocumentExpiryLeadDays).toBe(45);
+	expect(current.emailPollIntervalMinutes).toBe(15);
+	await expect(POST(settingsEvent(admin, { defaultFlightCheckinLeadHours: 'nope' }))).rejects.toMatchObject({ status: 400 });
+	await expect(POST(settingsEvent(admin, { defaultDocumentExpiryLeadDays: 0 }))).rejects.toMatchObject({ status: 400 });
+	await expect(POST(settingsEvent(admin, { emailPollIntervalMinutes: -5 }))).rejects.toMatchObject({ status: 400 });
+});

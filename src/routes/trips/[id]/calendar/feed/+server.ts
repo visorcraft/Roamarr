@@ -44,7 +44,8 @@ export const GET: RequestHandler = ({ params, url, getClientAddress }) => {
 	return new Response(calendar, {
 		headers: {
 			'Content-Type': 'text/calendar; charset=utf-8',
-			'Content-Disposition': `attachment; filename="roamarr-trip-${tripId}.ics"`
+			'Content-Disposition': `attachment; filename="roamarr-trip-${tripId}.ics"`,
+			'Cache-Control': 'private, no-store'
 		}
 	});
 };

@@ -30,6 +30,7 @@ test('GET returns an ICS calendar for a valid trip and token', () => {
 	const res = GET(event(t.id, 'cal-tok-1', '1.2.3.4')) as Response;
 	expect(res.status).toBe(200);
 	expect(res.headers.get('Content-Type')).toContain('text/calendar');
+	expect(res.headers.get('Cache-Control')).toBe('private, no-store');
 });
 
 test('GET is rate limited after many requests from the same IP', () => {

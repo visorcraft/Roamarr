@@ -78,13 +78,21 @@ export const POST: RequestHandler = async ({ request, locals, url, getClientAddr
 		if (backupIntervalHours !== undefined && (!Number.isInteger(backupIntervalHours) || backupIntervalHours < 1 || backupIntervalHours > 720)) throw error(400, 'Backup interval must be an integer between 1 and 720 hours');
 		const backupRetentionCount = body.backupRetentionCount === undefined ? undefined : Number(body.backupRetentionCount);
 		if (backupRetentionCount !== undefined && (!Number.isInteger(backupRetentionCount) || backupRetentionCount < 1 || backupRetentionCount > 100)) throw error(400, 'Retention must be an integer between 1 and 100 backups');
+		const defaultFlightCheckinLeadHours = body.defaultFlightCheckinLeadHours === undefined ? current.defaultFlightCheckinLeadHours : Number(body.defaultFlightCheckinLeadHours);
+		if (!Number.isInteger(defaultFlightCheckinLeadHours) || defaultFlightCheckinLeadHours < 1 || defaultFlightCheckinLeadHours > 720) throw error(400, 'Flight check-in lead hours must be an integer between 1 and 720');
+		const defaultDocumentExpiryLeadDays = body.defaultDocumentExpiryLeadDays === undefined ? current.defaultDocumentExpiryLeadDays : Number(body.defaultDocumentExpiryLeadDays);
+		if (!Number.isInteger(defaultDocumentExpiryLeadDays) || defaultDocumentExpiryLeadDays < 1 || defaultDocumentExpiryLeadDays > 3650) throw error(400, 'Document expiry lead days must be an integer between 1 and 3650');
+		const defaultMailHoldLeadDays = body.defaultMailHoldLeadDays != null ? Number(body.defaultMailHoldLeadDays) : undefined;
+		if (defaultMailHoldLeadDays !== undefined && (!Number.isInteger(defaultMailHoldLeadDays) || defaultMailHoldLeadDays < 1 || defaultMailHoldLeadDays > 365)) throw error(400, 'Mail hold lead days must be an integer between 1 and 365');
+		const emailPollIntervalMinutes = body.emailPollIntervalMinutes === undefined ? current.emailPollIntervalMinutes : Number(body.emailPollIntervalMinutes);
+		if (!Number.isInteger(emailPollIntervalMinutes) || emailPollIntervalMinutes < 1 || emailPollIntervalMinutes > 1440) throw error(400, 'Email poll interval must be an integer between 1 and 1440 minutes');
 		_saveAdminSettings(admin.id, {
 			instanceName: String(body.instanceName ?? 'Roamarr'), allowRegistration: body.allowRegistration === true,
 			defaultTimezone: String(body.defaultTimezone ?? 'UTC'), defaultCurrency: String(body.defaultCurrency ?? 'USD'),
 			defaultDateFormat: String(body.defaultDateFormat ?? 'yyyy-MM-dd'), defaultDatetimeFormat: String(body.defaultDatetimeFormat ?? 'yyyy-MM-dd h:mm a'),
-			defaultFlightCheckinLeadHours: Number(body.defaultFlightCheckinLeadHours), defaultDocumentExpiryLeadDays: Number(body.defaultDocumentExpiryLeadDays),
-			...(body.defaultMailHoldLeadDays != null ? { defaultMailHoldLeadDays: Number(body.defaultMailHoldLeadDays) } : {}),
-			emailPollIntervalMinutes: Number(body.emailPollIntervalMinutes), sessionCookieSameSite: body.sessionCookieSameSite === 'strict' ? 'strict' : 'lax',
+			defaultFlightCheckinLeadHours, defaultDocumentExpiryLeadDays,
+			...(defaultMailHoldLeadDays !== undefined ? { defaultMailHoldLeadDays } : {}),
+			emailPollIntervalMinutes, sessionCookieSameSite: body.sessionCookieSameSite === 'strict' ? 'strict' : 'lax',
 			webhookUrl: String(body.webhookUrl ?? ''),
 			ntfyServerUrl, ntfyTopic,
 			ntfyToken: typeof body.ntfyToken === 'string' && body.ntfyToken ? body.ntfyToken : body.clearNtfyToken === true || body.ntfyToken === null ? null : undefined,

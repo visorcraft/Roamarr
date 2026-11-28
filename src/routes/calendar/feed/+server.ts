@@ -76,7 +76,8 @@ export const GET: RequestHandler = ({ url, getClientAddress }) => {
 	return new Response(calendar, {
 		headers: {
 			'Content-Type': 'text/calendar; charset=utf-8',
-			'Content-Disposition': 'attachment; filename="roamarr-calendar.ics"'
+			'Content-Disposition': 'attachment; filename="roamarr-calendar.ics"',
+			'Cache-Control': 'private, no-store'
 		}
 	});
 };

@@ -8,6 +8,7 @@ import { deleteClient, listClients, listUserTokens, revokeTokenByIdForUser } fro
 import { logAudit } from '$lib/server/audit';
 import { nowIso } from '$lib/server/tz';
 import { _changeEmail } from '$lib/server/profileActions';
+import { checkRateLimit } from '$lib/server/rateLimit';
 
 export const GET: RequestHandler = ({ locals }) => {
 	const user = requireUser(locals), setup = generateSecret(user.email);
@@ -18,11 +19,15 @@ export const GET: RequestHandler = ({ locals }) => {
 	});
 };
 
-export const POST: RequestHandler = async ({ request, locals }) => {
+export const POST: RequestHandler = async ({ request, locals, getClientAddress }) => {
 	const user = requireUser(locals), body = await request.json().catch(() => { throw error(400, 'Invalid JSON'); }) as Record<string, unknown>, action = String(body.action ?? '');
+	let ip = 'unknown'; try { ip = getClientAddress?.() ?? 'unknown'; } catch { /* ignore */ }
+	if (['password', 'email', 'enable-2fa', 'disable-2fa', 'regenerate-codes'].includes(action)) { const limit = checkRateLimit(ip, `mobile-security:${action}`); if (!limit.allowed) throw error(429, 'Too many requests'); }
 	if (action === 'password') {
 		if (!(await verifyPassword(user.passwordHash, String(body.oldPassword ?? '')))) throw error(401, 'Current password is incorrect');
 		const next = String(body.newPassword ?? ''); if (next !== String(body.confirmPassword ?? '')) throw error(400, 'New passwords do not match');
+		if (next.length < 8) throw error(400, 'Password must be at least 8 characters');
+		if (Buffer.byteLength(next, 'utf8') > 1024) throw error(400, 'Password is too long');
 		usersRepo.updateUser(user.id, { password_hash: await hashPassword(next) }); invalidateAllSessions(user.id); logAudit(user.id, 'password_change', 'user', user.id); return json({ ok: true });
 	}
 	if (action === 'email') { await _changeEmail(user.id, { currentPassword: String(body.currentPassword ?? ''), newEmail: String(body.newEmail ?? ''), confirmEmail: String(body.confirmEmail ?? '') }); return json({ ok: true }); }

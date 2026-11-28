@@ -50,6 +50,7 @@ test('GET returns an ICS calendar for a valid user token', () => {
 	expect(res.status).toBe(200);
 	expect(res.headers.get('Content-Type')).toContain('text/calendar');
 	expect(res.headers.get('Content-Disposition')).toBe('attachment; filename="roamarr-calendar.ics"');
+	expect(res.headers.get('Cache-Control')).toBe('private, no-store');
 });
 
 test('GET aggregates owned and shared trips', () => {

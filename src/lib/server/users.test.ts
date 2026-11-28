@@ -16,7 +16,7 @@ vi.mock('./notify', () => ({
 import { createHash } from 'node:crypto';
 import { eq } from '@visorcraft/mongreldb-kit';
 import { hashPassword, verifyPassword } from './auth';
-import { users, sessions } from './db/mongrelSchema';
+import { users, sessions, oauthTokens } from './db/mongrelSchema';
 import { makeKitUser } from '../../../tests/kitHelpers';
 import { makeSyncedUser } from '../../../tests/helpers';
 import {
@@ -32,6 +32,7 @@ import { deliver } from './notify';
 const tokenHash = (token: string) => createHash('sha256').update(token).digest('hex');
 
 beforeEach(() => {
+	ctx.kit.deleteFrom(oauthTokens).executeSync();
 	ctx.kit.deleteFrom(sessions).executeSync();
 	ctx.kit.deleteFrom(users).executeSync();
 	vi.mocked(deliver).mockClear();
@@ -166,4 +167,42 @@ test('adminSendPasswordReset sends a reset notification', async () => {
 	await adminSendPasswordReset(Number(target.id), 'https://roamarr.test');
 	expect(vi.mocked(deliver)).toHaveBeenCalledOnce();
 	expect(vi.mocked(deliver).mock.calls[0][1].link).toMatch(/^https:\/\/roamarr\.test\/reset-password\//);
+});
+
+test('adminUpdateUser invalidates sessions and revokes OAuth tokens when disabling a user', async () => {
+	const admin = makeSyncedUser(ctx.kit, { email: 'admin@x.c', passwordHash: 'x', displayName: 'Admin', role: 'admin' });
+	const target = ctx.kit
+		.insertInto(users)
+		.values({ email: 'target@x.c', password_hash: 'x', display_name: 'T', role: 'user' } as never)
+		.executeSync();
+	ctx.kit.insertInto(sessions).values({ token_hash: 'abc', user_id: BigInt(target.id), expires_at: '2099-01-01T00:00:00.000Z' } as never).executeSync();
+	ctx.kit.insertInto(oauthTokens).values({ access_token_hash: 'h1', client_id: 'c1', user_id: BigInt(target.id), scopes: '["trips:read"]', expires_at: '2099-01-01T00:00:00.000Z', revoked_at: null } as never).executeSync();
+
+	await adminUpdateUser(admin.id, Number(target.id), {
+		displayName: 'T',
+		email: 'target@x.c',
+		role: 'user',
+		disabled: true,
+		mustResetPassword: false
+	});
+
+	expect(ctx.kit.selectFrom(sessions).where(eq(sessions.user_id, BigInt(target.id))).executeSync()).toHaveLength(0);
+	const token = ctx.kit.selectFrom(oauthTokens).where(eq(oauthTokens.user_id, BigInt(target.id))).executeSync()[0]!;
+	expect(token.revoked_at).toBeTruthy();
+});
+
+test('adminUpdateUser invalidates sessions when demoting an admin', async () => {
+	const admin = makeSyncedUser(ctx.kit, { email: 'admin@x.c', passwordHash: 'x', displayName: 'Admin', role: 'admin' });
+	const second = makeSyncedUser(ctx.kit, { email: 'second@x.c', passwordHash: 'x', displayName: 'Second', role: 'admin' });
+	ctx.kit.insertInto(sessions).values({ token_hash: 'abc', user_id: BigInt(second.id), expires_at: '2099-01-01T00:00:00.000Z' } as never).executeSync();
+
+	await adminUpdateUser(admin.id, Number(second.id), {
+		displayName: 'Second',
+		email: 'second@x.c',
+		role: 'user',
+		disabled: false,
+		mustResetPassword: false
+	});
+
+	expect(ctx.kit.selectFrom(sessions).where(eq(sessions.user_id, BigInt(second.id))).executeSync()).toHaveLength(0);
 });

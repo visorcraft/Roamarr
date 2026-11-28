@@ -179,9 +179,13 @@ export async function adminUpdateUser(
 		passwordChanged = true;
 	}
 
+	const disabledNow = input.disabled && !target.disabled;
+	const demotedAdmin = target.role === 'admin' && input.role !== 'admin';
+
 	usersRepo.updateUser(userId, patch);
 
-	if (passwordChanged) invalidateAllSessions(userId);
+	if (passwordChanged || disabledNow || demotedAdmin) invalidateAllSessions(userId);
+	if (disabledNow) revokeTokensForUser(userId);
 
 	logAudit(actorId, 'user_update', 'user', userId, {
 		changed: Object.keys(patch),

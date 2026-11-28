@@ -18,7 +18,7 @@ import {
 } from './config';
 import { embedText, ensureEmbeddingModel, unloadEmbeddingModel } from './model';
 import { getSettings, updateSettings } from '../repositories/settingsRepo';
-import { canView } from '../sharing';
+import { canView, canViewDetails } from '../sharing';
 import * as tripsRepo from '../repositories/tripsRepo';
 import * as segmentsRepo from '../repositories/segmentsRepo';
 
@@ -373,16 +373,27 @@ export async function semanticSearch(
 		const key = `${entityType}:${entityId}`;
 		if (seen.has(key)) continue;
 
+		let safeBody = row.body as string;
 		let tripId: number | undefined;
 		if (entityType === 'trip') {
 			const trip = tripsRepo.getTripById(entityId);
 			if (!trip || !canView(userId, trip)) continue;
+			if (!canViewDetails(userId, trip)) {
+				safeBody = [trip.destination, trip.destinationCityName, trip.destinationCountryCode, trip.status]
+					.filter(Boolean)
+					.join(' ');
+			}
 			tripId = entityId;
 		} else if (entityType === 'segment') {
 			const seg = segmentsRepo.getSegmentById(entityId);
 			if (!seg) continue;
 			const trip = tripsRepo.getTripById(seg.tripId);
 			if (!trip || !canView(userId, trip)) continue;
+			if (!canViewDetails(userId, trip)) {
+				safeBody = [seg.type, seg.location, seg.cityName, seg.countryCode, seg.venue]
+					.filter(Boolean)
+					.join(' ');
+			}
 			tripId = seg.tripId;
 		} else if (entityType === 'place') {
 			// Saved places are owner-only (no sharing), so ownership is the whole check.
@@ -402,7 +413,7 @@ export async function semanticSearch(
 			entityId,
 			ownerId: Number(row.owner_id),
 			title: row.title as string,
-			body: row.body as string,
+			body: safeBody,
 			href: row.href as string,
 			...(tripId !== undefined ? { tripId } : {})
 		});

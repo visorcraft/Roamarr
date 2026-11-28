@@ -252,3 +252,43 @@ test('globalSearch hydrates active owned & shared trips in ANN order without lis
 	const expected = hitTripIds.filter((id) => id !== archivedTrip.id);
 	expect(ids).toEqual(expected);
 });
+
+test('semanticSearch redacts private trip notes and segment confirmation numbers for view-only shared users', async () => {
+	const owner = makeUser(db(), { email: 'emb-redact-owner@x.c' });
+	const viewer = makeUser(db(), { email: 'emb-redact-viewer@x.c' });
+
+	const trip = makeTrip(db(), owner.id, {
+		name: 'Lisbon Shared',
+		destinationCityName: 'Lisbon',
+		notes: 'SECRET-TRIP-NOTE-777'
+	});
+	const seg = makeSegment(db(), trip.id, {
+		title: 'TAP Flight',
+		location: 'LIS',
+		confirmationNumber: 'CONF-SECRET-999'
+	});
+
+	tripsRepo.createShare({
+		tripId: trip.id,
+		sharedWithUserId: viewer.id,
+		permission: 'read',
+		showDetails: false
+	});
+
+	await enableEmbeddings();
+
+	const viewerHits = await semanticSearch(viewer.id, 'lisbon tap flight', 20);
+	expect(viewerHits.some((h) => h.entityType === 'trip' && h.entityId === trip.id)).toBe(true);
+	expect(viewerHits.some((h) => h.entityType === 'segment' && h.entityId === seg.id)).toBe(true);
+	for (const hit of viewerHits) {
+		expect(JSON.stringify(hit)).not.toContain('SECRET-TRIP-NOTE-777');
+		expect(JSON.stringify(hit)).not.toContain('CONF-SECRET-999');
+	}
+
+	const ownerHits = await semanticSearch(owner.id, 'lisbon tap flight', 20);
+	expect(ownerHits.some((h) => h.entityType === 'trip' && h.entityId === trip.id)).toBe(true);
+	expect(ownerHits.some((h) => h.entityType === 'segment' && h.entityId === seg.id)).toBe(true);
+	const ownerBody = JSON.stringify(ownerHits);
+	expect(ownerBody).toContain('SECRET-TRIP-NOTE-777');
+	expect(ownerBody).toContain('CONF-SECRET-999');
+});

@@ -23,7 +23,8 @@ import {
 	regenerateBackupCodes,
 	verifyTwoFactor,
 	createPendingCookie,
-	verifyPendingCookie
+	verifyPendingCookie,
+	resetTotpReplayCacheForTests
 } from './twoFactor';
 import { makeUser } from '../../../tests/helpers';
 
@@ -43,6 +44,7 @@ describe('twoFactor', () => {
 	let userId: number;
 
 	beforeEach(() => {
+		resetTotpReplayCacheForTests();
 		ctx.kit.deleteFrom(userTwoFactor).executeSync();
 		ctx.kit.deleteFrom(twoFactorBackupCodes).executeSync();
 		const u = makeUser(ctx.kit);
@@ -203,5 +205,19 @@ describe('twoFactor', () => {
 		const cookie = createPendingCookie(userId, '1.1.1.1', 'Mozilla/5.0');
 		const legacy = cookie.value.split('.').slice(0, 4).join('.');
 		expect(verifyPendingCookie(legacy, '1.1.1.1', 'Mozilla/5.0')).toBeNull();
+	});
+
+	test('verifyTwoFactor rejects replaying the same TOTP token within the same time step', () => {
+		const setup = generateSecret('u@e.com');
+		enableTwoFactor(userId, setup.secret, validToken(setup.secret));
+		const token = validToken(setup.secret);
+
+		expect(verifyTwoFactor(userId, token)).toBe(true);
+		expect(verifyTwoFactor(userId, token)).toBe(false);
+
+		const otherUser = makeUser(ctx.kit);
+		const otherSetup = generateSecret('other@e.com');
+		enableTwoFactor(otherUser.id, otherSetup.secret, validToken(otherSetup.secret));
+		expect(verifyTwoFactor(otherUser.id, validToken(otherSetup.secret))).toBe(true);
 	});
 });

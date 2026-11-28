@@ -26,6 +26,10 @@ import { nowIso } from './tz';
 const ISSUER = 'Roamarr';
 const BACKUP_CODE_COUNT = 10;
 const BACKUP_CODE_BYTES = 4;
+const TOTP_PERIOD_SEC = 30;
+const TOTP_REPLAY_TTL_MS = 90_000;
+const MAX_TOTP_REPLAY_ENTRIES = 10_000;
+const usedTotpSteps = new Map<string, number>();
 
 export interface TwoFactorState {
 	enabled: boolean;
@@ -54,16 +58,41 @@ export function generateSecret(email: string): TwoFactorSetup {
 	};
 }
 
-export function verifyTotp(secretBase32: string, token: string, window = 1): boolean {
+function validateTotpDelta(secretBase32: string, token: string, window = 1): number | null {
 	const totp = new OTPAuth.TOTP({
 		issuer: ISSUER,
 		algorithm: 'SHA1',
 		digits: 6,
-		period: 30,
+		period: TOTP_PERIOD_SEC,
 		secret: OTPAuth.Secret.fromBase32(secretBase32)
 	});
-	const delta = totp.validate({ token: token.replace(/\s/g, ''), window });
-	return delta !== null;
+	return totp.validate({ token: token.replace(/\s/g, ''), window });
+}
+
+export function verifyTotp(secretBase32: string, token: string, window = 1): boolean {
+	return validateTotpDelta(secretBase32, token, window) !== null;
+}
+
+function consumeTotpStep(userId: number, delta: number, nowMs = Date.now()): boolean {
+	const step = Math.floor(nowMs / (TOTP_PERIOD_SEC * 1000)) + delta;
+	const key = `${userId}:${step}`;
+	if (usedTotpSteps.size >= MAX_TOTP_REPLAY_ENTRIES) {
+		for (const [k, exp] of usedTotpSteps) {
+			if (exp <= nowMs) usedTotpSteps.delete(k);
+		}
+		if (usedTotpSteps.size >= MAX_TOTP_REPLAY_ENTRIES) {
+			const oldest = usedTotpSteps.keys().next().value;
+			if (oldest !== undefined) usedTotpSteps.delete(oldest);
+		}
+	}
+	const exp = usedTotpSteps.get(key);
+	if (exp !== undefined && exp > nowMs) return false;
+	usedTotpSteps.set(key, nowMs + TOTP_REPLAY_TTL_MS);
+	return true;
+}
+
+export function resetTotpReplayCacheForTests(): void {
+	usedTotpSteps.clear();
 }
 
 function hashBackupCode(code: string): string {
@@ -311,7 +340,9 @@ export function verifyTwoFactor(userId: number, code: string): boolean {
 
 	const trimmed = code.trim();
 	if (/^\d{6}$/.test(trimmed)) {
-		return verifyTotp(secret, trimmed);
+		const delta = validateTotpDelta(secret, trimmed);
+		if (delta === null) return false;
+		return consumeTotpStep(userId, delta);
 	}
 
 	const normalized = trimmed.toLowerCase();
@@ -355,6 +386,10 @@ export function verifyTwoFactor(userId: number, code: string): boolean {
 
 		const tfRowJs = kit.nativeDb.table('user_two_factor').getByPkInt64(BigInt(userId));
 		if (!tfRowJs) return;
+		const countColId = userTwoFactor.columns.find((col) => col.name === 'backup_codes_count')!.id;
+		const countCell = tfRowJs.cells.find((c) => c.columnId === countColId);
+		const currentCount = typeof countCell?.int64 === 'bigint' ? countCell.int64 : BigInt(unused.length);
+		const nextCount = currentCount > 0n ? currentCount - 1n : 0n;
 		updateRow(
 			txn,
 			userTwoFactor,
@@ -363,7 +398,7 @@ export function verifyTwoFactor(userId: number, code: string): boolean {
 				secret_encrypted: row.secret_encrypted as string,
 				enabled: true,
 				enabled_at: row.enabled_at as string | null,
-				backup_codes_count: BigInt(unused.length - 1)
+				backup_codes_count: nextCount
 			},
 			tfRowJs.rowId
 		);

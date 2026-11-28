@@ -1,5 +1,5 @@
 import { test, expect, describe, beforeEach, afterEach, vi } from 'vitest';
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -307,5 +307,34 @@ describe('attachmentService', () => {
 		).rejects.toThrow('upload interrupted');
 
 		expect(countFilesRecursively(baseDir)).toBe(0);
+	});
+
+	test('createAttachment rolls back the DB row and staging file if commitAttachment fails', async () => {
+		const original = repo.createAttachment;
+		const spy = vi.spyOn(repo, 'createAttachment').mockImplementation((input) => {
+			const row = original(input);
+			const finalPath = attachmentStorage.attachmentPath(row.storageKey, baseDir);
+			mkdirSync(finalPath, { recursive: true });
+			writeFileSync(path.join(finalPath, 'block'), 'x');
+			return row;
+		});
+
+		try {
+			const file = fileFromString('commit fail', 'commit-fail.pdf', 'application/pdf');
+			await expect(
+				createAttachment({ ownerId: userId, file, context: { kind: 'test' } })
+			).rejects.toThrow();
+
+			const kit = getKit();
+			const rows = kit.selectFrom(attachmentsTable).executeSync();
+			expect(rows).toHaveLength(0);
+
+			const stagingDir = path.join(baseDir, '.staging');
+			if (existsSync(stagingDir)) {
+				expect(countFilesRecursively(stagingDir)).toBe(0);
+			}
+		} finally {
+			spy.mockRestore();
+		}
 	});
 });

@@ -156,7 +156,7 @@ export async function createAttachment(input: CreateAttachmentInput) {
 	const baseDir = getAttachmentsPath();
 	const stageResult = await stageEncryptedAttachment(file.stream(), baseDir);
 
-	let row: repo.AttachmentRecord;
+	let row: repo.AttachmentRecord | null = null;
 	try {
 		row = repo.createAttachment({
 			ownerId,
@@ -168,6 +168,9 @@ export async function createAttachment(input: CreateAttachmentInput) {
 		});
 		await commitAttachment(stageResult.stagingPath, stageResult.finalPath);
 	} catch (e) {
+		if (row !== null) {
+			try { repo.deleteAttachment(row.id); } catch { /* best-effort rollback */ }
+		}
 		await abortAttachment(stageResult.stagingPath);
 		throw e;
 	}

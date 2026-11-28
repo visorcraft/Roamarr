@@ -1,6 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createHash, randomBytes } from 'node:crypto';
-import type { KitDatabase } from '@visorcraft/mongreldb-kit';
+import { eq as kitEq, type KitDatabase } from '@visorcraft/mongreldb-kit';
 
 const ctx = vi.hoisted(() => ({ kit: null as unknown as KitDatabase }));
 vi.mock('$lib/server/db', async () => {
@@ -9,7 +9,7 @@ vi.mock('$lib/server/db', async () => {
 	return ctx;
 });
 
-import { oauthClients, oauthTokens } from './db/mongrelSchema';
+import { oauthClients, oauthCodes, oauthTokens } from './db/mongrelSchema';
 import {
 	createClient,
 	getClient,
@@ -202,6 +202,51 @@ describe('oauth', () => {
 
 		usersRepo.updateUser(userId, { disabled: true });
 		expect(verifyAccessToken(result.accessToken)).toBeNull();
+	});
+
+	test.each([false, true])('rejects code exchange for a disabled user (requires_reauth: %s)', (requiresReauth) => {
+		const { client, plaintextSecret } = newClient();
+		const { verifier, challenge } = pkcePair();
+		const { code } = createAuthorizationCode({
+			userId,
+			clientId: client.clientId,
+			scopes: ['trips:read'],
+			codeChallenge: challenge,
+			redirectUri: client.redirectUris[0]
+		});
+		ctx.kit.updateTable(oauthClients)
+			.set({ requires_reauth: requiresReauth })
+			.where(kitEq(oauthClients.client_id, client.clientId))
+			.executeSync();
+		usersRepo.updateUser(userId, { disabled: true });
+
+		expect(exchangeAuthorizationCode({
+			code,
+			clientId: client.clientId,
+			clientSecret: plaintextSecret,
+			codeVerifier: verifier
+		})).toEqual({ error: 'invalid_grant' });
+		expect(getClient(client.clientId)?.requiresReauth).toBe(requiresReauth);
+		const [stored] = ctx.kit.selectFrom(oauthCodes)
+			.where(kitEq(oauthCodes.client_id, client.clientId))
+			.executeSync();
+		expect(stored.used_at).toBeNull();
+		expect(ctx.kit.selectFrom(oauthTokens).executeSync()).toHaveLength(0);
+	});
+
+	test('rejects refresh for a disabled user without rotating the token', () => {
+		const { client, plaintextSecret, result } = issueTokens();
+		if ('error' in result) throw new Error('exchange failed');
+		usersRepo.updateUser(userId, { disabled: true });
+
+		expect(refreshAccessToken({
+			refreshToken: result.refreshToken,
+			clientId: client.clientId,
+			clientSecret: plaintextSecret
+		})).toEqual({ error: 'invalid_grant' });
+		const tokens = ctx.kit.selectFrom(oauthTokens).executeSync();
+		expect(tokens).toHaveLength(1);
+		expect(tokens[0].revoked_at).toBeNull();
 	});
 
 	test('deleteClient cannot delete another user’s client (IDOR)', () => {

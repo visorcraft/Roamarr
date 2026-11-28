@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { eq as kitEq, and as kitAnd, isNull as kitIsNull, lt as kitLt } from '@visorcraft/mongreldb-kit';
 import { kit } from './db';
 import { oauthClients, oauthCodes, oauthTokens } from './db/mongrelSchema';
@@ -325,9 +325,15 @@ export function createAuthorizationCode(params: {
 	return { code, redirectUri: params.redirectUri };
 }
 
+function safeCompare(actual: string, expected: string): boolean {
+	const actualBytes = Buffer.from(actual);
+	const expectedBytes = Buffer.from(expected);
+	return actualBytes.length === expectedBytes.length && timingSafeEqual(actualBytes, expectedBytes);
+}
+
 function verifyPkce(verifier: string, challenge: string): boolean {
 	const hash = createHash('sha256').update(verifier).digest('base64url');
-	return hash === challenge;
+	return safeCompare(hash, challenge);
 }
 
 // Confidential clients must present their secret at the token endpoint; public
@@ -342,7 +348,8 @@ function authenticateClient(clientId: string, clientSecret: string | null): { ok
 			.selectFrom(oauthClients)
 			.where(kitEq(oauthClients.client_id, clientId))
 			.executeSync()[0];
-		if (stored?.client_secret_hash !== sha256(clientSecret)) return { error: 'invalid_client' };
+		const storedHash = stored?.client_secret_hash;
+		if (!storedHash || !safeCompare(sha256(clientSecret), storedHash)) return { error: 'invalid_client' };
 	}
 	return { ok: true };
 }
@@ -373,6 +380,10 @@ export function exchangeAuthorizationCode(params: {
 	// RFC 6749 §4.1.3: redirect_uri must match the one bound to the code.
 	if (params.redirectUri != null && row.redirect_uri !== params.redirectUri) return { error: 'invalid_grant' };
 
+	const userId = Number(row.user_id);
+	const user = getUserById(userId);
+	if (!user || user.disabled) return { error: 'invalid_grant' };
+
 	const clientAuth = authenticateClient(params.clientId, params.clientSecret);
 	if ('error' in clientAuth) return clientAuth;
 
@@ -395,7 +406,7 @@ export function exchangeAuthorizationCode(params: {
 	const scopes = JSON.parse(row.scopes as string) as Scope[];
 	return issueTokens({
 		clientId: params.clientId,
-		userId: Number(row.user_id),
+		userId,
 		scopes
 	});
 }
@@ -412,6 +423,10 @@ export function refreshAccessToken(params: {
 	if (!row) return { error: 'invalid_grant' };
 	if (row.revoked_at) return { error: 'invalid_grant' };
 	if (row.client_id !== params.clientId) return { error: 'invalid_grant' };
+	const userId = Number(row.user_id);
+	const user = getUserById(userId);
+	if (!user || user.disabled) return { error: 'invalid_grant' };
+
 	const clientAuth = authenticateClient(params.clientId, params.clientSecret ?? null);
 	if ('error' in clientAuth) return clientAuth;
 
@@ -425,7 +440,7 @@ export function refreshAccessToken(params: {
 	const scopes = JSON.parse(row.scopes as string) as Scope[];
 	return issueTokens({
 		clientId: params.clientId,
-		userId: Number(row.user_id),
+		userId,
 		scopes
 	});
 }

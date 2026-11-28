@@ -7,10 +7,18 @@ import {
 	claimDynamicClient,
 	getAvailableScopes,
 	PRIVATE_DETAILS_SCOPE,
-	isClientAllowed
+	isClientAllowed,
+	type Scope
 } from '$lib/server/oauth';
 import { checkRateLimit } from '$lib/server/rateLimit';
 import type { PageServerLoad } from './$types';
+
+function consentScopes(requested: string[], allowed: Scope[], isAdmin: boolean): Scope[] {
+	const available = getAvailableScopes();
+	return validateScopes(requested, allowed).filter(
+		(scope) => available.includes(scope) && (isAdmin || !scope.startsWith('admin:'))
+	);
+}
 
 export const load: PageServerLoad = ({ locals, url, getClientAddress }) => {
 	const limit = checkRateLimit(getClientAddress(), 'oauth_authorize');
@@ -43,9 +51,7 @@ export const load: PageServerLoad = ({ locals, url, getClientAddress }) => {
 	// which silently granted every newly-added scope on subsequent re-auth.
 	// That fallback is gone: a client without explicit scopes can request
 	// nothing, and the consent UI shows the empty list.
-	const allowedScopes = client.scopes;
-	const grantedScopes = validateScopes(requestedScopes, allowedScopes)
-		.filter((requestedScope) => getAvailableScopes().includes(requestedScope));
+	const grantedScopes = consentScopes(requestedScopes, client.scopes, u.role === 'admin');
 
 	return {
 		client,
@@ -67,7 +73,7 @@ export const actions: Actions = {
 		const f = await request.formData();
 		const clientId = String(f.get('client_id') ?? '');
 		const redirectUri = String(f.get('redirect_uri') ?? '');
-		const codeChallenge = String(f.get('code_challenge') ?? '');
+		const codeChallenge = f.get('code_challenge');
 		const state = String(f.get('state') ?? '');
 		// Authorize form posts scopes as repeated fields (one per requested scope).
 		// A single get() returns only the first value, silently dropping the rest.
@@ -79,10 +85,11 @@ export const actions: Actions = {
 		// Never trust the posted redirect_uri/scopes: an attacker could tamper the
 		// form to exfiltrate the code to an unregistered URL or escalate scopes.
 		if (!client.redirectUris.includes(redirectUri)) throw error(400, 'redirect_uri mismatch');
+		if (typeof codeChallenge !== 'string' || !codeChallenge) throw error(400, 'code_challenge is required');
 
 		const requested = scopeStr.split(/\s+/).filter(Boolean);
-		const scopes = validateScopes(requested, client.scopes)
-			.filter((requestedScope) => getAvailableScopes().includes(requestedScope));
+		const scopes = consentScopes(requested, client.scopes, u.role === 'admin');
+		if (scopes.length === 0) throw error(400, 'At least one valid scope is required');
 		claimDynamicClient(clientId, u.id);
 		const { code, redirectUri: ru } = createAuthorizationCode({
 			userId: u.id,

@@ -297,6 +297,76 @@ describe('oauth routes', () => {
 			});
 		});
 
+		test.each([
+			{ role: 'user', expected: ['trips:read'] },
+			{ role: 'admin', expected: ['trips:read', 'admin:read', 'admin:write'] }
+		])('consent limits admin scopes for role $role', async ({ role, expected }) => {
+			const scopes: Scope[] = ['trips:read', 'admin:read', 'admin:write'];
+			const { client } = makeClient({ scopes });
+			const { challenge } = pkcePair();
+			const params = {
+				client_id: client.clientId,
+				redirect_uri: client.redirectUris[0],
+				code_challenge: challenge
+			};
+			const url = new URL('http://localhost/oauth/authorize');
+			url.search = new URLSearchParams({
+				...params,
+				response_type: 'code',
+				code_challenge_method: 'S256',
+				scope: scopes.join(' ')
+			}).toString();
+			const event = {
+				locals: makeLocals(makeUser(ctx.kit, { role })),
+				getClientAddress: () => '127.0.0.1'
+			};
+			expect(await load({ ...event, url } as any)).toMatchObject({ scopes: expected });
+
+			const form = new FormData();
+			for (const [key, value] of Object.entries(params)) form.set(key, value);
+			for (const scope of scopes) form.append('scopes', scope);
+			await expect(actions.approve({
+				...event,
+				request: { formData: async () => form }
+			} as any)).rejects.toMatchObject({ status: 302 });
+			const [code] = ctx.kit.selectFrom(oauthCodes)
+				.where(kitEq(oauthCodes.client_id, client.clientId))
+				.executeSync();
+			expect(JSON.parse(code.scopes as string)).toEqual(expected);
+		});
+
+		test.each([
+			['missing challenge', null, 'trips:read', 'code_challenge is required'],
+			['empty challenge', '', 'trips:read', 'code_challenge is required'],
+			['no scopes', 'challenge', null, 'At least one valid scope is required'],
+			['only disallowed scopes', 'challenge', 'admin:read admin:write', 'At least one valid scope is required']
+		])('approve rejects %s without claiming the client or issuing a code', async (_label, challenge, scopes, message) => {
+			const { client } = createClient(null, {
+				clientName: 'Unclaimed',
+				redirectUris: ['https://app.example/cb'],
+				scopes: ['trips:read', 'admin:read', 'admin:write'],
+				isPublic: true
+			});
+			const form = new FormData();
+			form.set('client_id', client.clientId);
+			form.set('redirect_uri', client.redirectUris[0]);
+			if (challenge !== null) form.set('code_challenge', challenge);
+			if (scopes !== null) form.set('scopes', scopes);
+
+			await expect(actions.approve({
+				locals: makeLocals(user),
+				request: { formData: async () => form },
+				getClientAddress: () => '127.0.0.1'
+			} as any)).rejects.toMatchObject({ status: 400, body: { message } });
+			const [stored] = ctx.kit.selectFrom(oauthClients)
+				.where(kitEq(oauthClients.client_id, client.clientId))
+				.executeSync();
+			expect(stored.created_by_user_id).toBeNull();
+			expect(ctx.kit.selectFrom(oauthCodes)
+				.where(kitEq(oauthCodes.client_id, client.clientId))
+				.executeSync()).toHaveLength(0);
+		});
+
 		test('approve action preserves all multi-value scopes (regression: getAll, not get)', async () => {
 			const { client, plaintextSecret } = makeClient({
 				scopes: ['trips:read', 'trips:write', 'places:write'],

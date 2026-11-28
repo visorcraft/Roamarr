@@ -31,16 +31,18 @@ const FORM_CONTENT_TYPES = new Set([
 ]);
 const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
+function isMachineAuthPath(path: string): boolean {
+	return path === '/mcp' || path.startsWith('/api/');
+}
+
 export function isForbiddenCrossSiteRequest(request: Request, url: URL): boolean {
 	if (!UNSAFE_METHODS.has(request.method)) return false;
 	if (OAUTH_CORS_ENDPOINTS.has(url.pathname)) return false;
-	// Cookie-session browser form CSRF only. Mobile/native clients authenticate with
-	// Bearer tokens and often omit Origin (or send a non-site Origin) on multipart
-	// uploads — blocking those breaks poster/receipt uploads from the app.
-	if (/^Bearer\s+\S+/i.test(request.headers.get('authorization') ?? '')) return false;
-	// API-key scripts authenticate with a custom header, which a cross-site
-	// browser form cannot set (it would require a CORS preflight).
-	if (request.headers.get('x-api-token')) return false;
+	if (isMachineAuthPath(url.pathname)) {
+		// Native clients and scripts use explicit auth headers and may omit Origin.
+		if (/^Bearer\s+\S+/i.test(request.headers.get('authorization') ?? '')) return false;
+		if (request.headers.get('x-api-token')) return false;
+	}
 	const contentType = request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
 	const origin = request.headers.get('origin');
 	if (contentType && FORM_CONTENT_TYPES.has(contentType)) {
@@ -235,6 +237,12 @@ const appHandle: Handle = async ({ event, resolve }) => {
 				status: 403
 			});
 		}
+		const machineAuthPath = isMachineAuthPath(path);
+		const bearer = event.request.headers.get('authorization')?.match(/^Bearer\s+(.+)$/i)?.[1];
+		// The revocation route handles its own Bearer authentication.
+		if (bearer && !machineAuthPath && path !== '/oauth/revoke') {
+			return jsonError(401, 'Bearer tokens are only allowed on /api and /mcp endpoints');
+		}
 		if (event.request.method === 'OPTIONS' && isOAuthCorsPath(path)) {
 			return applyOAuthCors(applySecurityHeaders(new Response(null, { status: 204 }), path), path);
 		}
@@ -265,12 +273,7 @@ const appHandle: Handle = async ({ event, resolve }) => {
 		}
 
 		const sessionToken = event.cookies.get('session');
-		const bearer = event.request.headers.get('authorization')?.match(/^Bearer\s+(.+)$/i)?.[1];
-		// Personal API keys (X-Api-Token, or Bearer with the rk_ prefix) authenticate
-		// only the machine endpoints /api/* and /mcp. They never create a session
-		// and are ignored everywhere else, so a key cannot unlock browser pages.
-		const apiKeyToken =
-			path === '/mcp' || path.startsWith('/api/') ? extractApiKeyToken(event.request) : null;
+		const apiKeyToken = machineAuthPath ? extractApiKeyToken(event.request) : null;
 		if (apiKeyToken) {
 			const verified = verifyApiKey(apiKeyToken);
 			if (!verified) {
@@ -291,12 +294,14 @@ const appHandle: Handle = async ({ event, resolve }) => {
 			// are already rejected inside verifyApiKey.
 			event.locals.oauth = { userId: verified.userId, scopes: verified.scopes, clientId: API_KEY_CLIENT_ID };
 		} else {
-			event.locals.oauth = bearer ? verifyAccessToken(bearer) ?? undefined : undefined;
+			event.locals.oauth = machineAuthPath && bearer ? verifyAccessToken(bearer) ?? undefined : undefined;
 		}
 		event.locals.user = event.locals.oauth
 			? validateOAuthUser(event.locals.oauth.userId)
 			: await validateSession(sessionToken);
-		if (bearer && !apiKeyToken && !event.locals.oauth) return jsonError(401, 'Invalid or expired access token');
+		if (machineAuthPath && bearer && !apiKeyToken && !event.locals.oauth) {
+			return jsonError(401, 'Invalid or expired access token');
+		}
 		if (event.locals.oauth && path.startsWith('/api/')) {
 			const oauth = event.locals.oauth;
 			const scope = requiredApiScope(path, event.request.method);

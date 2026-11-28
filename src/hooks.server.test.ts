@@ -86,6 +86,21 @@ test('keeps form CSRF protection while allowing OAuth protocol POSTs without Ori
 	expect(isForbiddenCrossSiteForm(form('/oauth/revoke'), new URL('https://roamarr.example/oauth/revoke'))).toBe(false);
 });
 
+test.each([
+	['Authorization', 'Bearer tok'],
+	['X-Api-Token', 'rk_x']
+])('%s only bypasses form CSRF checks on API routes', (header, value) => {
+	const headers = {
+		'content-type': 'application/x-www-form-urlencoded',
+		origin: 'https://evil.example',
+		[header]: value
+	};
+	const browserUrl = new URL('https://roamarr.example/backup');
+	const apiUrl = new URL('https://roamarr.example/api/cards');
+	expect(isForbiddenCrossSiteForm(new Request(browserUrl, { method: 'POST', headers }), browserUrl)).toBe(true);
+	expect(isForbiddenCrossSiteForm(new Request(apiUrl, { method: 'POST', headers }), apiUrl)).toBe(false);
+});
+
 test('allows Bearer-authenticated multipart API uploads without matching Origin', () => {
 	const multiport = (path: string, origin?: string, auth?: string) =>
 		new Request(`https://roamarr.example${path}`, {
@@ -212,9 +227,9 @@ test('rejects invalid bearer tokens with JSON instead of login redirect', async 
 	expect(await res.json()).toEqual({ error: 'Invalid or expired access token' });
 });
 
-test('authenticates valid bearer tokens and exposes their scopes', async () => {
+test('authenticates scoped bearer tokens on the API and rejects them on browser routes', async () => {
 	updateSettings({ setupComplete: true });
-	const user = makeKitUser({ email: 'mobile@x.c', password_hash: 'x', display_name: 'Mobile' });
+	const user = makeKitUser({ email: 'mobile@x.c', password_hash: 'x', display_name: 'Mobile', role: 'admin' });
 	const { client, plaintextSecret } = createClient(Number(user.id), {
 		clientName: 'Mobile test', redirectUris: ['https://app.example/cb'], scopes: ['cards:read']
 	});
@@ -243,6 +258,34 @@ test('authenticates valid bearer tokens and exposes their scopes', async () => {
 	const denied = await handle({ event: writeEvent as any, resolve: async () => new Response('should not run') }) as Response;
 	expect(denied.status).toBe(403);
 	expect(await denied.json()).toEqual({ error: 'Missing required scope: cards:write' });
+
+	const resolve = vi.fn(async () => new Response('should not run'));
+	for (const path of ['/trips', '/backup', '/admin/users', '/oauth/authorize']) {
+		const browserEvent = ev(path);
+		browserEvent.request = new Request(browserEvent.url, { headers: { authorization: `Bearer ${access_token}` } });
+		const rejected = await handle({ event: browserEvent as any, resolve }) as Response;
+		expect(rejected.status, path).toBe(401);
+		expect(await rejected.json()).toEqual({ error: 'Bearer tokens are only allowed on /api and /mcp endpoints' });
+		expect(browserEvent.locals.user).toBeUndefined();
+		expect(browserEvent.locals.oauth).toBeUndefined();
+	}
+	expect(resolve).not.toHaveBeenCalled();
+});
+
+test('passes Bearer authentication for POST /oauth/revoke to the route handler', async () => {
+	updateSettings({ setupComplete: true });
+	const event = ev('/oauth/revoke');
+	event.request = new Request(event.url, {
+		method: 'POST',
+		headers: { authorization: 'Bearer route-handled-token' },
+		body: new URLSearchParams({ token: 'token-to-revoke' })
+	});
+	const resolve = vi.fn(async () => new Response('ok'));
+	const response = await handle({ event: event as any, resolve }) as Response;
+	expect(response.status).toBe(200);
+	expect(resolve).toHaveBeenCalledOnce();
+	expect(event.locals.user).toBeNull();
+	expect(event.locals.oauth).toBeUndefined();
 });
 
 test('accepts X-Api-Token on /api routes and enforces its scopes', async () => {
@@ -335,7 +378,7 @@ test('API keys never authenticate browser page routes', async () => {
 	expect(res.status).toBe(302);
 	expect(res.headers.get('location')).toBe('/login');
 
-	// Bearer rk_ on a page route is treated like any unknown bearer: 401, never a session.
+	// The Bearer header is rejected on page routes, including for rk_ tokens.
 	const bearerEvent = ev('/trips');
 	bearerEvent.request = new Request(bearerEvent.url, {
 		headers: { authorization: `Bearer ${token}` }

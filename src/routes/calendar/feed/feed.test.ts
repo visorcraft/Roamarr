@@ -166,6 +166,23 @@ test('GET returns 404 for expired token', () => {
 	}
 });
 
+test('GET returns 404 for a disabled user with a non-expired token', () => {
+	resetRateLimit();
+	kitDb()
+		.insertInto(users)
+		.values({
+			email: 'disabled@x.c',
+			password_hash: 'x',
+			display_name: 'Disabled',
+			disabled: true,
+			calendar_token: 'user-cal-disabled',
+			calendar_token_expires_at: new Date(Date.now() + 60_000).toISOString()
+		})
+		.executeSync();
+
+	expect(() => GET(event('user-cal-disabled', '1.2.3.4'))).toThrow(expect.objectContaining({ status: 404 }));
+});
+
 test('GET is rate limited after many requests from the same IP', () => {
 	resetRateLimit();
 	const kit = kitDb();

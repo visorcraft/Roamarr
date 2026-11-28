@@ -526,6 +526,16 @@ test('sets security headers on redirect responses', async () => {
 	expect(res.headers.get('Content-Security-Policy')).toBeTruthy();
 });
 
+test('resolves anonymous account calendar feed requests with security headers', async () => {
+	updateSettings({ setupComplete: true });
+	const res = await run('/calendar/feed?token=abc');
+	expect(res.status).toBe(200);
+	expect(await res.text()).toBe('ok');
+	expect(res.headers.get('X-Frame-Options')).toBe('DENY');
+	expect(res.headers.get('Strict-Transport-Security')).toBeTruthy();
+	expect(res.headers.get('Content-Security-Policy')).toBeTruthy();
+});
+
 test('sets security headers on error responses rendered by the app', async () => {
 	updateSettings({ setupComplete: true });
 	const res = (await handle({

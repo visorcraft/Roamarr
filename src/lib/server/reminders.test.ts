@@ -12,8 +12,12 @@ import { kit } from './db';
 import { makeUser, makeTrip, makeSegment, makeReminder, makeTravelDocument } from '../../../tests/helpers';
 
 const delivered = vi.hoisted(() => [] as Array<{ uid: number; m: any }>);
+const deliverState = vi.hoisted(() => ({ fail: false }));
 vi.mock('./notify', () => ({
-	deliver: async (uid: number, m: any) => delivered.push({ uid, m })
+	deliver: async (uid: number, m: any) => {
+		if (deliverState.fail) throw new Error('delivery down');
+		delivered.push({ uid, m });
+	}
 }));
 
 import {
@@ -37,6 +41,7 @@ beforeEach(() => {
 	kit.deleteFrom(trips).executeSync();
 	kit.deleteFrom(users).executeSync();
 	delivered.length = 0;
+	deliverState.fail = false;
 	owner = makeUser(kit, { email: 'a@x.c', passwordHash: 'x', displayName: 'A' });
 	trip = makeTrip(kit, owner.id, { name: 'T' });
 });
@@ -296,4 +301,21 @@ test('safeUpdateReminderFields rejects rollover ISO dates, non-ISO fireAt, and n
 	safeUpdateReminderFields(owner.id, r.id, { fireAt: '2026-07-01T10:30:00+02:00' });
 	const updated = listRemindersForUser(owner.id).find((x) => x.id === r.id);
 	expect(updated?.fireAt).toBe('2026-07-01T08:30:00.000Z');
+});
+
+test('runDueReminders does not count permanently failed reminders as sent', async () => {
+	const seg = makeSegment(kit, trip.id, {
+		type: 'flight',
+		title: 'UA1',
+		startAt: '2000-01-02T00:00:00.000Z',
+		startTz: 'UTC'
+	});
+	upsertRemindersForSegment(seg as any);
+	kit.updateTable(reminders).set({ status: 'pending', attempts: 5n }).executeSync();
+	deliverState.fail = true;
+	const res = await runDueReminders(new Date('2026-01-03T00:00:00Z'));
+	expect(res).toEqual({ processed: 1, sent: 0 });
+	const row = kit.selectFrom(reminders).executeSync()[0]!;
+	expect(row.status).toBe('sent');
+	expect(row.attempts).toBe(6n);
 });

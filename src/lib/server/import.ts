@@ -347,36 +347,52 @@ export function importTrips(userId: number, input: { trips: ImportTrip[] }, dryR
 			tripInput.defaultVisibility === 'public'
 				? randomBytes(24).toString('base64url')
 				: null;
-		const trip = tripsRepo.createTrip(userId, {
-			name: tripInput.name.trim(),
-			destinationCountryCode: destination.destinationCountryCode ?? null,
-			destinationAdmin1Code: destination.destinationAdmin1Code ?? null,
-			destinationCityName: destination.destinationCityName ?? null,
-			destinationCityLat: destination.destinationCityLat ?? null,
-			destinationCityLng: destination.destinationCityLng ?? null,
-			startDate,
-			endDate,
-			notes: tripInput.notes,
-			defaultVisibility: (tripInput.defaultVisibility || 'private') as 'private' | 'groups' | 'public',
-			publicToken
-		});
-		result.imported++;
-
-		for (const segInput of validSegments) {
-			const seg = createSegment({
-				trip_id: BigInt(trip.id),
-				type: segInput.type,
-				title: segInput.title.trim(),
-				start_at: localToUtc(segInput.localStart, segInput.startTz || 'UTC'),
-				start_tz: segInput.startTz || 'UTC',
-				end_at: segInput.endAt ?? null,
-				location: segInput.location ?? null,
-				confirmation_number: segInput.confirmationNumber ?? null,
-				details_json: segInput.details ? JSON.stringify(segInput.details) : null,
-				card_id: null
+		let trip: ReturnType<typeof tripsRepo.createTrip> | null = null;
+		try {
+			trip = tripsRepo.createTrip(userId, {
+				name: tripInput.name.trim(),
+				destinationCountryCode: destination.destinationCountryCode ?? null,
+				destinationAdmin1Code: destination.destinationAdmin1Code ?? null,
+				destinationCityName: destination.destinationCityName ?? null,
+				destinationCityLat: destination.destinationCityLat ?? null,
+				destinationCityLng: destination.destinationCityLng ?? null,
+				startDate,
+				endDate,
+				notes: tripInput.notes,
+				defaultVisibility: (tripInput.defaultVisibility || 'private') as 'private' | 'groups' | 'public',
+				publicToken
 			});
-			upsertRemindersForSegment(seg);
-			result.segmentCount++;
+
+			let createdSegs = 0;
+			for (const segInput of validSegments) {
+				const seg = createSegment({
+					trip_id: BigInt(trip.id),
+					type: segInput.type,
+					title: segInput.title.trim(),
+					start_at: localToUtc(segInput.localStart, segInput.startTz || 'UTC'),
+					start_tz: segInput.startTz || 'UTC',
+					end_at: segInput.endAt ?? null,
+					location: segInput.location ?? null,
+					confirmation_number: segInput.confirmationNumber ?? null,
+					details_json: segInput.details ? JSON.stringify(segInput.details) : null,
+					card_id: null
+				});
+				upsertRemindersForSegment(seg);
+				createdSegs++;
+			}
+
+			result.imported++;
+			result.segmentCount += createdSegs;
+		} catch (e) {
+			if (trip !== null) {
+				try { tripsRepo.deleteTrip(trip.id); } catch { /* best-effort rollback */ }
+			}
+			result.errors.push({
+				row,
+				field: 'segments',
+				message: e instanceof Error && e.message ? e.message : 'Failed to import segments'
+			});
+			continue;
 		}
 
 		if (tripInput.mailHolds != null && !Array.isArray(tripInput.mailHolds)) {

@@ -296,7 +296,6 @@ export async function runDueReminders(now: Date): Promise<{ processed: number; s
 		} catch {
 			const next = r.attempts >= 5 ? 'sent' : 'pending';
 			updateReminder(r.id, { status: next, attempts: r.attempts + 1 });
-			if (next === 'sent') sent++;
 		}
 	}
 	return { processed: claimed.length, sent };

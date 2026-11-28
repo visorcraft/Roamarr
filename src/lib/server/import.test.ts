@@ -504,3 +504,34 @@ test('importTrips reports non-array segments and mailHolds as single field error
 		{ row: 1, field: 'mailHolds', message: 'Mail holds must be an array' }
 	]);
 });
+
+test('importTrips rolls back a partial trip on segment creation failure and continues importing remaining trips', () => {
+	const kit = (ctx as { kit: import('@visorcraft/mongreldb-kit').KitDatabase }).kit;
+	const u = makeUser('rollback@x.c');
+	const circular: Record<string, unknown> = {};
+	circular.self = circular;
+	const result = importTrips(Number(u.id), {
+		trips: [
+			{
+				name: 'Broken Trip',
+				startDate: '2026-08-01',
+				endDate: '2026-08-10',
+				segments: [
+					{ type: 'flight', title: 'Bad', localStart: '2026-08-02T10:00', startTz: 'UTC', details: circular }
+				]
+			},
+			{
+				name: 'Good Trip',
+				startDate: '2026-09-01',
+				endDate: '2026-09-10',
+				segments: [{ type: 'flight', title: 'Out', localStart: '2026-09-02T10:00', startTz: 'UTC' }]
+			}
+		]
+	});
+	expect(result.imported).toBe(1);
+	expect(result.segmentCount).toBe(1);
+	expect(result.errors.some((e) => e.row === 1 && e.field === 'segments')).toBe(true);
+	const stored = kit.selectFrom(trips).where(eq(trips.owner_id, BigInt(u.id))).executeSync();
+	expect(stored).toHaveLength(1);
+	expect(stored[0]!.name).toBe('Good Trip');
+});

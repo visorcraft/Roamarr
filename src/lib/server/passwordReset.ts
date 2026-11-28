@@ -1,6 +1,7 @@
 import { randomBytes, createHash } from 'node:crypto';
 import * as usersRepo from './repositories/usersRepo';
 import { hashPassword, invalidateAllSessions } from './auth';
+import { revokeTokensForUser } from './oauth';
 import { nowIso, utcIsoAfter } from './tz';
 
 const th = (t: string) => createHash('sha256').update(t).digest('hex');
@@ -24,19 +25,27 @@ export function validatePasswordResetToken(token: string) {
 		usersRepo.deletePasswordResetToken(Number(row.id));
 		return null;
 	}
+	const user = usersRepo.getUserById(Number(row.user_id));
+	if (!user || user.disabled) return null;
 	return row;
 }
 
 export async function consumePasswordResetToken(token: string, newPassword: string) {
+	if (newPassword.length < 8 || Buffer.byteLength(newPassword, 'utf8') > 1024)
+		throw new Error('password must be 8–1024 bytes');
 	const row = validatePasswordResetToken(token);
 	if (!row) return false;
+	if (usersRepo.deletePasswordResetToken(Number(row.id)) !== 1) return false;
 	const userId = Number(row.user_id);
 	const passwordHash = await hashPassword(newPassword);
+	const user = usersRepo.getUserById(userId);
+	if (!user || user.disabled) return false;
 	usersRepo.updateUser(userId, {
 		password_hash: passwordHash,
 		must_reset_password: false
 	});
 	usersRepo.deletePasswordResetTokensByUserId(userId);
 	invalidateAllSessions(userId);
+	revokeTokensForUser(userId);
 	return true;
 }

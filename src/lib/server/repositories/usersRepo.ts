@@ -180,11 +180,8 @@ export function createPasswordResetToken(input: CreatePasswordResetTokenInput): 
 	return kit.insertInto(passwordResetTokens).values(input as Insert<typeof passwordResetTokens>).executeSync();
 }
 
-export function deletePasswordResetToken(id: number): bigint {
-	return kit
-		.deleteFrom(passwordResetTokens)
-		.where(kitEq(passwordResetTokens.id, toBigInt(id)))
-		.executeSync();
+export function deletePasswordResetToken(id: number): number {
+	return Number(kit.deleteFrom(passwordResetTokens).where(kitEq(passwordResetTokens.id, toBigInt(id))).executeSync());
 }
 
 export function deletePasswordResetTokensByUserId(userId: number): bigint {

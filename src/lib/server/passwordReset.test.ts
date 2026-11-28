@@ -1,4 +1,5 @@
 import { test, expect, vi, beforeEach, afterAll } from 'vitest';
+import { createHash, randomBytes } from 'node:crypto';
 import type { Insert } from '@visorcraft/mongreldb-kit';
 
 const ctx = vi.hoisted(
@@ -23,9 +24,16 @@ import {
 	validatePasswordResetToken,
 	consumePasswordResetToken
 } from './passwordReset';
-import { users, passwordResetTokens } from './db/mongrelSchema';
+import { oauthTokens, passwordResetTokens, sessions, users } from './db/mongrelSchema';
 import { verifyPassword, createSession } from './auth';
-import { sessions } from './db/mongrelSchema';
+import {
+	createAuthorizationCode,
+	createClient,
+	exchangeAuthorizationCode,
+	refreshAccessToken,
+	verifyAccessToken,
+	type Scope
+} from './oauth';
 
 type UserInsert = {
 	email?: string;
@@ -67,6 +75,7 @@ function makeKitUser(over: UserInsert = {}) {
 
 function resetKitTables() {
 	ctx.kit.deleteFrom(passwordResetTokens).executeSync();
+	ctx.kit.deleteFrom(oauthTokens).executeSync();
 	ctx.kit.deleteFrom(users).executeSync();
 }
 
@@ -97,6 +106,7 @@ test('expired token is rejected and removed', () => {
 test('consume updates password and deletes tokens', async () => {
 	const u = makeKitUser({ email: 'a@b.c' });
 	const token = createPasswordResetToken(Number(u.id));
+	createPasswordResetToken(Number(u.id));
 	const ok = await consumePasswordResetToken(token, 'newpassword');
 	expect(ok).toBe(true);
 	const updated = ctx.kit.selectFrom(users).executeSync()[0];
@@ -109,6 +119,35 @@ test('consume rejects invalid token', async () => {
 	expect(ok).toBe(false);
 });
 
+test('only one concurrent call can consume the same token', async () => {
+	const token = createPasswordResetToken(Number(makeKitUser().id));
+	const results = await Promise.all([
+		consumePasswordResetToken(token, 'newpassword'),
+		consumePasswordResetToken(token, 'otherpassword')
+	]);
+	expect(results.sort()).toEqual([false, true]);
+});
+
+test('consume rejects oversized passwords before consuming the token', async () => {
+	const token = createPasswordResetToken(Number(makeKitUser().id));
+	await expect(consumePasswordResetToken(token, 'é'.repeat(513))).rejects.toThrow('password must be 8–1024 bytes');
+	expect(validatePasswordResetToken(token)).not.toBeNull();
+});
+
+test('disabled users cannot validate or consume reset tokens', async () => {
+	const token = createPasswordResetToken(Number(makeKitUser({ disabled: true }).id));
+	expect(validatePasswordResetToken(token)).toBeNull();
+	await expect(consumePasswordResetToken(token, 'newpassword')).resolves.toBe(false);
+});
+
+test('consume leaves the password intact if the user is disabled during hashing', async () => {
+	const token = createPasswordResetToken(Number(makeKitUser().id));
+	const reset = consumePasswordResetToken(token, 'newpassword');
+	ctx.kit.updateTable(users).set({ disabled: true }).executeSync();
+	await expect(reset).resolves.toBe(false);
+	expect(ctx.kit.selectFrom(users).executeSync()[0].password_hash).toBe('x');
+});
+
 test('consume invalidates existing sessions', async () => {
 	const u = makeKitUser({ email: 'a@b.c' });
 	createSession(Number(u.id));
@@ -119,4 +158,29 @@ test('consume invalidates existing sessions', async () => {
 	const ok = await consumePasswordResetToken(token, 'newpassword');
 	expect(ok).toBe(true);
 	expect(ctx.kit.selectFrom(sessions).executeSync()).toHaveLength(0);
+});
+
+test('consume revokes existing OAuth access and refresh tokens', async () => {
+	const userId = Number(makeKitUser().id);
+	const redirectUri = 'https://app.example/cb';
+	const scopes: Scope[] = ['trips:read'];
+	const { client, plaintextSecret } = createClient(userId, {
+		clientName: 'Test',
+		redirectUris: [redirectUri],
+		scopes
+	});
+	const { clientId } = client;
+	const codeVerifier = randomBytes(32).toString('base64url');
+	const codeChallenge = createHash('sha256').update(codeVerifier).digest('base64url');
+	const { code } = createAuthorizationCode({ userId, clientId, scopes, codeChallenge, redirectUri });
+	const tokens = exchangeAuthorizationCode({ code, clientId, clientSecret: plaintextSecret, codeVerifier });
+	if ('error' in tokens) throw new Error(tokens.error);
+	expect(verifyAccessToken(tokens.accessToken)?.userId).toBe(userId);
+
+	const token = createPasswordResetToken(userId);
+	await expect(consumePasswordResetToken(token, 'newpassword')).resolves.toBe(true);
+	expect(verifyAccessToken(tokens.accessToken)).toBeNull();
+	expect(refreshAccessToken({ refreshToken: tokens.refreshToken, clientId, clientSecret: plaintextSecret })).toEqual({
+		error: 'invalid_grant'
+	});
 });

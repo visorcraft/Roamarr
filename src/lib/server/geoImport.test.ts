@@ -14,7 +14,8 @@ import {
 	previewGeoImport,
 	executeGeoImport,
 	coordsFromMapsUrl,
-	GEO_IMPORT_MAX_ROWS
+	GEO_IMPORT_MAX_ROWS,
+	GEO_IMPORT_MAX_BYTES
 } from '$lib/server/geoImport';
 import { createPlace, listPlaces, createPlaceCategory } from '$lib/server/places';
 import { places, placeCategories, placeLinks, auditLogs, users } from '$lib/server/db/mongrelSchema';
@@ -394,4 +395,24 @@ test('executeGeoImport collects per-row errors without aborting the batch', () =
 	expect(result.created).toBe(1);
 	expect(result.errors).toHaveLength(1);
 	expect(result.errors[0]!.name).toBe('Bad coords');
+});
+
+test('parseGeoImport preserves embedded newlines inside quoted Takeout CSV notes and comments', async () => {
+	const csv = [
+		'Title,Note,URL,Comment',
+		'"Cafe ""Lumiere""","Line one\nLine two","https://www.google.com/maps/place/@48.8566,2.3522","Comment A\nComment B"',
+		'"Second Place",,"https://www.google.com/maps/place/@35.6762,139.6503",'
+	].join('\n');
+	const result = await parseGeoImport('Saved.csv', Buffer.from(csv));
+	expect(result.format).toBe('takeout-csv');
+	expect(result.candidates).toHaveLength(2);
+	expect(result.warnings).toHaveLength(0);
+	expect(result.candidates[0]!.name).toBe('Cafe "Lumiere"');
+	expect(result.candidates[0]!.description).toContain('Line one\nLine two');
+	expect(result.candidates[0]!.description).toContain('Comment A\nComment B');
+});
+
+test('parseGeoImport rejects KMZ archives whose KML entry exceeds GEO_IMPORT_MAX_BYTES without loading unbounded memory', async () => {
+	const kmz = buildZip('doc.kml', ' '.repeat(GEO_IMPORT_MAX_BYTES + 1024));
+	await expect(parseGeoImport('bomb.kmz', kmz)).rejects.toMatchObject({ status: 400 });
 });

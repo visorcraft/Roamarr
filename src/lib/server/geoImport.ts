@@ -121,44 +121,68 @@ function nameFromMapsUrl(url: string): string | null {
 // CSV (Google Takeout "Saved": Title,Note,URL,Comment)
 // ============================================================================
 
-// Quote-aware single-line CSV split (same shape as the trips CSV importer).
-function parseCsvLine(line: string): string[] {
-	const result: string[] = [];
-	let current = '';
+// Quote-aware CSV parser: iterates the full text, honors quoted fields with
+// embedded newlines and `""` escapes, treats \r\n / \n / \r outside quotes as
+// record separators, and drops completely blank rows.
+function parseCsvRecords(text: string): string[][] {
+	const records: string[][] = [];
+	let record: string[] = [];
+	let field = '';
 	let inQuotes = false;
-	for (let i = 0; i < line.length; i++) {
-		const c = line[i]!;
-		const next = line[i + 1];
+	let i = 0;
+	while (i < text.length) {
+		const c = text[i]!;
 		if (inQuotes) {
 			if (c === '"') {
-				if (next === '"') {
-					current += '"';
-					i++;
-				} else {
-					inQuotes = false;
+				if (text[i + 1] === '"') {
+					field += '"';
+					i += 2;
+					continue;
 				}
-			} else {
-				current += c;
+				inQuotes = false;
+				i++;
+				continue;
 			}
-		} else if (c === '"') {
-			inQuotes = true;
-		} else if (c === ',') {
-			result.push(current);
-			current = '';
-		} else {
-			current += c;
+			field += c;
+			i++;
+			continue;
 		}
+		if (c === '"') {
+			inQuotes = true;
+			i++;
+			continue;
+		}
+		if (c === ',') {
+			record.push(field);
+			field = '';
+			i++;
+			continue;
+		}
+		if (c === '\r' || c === '\n') {
+			if (c === '\r' && text[i + 1] === '\n') i++;
+			record.push(field);
+			field = '';
+			records.push(record);
+			record = [];
+			i++;
+			continue;
+		}
+		field += c;
+		i++;
 	}
-	result.push(current);
-	return result;
+	if (field.length > 0 || record.length > 0) {
+		record.push(field);
+		records.push(record);
+	}
+	return records.filter((r) => !(r.length === 1 && r[0]!.trim() === ''));
 }
 
 function parseTakeoutCsv(text: string): GeoImportParseResult {
-	const lines = text.split(/\r?\n/).filter((l) => l.trim());
-	if (lines.length < 2) {
+	const rows = parseCsvRecords(text);
+	if (rows.length < 2) {
 		throw error(400, 'CSV must have a header row and at least one data row');
 	}
-	const headers = parseCsvLine(lines[0]!).map((h) => h.trim().toLowerCase());
+	const headers = rows[0]!.map((h) => h.trim().toLowerCase());
 	const idx = (names: string[]) => headers.findIndex((h) => names.includes(h));
 	const titleIdx = idx(['title', 'name']);
 	const noteIdx = idx(['note']);
@@ -170,8 +194,8 @@ function parseTakeoutCsv(text: string): GeoImportParseResult {
 
 	const candidates: GeoImportCandidate[] = [];
 	const warnings: string[] = [];
-	for (let i = 1; i < lines.length; i++) {
-		const row = parseCsvLine(lines[i]!);
+	for (let i = 1; i < rows.length; i++) {
+		const row = rows[i]!;
 		const name = (titleIdx >= 0 ? row[titleIdx] : '')?.trim() ?? '';
 		const note = noteIdx >= 0 ? row[noteIdx]?.trim() : '';
 		const comment = commentIdx >= 0 ? row[commentIdx]?.trim() : '';
@@ -245,6 +269,33 @@ function parseKml(text: string): GeoImportCandidate[] {
 	return candidates;
 }
 
+async function readEntryBounded(
+	entry: { uncompressedSize?: number; stream: () => NodeJS.ReadableStream },
+	maxBytes: number
+): Promise<Buffer> {
+	if (typeof entry.uncompressedSize === 'number' && entry.uncompressedSize > maxBytes) {
+		throw error(400, 'The KML inside the KMZ archive is too large');
+	}
+	const stream = entry.stream();
+	const chunks: Buffer[] = [];
+	let total = 0;
+	await new Promise<void>((resolve, reject) => {
+		stream.on('data', (chunk: Buffer | string) => {
+			const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+			total += buf.length;
+			if (total > maxBytes) {
+				(stream as { destroy?: () => void }).destroy?.();
+				reject(error(400, 'The KML inside the KMZ archive is too large'));
+				return;
+			}
+			chunks.push(buf);
+		});
+		stream.on('end', () => resolve());
+		stream.on('error', (err: Error) => reject(err));
+	});
+	return Buffer.concat(chunks, total);
+}
+
 async function parseKmlOrKmz(
 	format: 'kml' | 'kmz',
 	text: string,
@@ -266,10 +317,7 @@ async function parseKmlOrKmz(
 	}
 	const entry = directory.files.find((f) => f.path.toLowerCase().endsWith('.kml'));
 	if (!entry) throw error(400, 'No .kml file found inside the KMZ archive');
-	const content = await entry.buffer();
-	if (content.length > GEO_IMPORT_MAX_BYTES) {
-		throw error(400, 'The KML inside the KMZ archive is too large');
-	}
+	const content = await readEntryBounded(entry, GEO_IMPORT_MAX_BYTES);
 	const candidates = parseKml(content.toString('utf8'));
 	if (candidates.length === 0) throw error(400, 'No Placemark entries with a name found inside the KMZ archive');
 	return { format, candidates, warnings: [] };

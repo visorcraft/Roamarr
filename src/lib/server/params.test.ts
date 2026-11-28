@@ -1,5 +1,5 @@
 import { test, expect } from 'vitest';
-import { safeNextPath, parsePositiveId, parseTripId, requirePositiveId } from './params';
+import { safeNextPath, safeTripRedirect, parsePositiveId, parseTripId, requirePositiveId } from './params';
 
 test('safeNextPath keeps same-site paths unchanged', () => {
 	expect(safeNextPath('/')).toBe('/');
@@ -33,6 +33,33 @@ test('safeNextPath rejects a control character anywhere, not only in the prefix'
 	expect(safeNextPath('/tri\u0000ps')).toBeNull();
 	expect(safeNextPath('/\u0000')).toBeNull();
 	expect(safeNextPath('/\u007f')).toBeNull();
+});
+
+test.each([
+	'/trips/1',
+	'/trips/1/documents',
+	'/trips/1?tab=files#top',
+	'/trips/1/documents?name=a%20b&path=../files#%2e%2e'
+])('safeTripRedirect preserves %j within the trip', (path) => {
+	expect(safeTripRedirect(path, 1)).toBe(path);
+});
+
+test.each([
+	null,
+	undefined,
+	'',
+	'/trips/12',
+	'/trips/1/../admin',
+	'/trips/1/%2e%2e/admin',
+	'/trips/1/../1/documents',
+	'/trips/1/.%2E/1/documents',
+	'/trips/1\\@evil.com',
+	'/trips/1/docu\nments',
+	'/trips/1/documents ',
+	'//evil.com/trips/1',
+	'https://evil.com/trips/1'
+])('safeTripRedirect falls back to the trip root for %j', (path) => {
+	expect(safeTripRedirect(path, 1)).toBe('/trips/1');
 });
 
 test('parsePositiveId accepts plain decimal digit strings', () => {

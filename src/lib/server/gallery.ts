@@ -12,6 +12,7 @@ import {
 } from './attachments/attachmentService';
 import { getAttachmentsByIds, type AttachmentRecord, getAttachmentById } from './attachments/attachmentRepo';
 import { withTripAction } from './actions';
+import { safeTripRedirect } from './params';
 import { logAudit } from './audit';
 import { publishTripChanged } from './eventBus';
 import { positiveIdFromForm, Validator } from './validation';
@@ -425,8 +426,8 @@ export async function addGalleryImagesFromForm(
 }
 
 function galleryRedirect(tripId: number, formData: FormData): never {
-	const redirectTo = String(formData.get('redirectTo') || '').trim();
-	throw redirect(303, redirectTo.startsWith(`/trips/${tripId}`) ? redirectTo : `/trips/${tripId}`);
+	const redirectTo = String(formData.get('redirectTo') ?? '');
+	throw redirect(303, safeTripRedirect(redirectTo, tripId));
 }
 
 function requireTripGalleryImage(imageId: number, tripId: number): void {

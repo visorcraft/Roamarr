@@ -1,5 +1,24 @@
 import { error } from '@sveltejs/kit';
-export { safeNextPath } from '$lib/safeNextPath';
+import { safeNextPath } from '$lib/safeNextPath';
+
+export { safeNextPath };
+
+export function safeTripRedirect(redirectTo: string | null | undefined, tripId: number): string {
+	const base = `/trips/${tripId}`;
+	const safe = safeNextPath(redirectTo);
+	if (!safe || /\s/.test(safe)) return base;
+
+	// Check for dot segments before URL parsing removes them.
+	const [pathname = ''] = safe.split(/[?#]/, 1);
+	if (/(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i.test(pathname)) return base;
+
+	const origin = 'http://roamarr.invalid';
+	const url = new URL(safe, origin);
+	if (url.origin !== origin || (url.pathname !== base && !url.pathname.startsWith(base + '/'))) {
+		return base;
+	}
+	return url.pathname + url.search + url.hash;
+}
 
 export function parsePositiveId(value: unknown): number | null {
 	const text = typeof value === 'string' ? value : '';

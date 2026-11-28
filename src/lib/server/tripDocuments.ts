@@ -12,6 +12,7 @@ import * as tripsRepo from './repositories/tripsRepo';
 import { getSegmentById } from './repositories/segmentsRepo';
 import * as docsRepo from './repositories/tripDocumentsRepo';
 import { withTripAction } from './actions';
+import { safeTripRedirect } from './params';
 import { positiveIdFromForm, Validator } from './validation';
 
 export type { TripDocumentRow } from './repositories/tripDocumentsRepo';
@@ -172,8 +173,8 @@ export async function uploadTripDocumentAction(event: RequestEvent) {
 		});
 	}
 
-	const redirectTo = String(formData.get('redirectTo') || '').trim();
-	throw redirect(303, redirectTo.startsWith(`/trips/${tripId}`) ? redirectTo : `/trips/${tripId}`);
+	const redirectTo = String(formData.get('redirectTo') ?? '');
+	throw redirect(303, safeTripRedirect(redirectTo, tripId));
 }
 
 export async function deleteTripDocumentAction(event: RequestEvent) {
@@ -183,6 +184,6 @@ export async function deleteTripDocumentAction(event: RequestEvent) {
 	const link = docsRepo.getTripDocumentLinkById(docIdResult.value);
 	if (!link || link.tripId !== tripId) throw error(404, 'Document not found');
 	await deleteTripDocument(user.id, docIdResult.value);
-	const redirectTo = String(formData.get('redirectTo') || '').trim();
-	throw redirect(303, redirectTo.startsWith(`/trips/${tripId}`) ? redirectTo : `/trips/${tripId}`);
+	const redirectTo = String(formData.get('redirectTo') ?? '');
+	throw redirect(303, safeTripRedirect(redirectTo, tripId));
 }

@@ -1,4 +1,4 @@
-import { expect, test, vi } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 
 const ctx = vi.hoisted(() => ({ kit: null as never, sent: [] as Array<Record<string, unknown>> }));
 vi.mock('$lib/server/db', async () => {
@@ -12,9 +12,12 @@ import { claimInvitation, emailTripShare, listTripInvitations, revokeTripInvitat
 import { makeTrip, makeUser } from '../../../tests/helpers';
 import { canView } from './sharing';
 import type { KitDatabase } from '@visorcraft/mongreldb-kit';
-import { getTripById } from './repositories/tripsRepo';
+import { getDirectShareForTrip, getTripById, updateShare } from './repositories/tripsRepo';
+import * as usersRepo from './repositories/usersRepo';
 
 const kit = () => (ctx as { kit: KitDatabase }).kit;
+
+afterEach(() => vi.restoreAllMocks());
 
 test('unknown email receives claimable invitation and wrong user cannot claim it', async () => {
 	ctx.sent.length = 0;
@@ -29,6 +32,29 @@ test('unknown email receives claimable invitation and wrong user cannot claim it
 	expect(claimInvitation(token, invited.id)).toBe(trip.id);
 	expect(canView(invited.id, getTripById(trip.id)!)).toBe(true);
 	expect(listTripInvitations(owner.id, trip.id)).toHaveLength(0);
+});
+
+test('a claim that loses the invitation cannot update the winning share', async () => {
+	const owner = makeUser(kit(), { email: 'race-owner@x.c', passwordHash: 'x', displayName: 'Owner' });
+	const trip = makeTrip(kit(), owner.id, { name: 'T' });
+	await emailTripShare(owner.id, trip.id, 'race-invitee@x.c', 'edit', 'https://roamarr.test');
+	const token = String(ctx.sent.at(-1)!.link).split('/').pop()!;
+	const invited = makeUser(kit(), { email: 'race-invitee@x.c', passwordHash: 'x', displayName: 'Invitee' });
+	const user = usersRepo.getUserById(invited.id);
+	vi.spyOn(usersRepo, 'getUserById').mockImplementationOnce(() => {
+		expect(claimInvitation(token, invited.id)).toBe(trip.id);
+		const share = getDirectShareForTrip(trip.id, invited.id)!;
+		updateShare(share.id, { permission: 'read' });
+		return user;
+	});
+
+	const notFound = expect.objectContaining({
+		status: 404,
+		body: expect.objectContaining({ message: 'Invitation not found or expired' })
+	});
+	expect(() => claimInvitation(token, invited.id)).toThrow(notFound);
+	expect(() => claimInvitation(token, invited.id)).toThrow(notFound);
+	expect(getDirectShareForTrip(trip.id, invited.id)).toMatchObject({ permission: 'read' });
 });
 
 test('pending invitations can be revoked', async () => {

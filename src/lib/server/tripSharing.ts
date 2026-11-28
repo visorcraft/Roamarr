@@ -115,12 +115,15 @@ export function claimInvitation(token: string, userId: number) {
 	if (!invitation) throw error(404, 'Invitation not found or expired');
 	const user = usersRepo.getUserById(userId);
 	if (!user || user.disabled || normalizeEmail(user.email) !== invitation.email) throw error(403, 'This invitation belongs to another email address');
+	const deleted = kit.deleteFrom(tripInvitations)
+		.where(and(eq(tripInvitations.id, invitation.id), eq(tripInvitations.token_hash, invitation.token_hash)))
+		.executeSync();
+	if (Number(deleted) !== 1) throw error(404, 'Invitation not found or expired');
 	const tripId = Number(invitation.trip_id);
 	const permission = invitation.permission as SharePermission;
 	const existing = tripsRepo.getDirectShareForTrip(tripId, userId);
 	if (existing) tripsRepo.updateShare(existing.id, { permission });
 	else tripsRepo.createShare({ tripId, sharedWithUserId: userId, permission });
-	kit.deleteFrom(tripInvitations).where(eq(tripInvitations.id, invitation.id)).executeSync();
 	logAudit(userId, 'trip_invitation_accept', 'trip', tripId, { permission });
 	return tripId;
 }

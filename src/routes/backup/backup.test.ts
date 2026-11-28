@@ -1,5 +1,5 @@
 import { test, expect, vi, beforeEach, afterEach } from 'vitest';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -12,6 +12,10 @@ import { schema as kitSchema } from '$lib/server/db/mongrelSchema';
 import { migrations as kitMigrations } from '$lib/server/db/mongrelMigrations/0001_initial';
 
 const ctx = vi.hoisted(() => ({ kit: null as never }));
+vi.mock(import('node:fs'), async (importOriginal) => {
+	const fs = await importOriginal();
+	return { ...fs, createReadStream: vi.fn(fs.createReadStream) };
+});
 vi.mock('$lib/server/db', async () => {
 	const { freshDb } = await import('../../../tests/helpers');
 	Object.assign(ctx, freshDb());
@@ -96,16 +100,28 @@ test('backup downloads a tar.gz archive of the database directory and attachment
 
 	const attachmentsDir = join(dbDir, 'attachments');
 	mkdirSync(attachmentsDir, { recursive: true });
-	writeFileSync(join(attachmentsDir, 'sample.txt'), 'hello');
+	const attachment = randomBytes(256 * 1024);
+	writeFileSync(join(attachmentsDir, 'sample.bin'), attachment);
 
 	const res = await GET({ locals: adminLocals(), getClientAddress: () => '127.0.0.1' } as any);
+	const file = vi.mocked(createReadStream).mock.results.at(-1)!.value as ReturnType<typeof createReadStream>;
+	const tempPath = String(file.path);
 	expect(res.status).toBe(200);
 	expect(res.headers.get('Content-Disposition')).toContain('.mongreldb.tar.gz');
+	expect(res.headers.get('Cache-Control')).toBe('private, no-store');
+	expect(tempPath).toMatch(/roamarr-backup-.*\.tar\.gz$/);
+	expect(existsSync(tempPath)).toBe(true);
 
-	const archiveBody = Buffer.from(await res.arrayBuffer());
+	const reader = res.body!.getReader();
+	const chunks: Uint8Array[] = [];
+	for (let result = await reader.read(); !result.done; result = await reader.read()) {
+		chunks.push(result.value);
+	}
+	const archiveBody = Buffer.concat(chunks);
 	const shaHeader = res.headers.get('X-Backup-SHA256');
 	expect(shaHeader).toMatch(/^[0-9a-f]{64}$/);
 	expect(shaHeader).toBe(createHash('sha256').update(archiveBody).digest('hex'));
+	expect(existsSync(tempPath)).toBe(false);
 
 	const archivePath = join(testRoot, 'downloaded.tar.gz');
 	writeFileSync(archivePath, archiveBody);
@@ -116,7 +132,31 @@ test('backup downloads a tar.gz archive of the database directory and attachment
 	const extractedDb = join(extractDir, dbDir.split('/').pop()!);
 	expect(existsSync(join(extractedDb, 'CATALOG'))).toBe(true);
 	expect(existsSync(join(extractedDb, 'tables'))).toBe(true);
-	expect(existsSync(join(extractedDb, 'attachments', 'sample.txt'))).toBe(true);
+	expect(readFileSync(join(extractedDb, 'attachments', 'sample.bin')).equals(attachment)).toBe(true);
+});
+
+test('backup pauses for a slow reader and cleans up when cancelled', async () => {
+	const dbDir = makeDbDir();
+	process.env.DATABASE_PATH = dbDir;
+	const payloadSize = 512 * 1024;
+	writeFileSync(join(dbDir, 'payload.bin'), randomBytes(payloadSize));
+
+	const res = await GET({ locals: adminLocals(), getClientAddress: () => '127.0.0.1' } as any);
+	const file = vi.mocked(createReadStream).mock.results.at(-1)!.value as ReturnType<typeof createReadStream>;
+	const tempPath = String(file.path);
+	await vi.waitFor(() => {
+		expect(file.bytesRead).toBeGreaterThan(0);
+		expect(file.isPaused()).toBe(true);
+	});
+	expect(file.bytesRead).toBeLessThan(payloadSize);
+	expect(file.destroyed).toBe(false);
+	expect(existsSync(tempPath)).toBe(true);
+
+	await res.body!.cancel();
+
+	expect(file.destroyed).toBe(true);
+	expect(file.closed).toBe(true);
+	expect(existsSync(tempPath)).toBe(false);
 });
 
 test('backup omits GeoNames city bulk data while keeping the table shell', async () => {

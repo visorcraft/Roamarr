@@ -40,21 +40,40 @@ export const GET: RequestHandler = async ({ locals, getClientAddress }) => {
 	}
 
 	const file = createReadStream(tmpPath);
+	let finished = false;
+	const { promise: closed, resolve: markClosed } = Promise.withResolvers<void>();
 	const stream = new ReadableStream({
 		start(controller) {
-			file.on('data', (chunk) => controller.enqueue(chunk));
-			file.on('end', () => {
+			file.on('data', (chunk) => {
+				if (finished) return;
+				controller.enqueue(chunk);
+				if ((controller.desiredSize ?? 0) <= 0) file.pause();
+			});
+			file.once('end', () => {
 				cleanupTemp(tmpPath);
+				if (finished) return;
+				finished = true;
 				controller.close();
 			});
 			file.on('error', (err) => {
 				cleanupTemp(tmpPath);
+				if (finished) return;
+				finished = true;
 				controller.error(err);
 			});
+			file.once('close', () => {
+				cleanupTemp(tmpPath);
+				if (!finished) controller.error(new Error('Backup file closed before the download finished'));
+				markClosed();
+			});
+		},
+		pull() {
+			file.resume();
 		},
 		cancel() {
+			finished = true;
 			file.destroy();
-			cleanupTemp(tmpPath);
+			return closed;
 		}
 	});
 
@@ -62,6 +81,7 @@ export const GET: RequestHandler = async ({ locals, getClientAddress }) => {
 		headers: {
 			'Content-Type': 'application/gzip',
 			'Content-Disposition': `attachment; filename="${backupFilename()}"`,
+			'Cache-Control': 'private, no-store',
 			'X-Backup-SHA256': sha256
 		}
 	});

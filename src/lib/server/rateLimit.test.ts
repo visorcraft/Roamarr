@@ -136,3 +136,48 @@ test('caps the store at MAX_RATE_LIMIT_ENTRIES by evicting when full', () => {
 	expect(checkRateLimit('203.0.113.7', 'brand-new', { windowMs: 60_000 }).allowed).toBe(true);
 	expect(rateLimitSize()).toBeLessThanOrEqual(MAX_RATE_LIMIT_ENTRIES);
 });
+
+test('evicts the nearest-expiring bucket when full even after earlier resets/updates', () => {
+	// Exhaust `soon` first so it is blocked before eviction.
+	for (let i = 0; i < DEFAULT_MAX_ATTEMPTS; i++) checkRateLimit('192.0.2.1', 'soon', { windowMs: 5_000 });
+	expect(checkRateLimit('192.0.2.1', 'soon', { windowMs: 5_000 }).allowed).toBe(false);
+
+	// Exhaust a later-expiring bucket too (longest window so it is never the eviction candidate).
+	const lateIp = '192.0.2.2';
+	for (let i = 0; i < DEFAULT_MAX_ATTEMPTS; i++) checkRateLimit(lateIp, 'late', { windowMs: 120_000 });
+	expect(checkRateLimit(lateIp, 'late', { windowMs: 120_000 }).allowed).toBe(false);
+
+	// Fill to the cap with remaining buckets (60_000 windows).
+	for (let i = 0; i < MAX_RATE_LIMIT_ENTRIES - 2; i++) {
+		checkRateLimit(`10.1.${(i >> 8) & 0xff}.${i & 0xff}`, `r${i}`, { windowMs: 60_000 });
+	}
+	expect(rateLimitSize()).toBe(MAX_RATE_LIMIT_ENTRIES);
+
+	// One more distinct bucket forces eviction of the nearest-expiring entry (`soon`).
+	expect(checkRateLimit('203.0.113.9', 'brand-new', { windowMs: 60_000 }).allowed).toBe(true);
+	expect(rateLimitSize()).toBe(MAX_RATE_LIMIT_ENTRIES);
+
+	// `soon` was evicted: its old counter is gone, so a full fresh allowance succeeds.
+	for (let i = 0; i < DEFAULT_MAX_ATTEMPTS; i++) {
+		expect(checkRateLimit('192.0.2.1', 'soon', { windowMs: 5_000 }).allowed).toBe(true);
+	}
+
+	// The later-expiring bucket retained its counter and remains blocked.
+	expect(checkRateLimit(lateIp, 'late', { windowMs: 120_000 }).allowed).toBe(false);
+});
+
+test('handles rapid overflow insertions at MAX_RATE_LIMIT_ENTRIES without O(n) stalls', () => {
+	for (let i = 0; i < MAX_RATE_LIMIT_ENTRIES; i++) {
+		checkRateLimit(`10.2.${(i >> 8) & 0xff}.${i & 0xff}`, `r${i}`, { windowMs: 60_000 });
+	}
+	expect(rateLimitSize()).toBe(MAX_RATE_LIMIT_ENTRIES);
+
+	const start = Date.now();
+	for (let i = 0; i < 500; i++) {
+		checkRateLimit(`198.51.${(i >> 8) & 0xff}.${i & 0xff}`, `overflow-${i}`, { windowMs: 60_000 });
+	}
+	const elapsed = Date.now() - start;
+
+	expect(rateLimitSize()).toBe(MAX_RATE_LIMIT_ENTRIES);
+	expect(elapsed).toBeLessThan(1000);
+});

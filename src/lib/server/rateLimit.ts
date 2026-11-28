@@ -22,6 +22,57 @@ export const DEFAULT_WINDOW_MS = 60_000;
  */
 export const MAX_RATE_LIMIT_ENTRIES = 50_000;
 
+const expiryHeap: Array<{ resetAt: number; key: string }> = [];
+
+function heapPush(item: { resetAt: number; key: string }): void {
+	expiryHeap.push(item);
+	let i = expiryHeap.length - 1;
+	while (i > 0) {
+		const parent = (i - 1) >> 1;
+		if (expiryHeap[parent]!.resetAt <= expiryHeap[i]!.resetAt) break;
+		const tmp = expiryHeap[parent]!;
+		expiryHeap[parent] = expiryHeap[i]!;
+		expiryHeap[i] = tmp;
+		i = parent;
+	}
+}
+
+function heapPop(): { resetAt: number; key: string } | undefined {
+	if (expiryHeap.length === 0) return undefined;
+	const top = expiryHeap[0]!;
+	const last = expiryHeap.pop()!;
+	if (expiryHeap.length > 0) {
+		expiryHeap[0] = last;
+		let i = 0;
+		for (;;) {
+			const left = i * 2 + 1;
+			const right = left + 1;
+			let smallest = i;
+			if (left < expiryHeap.length && expiryHeap[left]!.resetAt < expiryHeap[smallest]!.resetAt) {
+				smallest = left;
+			}
+			if (right < expiryHeap.length && expiryHeap[right]!.resetAt < expiryHeap[smallest]!.resetAt) {
+				smallest = right;
+			}
+			if (smallest === i) break;
+			const tmp = expiryHeap[smallest]!;
+			expiryHeap[smallest] = expiryHeap[i]!;
+			expiryHeap[i] = tmp;
+			i = smallest;
+		}
+	}
+	return top;
+}
+
+function compactHeap(): void {
+	const live: Array<{ resetAt: number; key: string }> = [];
+	for (const [key, entry] of store) {
+		live.push({ resetAt: entry.resetAt, key });
+	}
+	expiryHeap.length = 0;
+	for (const item of live) heapPush(item);
+}
+
 interface RateLimitResult {
 	allowed: boolean;
 	retryAfter?: number;
@@ -34,11 +85,12 @@ interface RateLimitResult {
  */
 export function pruneExpiredRateLimit(now: number = Date.now()): number {
 	let removed = 0;
-	for (const [key, entry] of store) {
-		if (now >= entry.resetAt) {
-			store.delete(key);
-			removed += 1;
-		}
+	while (expiryHeap.length > 0 && expiryHeap[0]!.resetAt <= now) {
+		const item = heapPop()!;
+		const live = store.get(item.key);
+		if (!live || live.resetAt !== item.resetAt) continue;
+		store.delete(item.key);
+		removed += 1;
 	}
 	return removed;
 }
@@ -49,15 +101,13 @@ export function rateLimitSize(): number {
 }
 
 function evictNearestExpiry(): void {
-	let oldestKey: string | null = null;
-	let oldestReset = Infinity;
-	for (const [key, entry] of store) {
-		if (entry.resetAt < oldestReset) {
-			oldestReset = entry.resetAt;
-			oldestKey = key;
-		}
+	while (expiryHeap.length > 0) {
+		const item = heapPop()!;
+		const live = store.get(item.key);
+		if (!live || live.resetAt !== item.resetAt) continue;
+		store.delete(item.key);
+		return;
 	}
-	if (oldestKey !== null) store.delete(oldestKey);
 }
 
 export function checkRateLimit(
@@ -77,13 +127,19 @@ export function checkRateLimit(
 			pruneExpiredRateLimit(now);
 			if (store.size >= MAX_RATE_LIMIT_ENTRIES) evictNearestExpiry();
 		}
-		store.set(key, { ip, route, count: 1, resetAt: now + windowMs });
+		const newEntry = { ip, route, count: 1, resetAt: now + windowMs };
+		store.set(key, newEntry);
+		heapPush({ resetAt: newEntry.resetAt, key });
+		if (expiryHeap.length > MAX_RATE_LIMIT_ENTRIES * 2) compactHeap();
 		return { allowed: true };
 	}
 
 	if (now >= entry.resetAt) {
 		// Existing key, expired window: reset in place (no growth).
-		store.set(key, { ip, route, count: 1, resetAt: now + windowMs });
+		const newEntry = { ip, route, count: 1, resetAt: now + windowMs };
+		store.set(key, newEntry);
+		heapPush({ resetAt: newEntry.resetAt, key });
+		if (expiryHeap.length > MAX_RATE_LIMIT_ENTRIES * 2) compactHeap();
 		return { allowed: true };
 	}
 
@@ -97,6 +153,7 @@ export function checkRateLimit(
 export function resetRateLimit(ip?: string, route?: string) {
 	if (!ip && !route) {
 		store.clear();
+		expiryHeap.length = 0;
 		return;
 	}
 	for (const [key, entry] of store) {

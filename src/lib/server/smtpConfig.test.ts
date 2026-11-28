@@ -280,4 +280,37 @@ describe('getPooledTransport', () => {
 		});
 		expect(refetched).not.toBe(first);
 	});
+
+	test('evicts the least-recently-used transport instead of the first-inserted active one', () => {
+		resetSmtpTransportCache();
+		try {
+			const makeCfg = (host: string) => ({
+				host,
+				port: 587,
+				security: 'starttls' as const,
+				user: null,
+				pass: null,
+				from: 'a@b.com'
+			});
+			const cfg0 = makeCfg('smtp-0.example.com');
+			const cfg1 = makeCfg('smtp-1.example.com');
+
+			const t0 = getPooledTransport(cfg0);
+			const t1 = getPooledTransport(cfg1);
+			for (let i = 2; i < MAX_SMTP_TRANSPORT_CACHE; i++) {
+				getPooledTransport(makeCfg(`smtp-${i}.example.com`));
+			}
+
+			// Touch config 0 so it becomes most-recently-used.
+			expect(getPooledTransport(cfg0)).toBe(t0);
+
+			// One more host forces an eviction; cfg1 is the true LRU now.
+			getPooledTransport(makeCfg('smtp-overflow.example.com'));
+
+			expect(getPooledTransport(cfg0)).toBe(t0);
+			expect(getPooledTransport(cfg1)).not.toBe(t1);
+		} finally {
+			resetSmtpTransportCache();
+		}
+	});
 });

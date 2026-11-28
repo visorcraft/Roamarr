@@ -122,3 +122,9 @@ test('canServeInline allows PDF and non-SVG images only', () => {
 	expect(canServeInline('text/html')).toBe(false);
 	expect(canServeInline('application/octet-stream')).toBe(false);
 });
+
+test('buildContentDisposition escapes quotes/backslashes in filename and percent-encodes asterisk in filename*', () => {
+	expect(buildContentDisposition('a"b\\c*d.pdf')).toBe(
+		`attachment; filename="a_b_c*d.pdf"; filename*=UTF-8''a%22b%5Cc%2Ad.pdf`
+	);
+});

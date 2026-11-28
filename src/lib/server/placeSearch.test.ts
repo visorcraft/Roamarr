@@ -252,3 +252,35 @@ test('provider caches are separate per provider', async () => {
 	expect(second.provider).toBe('google');
 	expect(second.results[0].displayName).toBe('Av. Gustave Eiffel, 75007 Paris, France');
 });
+
+test('does not serve truncated cached results when a follow-up request asks for a larger limit', async () => {
+	const rows = [
+		{ ...NOMINATIM_ROW, name: 'Paris Landmark One', display_name: 'Paris Landmark One, Paris, France', lat: '48.8500', lon: '2.2900' },
+		{ ...NOMINATIM_ROW, name: 'Paris Landmark Two', display_name: 'Paris Landmark Two, Paris, France', lat: '48.8600', lon: '2.3000' },
+		{ ...NOMINATIM_ROW, name: 'Paris Landmark Three', display_name: 'Paris Landmark Three, Paris, France', lat: '48.8700', lon: '2.3100' }
+	];
+	let calls = 0;
+	const fetchImpl = async (url: string) => {
+		calls++;
+		const limit = Number(new URL(url).searchParams.get('limit'));
+		return jsonResponse(rows.slice(0, limit));
+	};
+
+	const first = await searchPlaceCatalog('paris landmark', { limit: 1, fetchImpl });
+	expect(first.ok).toBe(true);
+	if (!first.ok) return;
+	expect(first.results).toHaveLength(1);
+	expect(calls).toBe(1);
+
+	const second = await searchPlaceCatalog('paris landmark', { limit: 3, fetchImpl });
+	expect(second.ok).toBe(true);
+	if (!second.ok) return;
+	expect(second.results).toHaveLength(3);
+	expect(calls).toBe(2);
+
+	const third = await searchPlaceCatalog('paris landmark', { limit: 2, fetchImpl });
+	expect(third.ok).toBe(true);
+	if (!third.ok) return;
+	expect(third.results).toHaveLength(2);
+	expect(calls).toBe(2);
+});

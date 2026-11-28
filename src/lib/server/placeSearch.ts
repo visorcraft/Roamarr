@@ -51,7 +51,7 @@ const GOOGLE_FALLBACK_WARNING =
 
 type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
-const cache = new Map<string, { at: number; results: PlaceSearchResult[] }>();
+const cache = new Map<string, { at: number; requestedLimit: number; results: PlaceSearchResult[] }>();
 
 // Serialized request queue enforcing at most 1 req/s for either provider
 // (required by the Nominatim usage policy, harmless for Google).
@@ -62,22 +62,27 @@ function normalizeQuery(query: string): string {
 	return query.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
-function cachedResults(key: string): PlaceSearchResult[] | null {
+function cachedResults(key: string, limit: number): PlaceSearchResult[] | null {
 	const hit = cache.get(key);
 	if (!hit) return null;
 	if (Date.now() - hit.at > CACHE_TTL_MS) {
 		cache.delete(key);
 		return null;
 	}
+	if (hit.requestedLimit < limit && hit.results.length >= hit.requestedLimit) return null;
+	cache.delete(key);
+	cache.set(key, hit);
 	return hit.results;
 }
 
-function storeResults(key: string, results: PlaceSearchResult[]) {
-	if (cache.size >= CACHE_MAX_ENTRIES) {
+function storeResults(key: string, requestedLimit: number, results: PlaceSearchResult[]) {
+	if (cache.has(key)) {
+		cache.delete(key);
+	} else if (cache.size >= CACHE_MAX_ENTRIES) {
 		const oldest = cache.keys().next().value;
 		if (oldest !== undefined) cache.delete(oldest);
 	}
-	cache.set(key, { at: Date.now(), results });
+	cache.set(key, { at: Date.now(), requestedLimit, results });
 }
 
 async function waitTurn(): Promise<void> {
@@ -228,7 +233,7 @@ export async function searchPlaceCatalog(
 	const limit = Math.min(Math.max(opts.limit ?? 8, 1), 20);
 
 	const cacheKey = `${provider}:${key}`;
-	const cached = cachedResults(cacheKey);
+	const cached = cachedResults(cacheKey, limit);
 	if (cached) return { ok: true, results: cached.slice(0, limit), provider, ...(warning ? { warning } : {}) };
 
 	const fetchImpl = opts.fetchImpl ?? fetch;
@@ -239,7 +244,7 @@ export async function searchPlaceCatalog(
 				? await searchGoogle(key, limit, config.googleApiKey!, fetchImpl)
 				: await searchNominatim(key, limit, fetchImpl);
 		if (!Array.isArray(searched)) return searched;
-		storeResults(cacheKey, searched);
+		storeResults(cacheKey, limit, searched);
 		return { ok: true, results: searched, provider, ...(warning ? { warning } : {}) };
 	} catch (e) {
 		return classifyError(e);

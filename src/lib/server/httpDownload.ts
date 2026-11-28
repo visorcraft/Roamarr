@@ -39,9 +39,9 @@ export function sanitizeDownloadFilename(
 
 export function buildContentDisposition(filename: string, inline = false): string {
 	// ASCII-only quoted filename for legacy clients, RFC 5987 filename* for Unicode.
-	const ascii = filename.replace(/[^\x20-\x7e]/g, '_');
+	const ascii = filename.replace(/[^\x20-\x7e]|["\\]/g, '_');
 	const encoded = encodeURIComponent(filename).replace(
-		/['()]/g,
+		/['()*]/g,
 		(c) => '%' + c.charCodeAt(0).toString(16).toUpperCase()
 	);
 	return `${inline ? 'inline' : 'attachment'}; filename="${ascii}"; filename*=UTF-8''${encoded}`;

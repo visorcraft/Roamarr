@@ -101,6 +101,8 @@ export function getPooledTransport(config: SmtpTransportConfig): Transporter {
 	const hit = transportCache.get(key);
 	if (hit) {
 		hit.lastUsed = Date.now();
+		transportCache.delete(key);
+		transportCache.set(key, hit);
 		return hit.transport;
 	}
 	const transport = buildTransport(config);

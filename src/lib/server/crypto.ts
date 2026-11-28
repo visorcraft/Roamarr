@@ -2,10 +2,10 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 
 export function validateSecretFormat(secret: string): { ok: true } | { ok: false; error: string } {
 	const raw = Buffer.from(secret, 'base64');
-	if (raw.length !== 32) {
+	if (raw.length !== 32 || raw.toString('base64') !== secret) {
 		return {
 			ok: false,
-			error: `ROAMARR_SECRET must be a base64-encoded 32-byte value (got ${raw.length} bytes). Generate one with: openssl rand -base64 32`
+			error: `ROAMARR_SECRET must be a 32-byte value in canonical base64 (got ${raw.length} decoded bytes). Generate one with: openssl rand -base64 32`
 		};
 	}
 	return { ok: true };
@@ -36,12 +36,23 @@ export function encrypt(plain: string): string {
 }
 
 export function decrypt(blob: string): string {
-	const [v, nB, dataB] = blob.split('.');
+	const parts = blob.split('.');
+	if (parts.length !== 3) throw new Error('invalid encrypted blob format');
+	const [v, nB, dataB] = parts;
 	if (v !== 'v1') throw new Error('unsupported crypto version');
+	const nonce = Buffer.from(nB, 'base64');
 	const data = Buffer.from(dataB, 'base64');
+	if (
+		nonce.length !== 12 ||
+		data.length < 16 ||
+		nonce.toString('base64') !== nB ||
+		data.toString('base64') !== dataB
+	) {
+		throw new Error('invalid encrypted blob format');
+	}
 	const tag = data.subarray(data.length - 16);
 	const ct = data.subarray(0, data.length - 16);
-	const d = createDecipheriv('aes-256-gcm', key(), Buffer.from(nB, 'base64'));
+	const d = createDecipheriv('aes-256-gcm', key(), nonce, { authTagLength: 16 });
 	d.setAuthTag(tag);
 	return Buffer.concat([d.update(ct), d.final()]).toString('utf8');
 }

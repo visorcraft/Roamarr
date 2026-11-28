@@ -11,7 +11,7 @@ vi.mock('$lib/server/db', async () => {
 
 import { load, actions } from './+page.server';
 import { hashPassword } from '$lib/server/auth';
-import { generateSecret, enableTwoFactor, createPendingCookie } from '$lib/server/twoFactor';
+import { generateSecret, enableTwoFactor, createPendingCookie, resetTotpReplayCacheForTests } from '$lib/server/twoFactor';
 import { checkRateLimit, resetRateLimit, DEFAULT_MAX_ATTEMPTS } from '$lib/server/rateLimit';
 import { makeUser } from '../../../../tests/helpers';
 
@@ -39,6 +39,7 @@ function makeCookies(value?: string) {
 
 beforeEach(() => {
 	resetRateLimit();
+	resetTotpReplayCacheForTests();
 });
 
 test('load redirects when no pending 2FA cookie', () => {
@@ -138,6 +139,8 @@ test('verify action rejects off-site next values and keeps same-site ones', asyn
 		['/%5Cevil.example', '/'],
 		['%2Ftrips%2F42', '/trips/42']
 	] as const) {
+		// Each iteration simulates a separate login attempt in a fresh TOTP step.
+		resetTotpReplayCacheForTests();
 		const form = new FormData();
 		form.set('code', validToken(setup.secret));
 		const cookies = makeCookies(cookie);

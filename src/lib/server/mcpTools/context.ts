@@ -167,17 +167,19 @@ export function boundedOptional(value: unknown, field: string, max: number): str
 	return optString(value, max);
 }
 
-/** tripId, segmentId, or both. A segment id alone resolves its trip. */
+/** tripId, segmentId, or both. A segment id alone resolves its trip; when both are supplied, the segment must belong to that trip. */
 export function resolveAttachmentTarget(args: Record<string, unknown>): { tripId: number; segmentId: number | null } {
 	const tripId = optionalPositiveId(args.tripId, 'tripId');
 	const segmentId = optionalPositiveId(args.segmentId, 'segmentId');
 	if (tripId == null && segmentId == null) throw error(400, 'tripId or segmentId is required');
-	if (tripId == null) {
-		const seg = segmentsRepo.getSegmentById(segmentId!);
-		if (!seg) throw error(404, 'Not found');
+	if (segmentId != null) {
+		const seg = segmentsRepo.getSegmentById(segmentId);
+		if (!seg || (tripId != null && seg.tripId !== tripId)) {
+			throw error(404, tripId != null ? 'Segment not found on this trip' : 'Not found');
+		}
 		return { tripId: seg.tripId, segmentId };
 	}
-	return { tripId, segmentId };
+	return { tripId: tripId!, segmentId: null };
 }
 
 export function projectTripDocument(row: Omit<TripDocumentRow, 'attachmentId'>, includeNotes: boolean) {

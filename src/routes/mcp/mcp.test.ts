@@ -424,4 +424,96 @@ describe('mcp route', () => {
 		expect(res.status).toBe(401);
 		expect(await res.json()).toEqual({ error: 'Invalid or expired API key' });
 	});
+
+	test("rejects cross-user reuse of another user's mcp-session-id", async () => {
+		const tokenA = await getAccessToken(userId, ['trips:read']);
+		const init = await mcpPost({
+			request: initRequest(tokenA, {
+				jsonrpc: '2.0',
+				id: 1,
+				method: 'initialize',
+				params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1.0.0' } }
+			}),
+			getClientAddress: () => '127.0.0.1'
+		} as any);
+		expect(init.status).toBe(200);
+		const sessionId = init.headers.get('mcp-session-id')!;
+
+		const userB = makeUser(ctx.kit);
+		const tokenB = await getAccessToken(userB.id, ['trips:read']);
+
+		const postRes = await mcpPost({
+			request: new Request('http://localhost/mcp', {
+				method: 'POST',
+				body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+				headers: {
+					'Authorization': `Bearer ${tokenB}`,
+					'Content-Type': 'application/json',
+					'Accept': 'application/json, text/event-stream',
+					'mcp-session-id': sessionId
+				}
+			}),
+			getClientAddress: () => '127.0.0.1'
+		} as any);
+		expect(postRes.status).toBe(404);
+
+		const getRes = await mcpGet({
+			request: new Request('http://localhost/mcp', {
+				method: 'GET',
+				headers: {
+					'Authorization': `Bearer ${tokenB}`,
+					'Accept': 'text/event-stream',
+					'mcp-session-id': sessionId
+				}
+			}),
+			getClientAddress: () => '127.0.0.1'
+		} as any);
+		expect(getRes.status).toBe(404);
+
+		const reuse = await mcpPost({
+			request: new Request('http://localhost/mcp', {
+				method: 'POST',
+				body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list' }),
+				headers: {
+					'Authorization': `Bearer ${tokenA}`,
+					'Content-Type': 'application/json',
+					'Accept': 'application/json, text/event-stream',
+					'mcp-session-id': sessionId
+				}
+			}),
+			getClientAddress: () => '127.0.0.1'
+		} as any);
+		expect(reuse.status).toBe(200);
+	});
+
+	test('rejects reusing an mcp-session-id with a different scope set', async () => {
+		const tokenWide = await getAccessToken(userId, ['trips:read', 'trips:write']);
+		const init = await mcpPost({
+			request: initRequest(tokenWide, {
+				jsonrpc: '2.0',
+				id: 1,
+				method: 'initialize',
+				params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1.0.0' } }
+			}),
+			getClientAddress: () => '127.0.0.1'
+		} as any);
+		expect(init.status).toBe(200);
+		const sessionId = init.headers.get('mcp-session-id')!;
+
+		const tokenNarrow = await getAccessToken(userId, ['trips:read']);
+		const res = await mcpPost({
+			request: new Request('http://localhost/mcp', {
+				method: 'POST',
+				body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+				headers: {
+					'Authorization': `Bearer ${tokenNarrow}`,
+					'Content-Type': 'application/json',
+					'Accept': 'application/json, text/event-stream',
+					'mcp-session-id': sessionId
+				}
+			}),
+			getClientAddress: () => '127.0.0.1'
+		} as any);
+		expect(res.status).toBe(404);
+	});
 });

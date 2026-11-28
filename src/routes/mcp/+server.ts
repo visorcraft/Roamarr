@@ -8,6 +8,7 @@ import { checkRateLimit } from '$lib/server/rateLimit';
 import type { RequestHandler } from '@sveltejs/kit';
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import { deleteTransport, getTransport, registerTransport } from './transport';
+import type { McpSessionOwner } from './transport';
 
 /**
  * The MCP SDK caps request bodies at 4 MiB by default, which silently capped
@@ -25,6 +26,14 @@ function extractBearer(request: Request): string | null {
 	const auth = request.headers.get('authorization') ?? '';
 	if (!auth.startsWith('Bearer ')) return null;
 	return auth.slice(7);
+}
+
+function sessionOwner(token: AuthenticatedToken): McpSessionOwner {
+	return {
+		userId: token.userId,
+		clientId: token.clientId,
+		scopesKey: [...token.scopes].sort().join(' ')
+	};
 }
 
 /**
@@ -84,9 +93,11 @@ export const POST: RequestHandler = async ({ request, getClientAddress }) => {
 		scopes: token.scopes
 	};
 
+	const owner = sessionOwner(token);
+
 	const sessionId = request.headers.get('mcp-session-id');
 	if (sessionId) {
-		const transport = getTransport(sessionId);
+		const transport = getTransport(sessionId, owner);
 		if (!transport) {
 			return jsonRpcError('Session not found', 404);
 		}
@@ -113,7 +124,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress }) => {
 		// Store the transport by session ID once initialization completes so
 		// subsequent POST/GET/DELETE requests can reuse it.
 		onsessioninitialized: (sid) => {
-			registerTransport(sid, transport);
+			registerTransport(sid, transport, owner);
 		}
 	});
 
@@ -150,7 +161,7 @@ export const GET: RequestHandler = async ({ request, getClientAddress }) => {
 	if (!sessionId) {
 		return jsonRpcError('Bad Request: mcp-session-id header required', 400);
 	}
-	const transport = getTransport(sessionId);
+	const transport = getTransport(sessionId, sessionOwner(token));
 	if (!transport) {
 		return jsonRpcError('Session not found', 404);
 	}
@@ -180,7 +191,7 @@ export const DELETE: RequestHandler = async ({ request, getClientAddress }) => {
 	if (!sessionId) {
 		return jsonRpcError('Bad Request: mcp-session-id header required', 400);
 	}
-	const transport = getTransport(sessionId);
+	const transport = getTransport(sessionId, sessionOwner(token));
 	if (!transport) {
 		return jsonRpcError('Session not found', 404);
 	}

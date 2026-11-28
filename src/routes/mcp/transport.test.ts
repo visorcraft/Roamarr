@@ -36,3 +36,24 @@ test('registerTransport caps at MAX_MCP_SESSIONS by evicting the oldest', () => 
 	expect(getTransport('s0')).toBeUndefined();
 	expect(getTransport('s1000')).toBe(stub);
 });
+
+test('getTransport enforces session owner binding (userId, clientId, scopesKey)', () => {
+	registerTransport('owned', stub, { userId: 1, clientId: 'c1', scopesKey: 'trips:read' });
+
+	expect(getTransport('owned', { userId: 1, clientId: 'c1', scopesKey: 'trips:read' })).toBe(stub);
+	expect(getTransport('owned')).toBeUndefined();
+	expect(getTransport('owned', { userId: 2, clientId: 'c1', scopesKey: 'trips:read' })).toBeUndefined();
+	expect(getTransport('owned', { userId: 1, clientId: 'c2', scopesKey: 'trips:read' })).toBeUndefined();
+	expect(getTransport('owned', { userId: 1, clientId: 'c1', scopesKey: 'trips:write' })).toBeUndefined();
+});
+
+test('registerTransport evicts the least-recently-used session rather than the first-inserted active one', () => {
+	for (let i = 0; i < 1000; i++) registerTransport(`s${i}`, stub);
+
+	expect(getTransport('s0')).toBe(stub);
+
+	registerTransport('s1000', stub);
+
+	expect(getTransport('s0')).toBe(stub);
+	expect(getTransport('s1')).toBeUndefined();
+});

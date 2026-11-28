@@ -180,9 +180,9 @@ test('flow cookie rejects tampering, bad signatures, and expiry', () => {
 	const flow = createOidcFlow(null, 1_000);
 	expect(verifyOidcFlowCookie(undefined)).toBeNull();
 	expect(verifyOidcFlowCookie('garbage')).toBeNull();
-	expect(verifyOidcFlowCookie(`${flow.cookieValue}x`)).toBeNull();
+	expect(verifyOidcFlowCookie(`${flow.cookieValue}zzz`, 1_001)).toBeNull();
 	const tampered = `${Buffer.from(JSON.stringify({ ...flow, state: 'evil' })).toString('base64url')}.${flow.cookieValue.split('.').pop()}`;
-	expect(verifyOidcFlowCookie(tampered)).toBeNull();
+	expect(verifyOidcFlowCookie(tampered, 1_001)).toBeNull();
 	// Created at t=1000 with a 10-minute TTL: valid at t=1001, expired later.
 	expect(verifyOidcFlowCookie(flow.cookieValue, 1_001)).not.toBeNull();
 	expect(verifyOidcFlowCookie(flow.cookieValue, 1_000 + 601_000)).toBeNull();
@@ -263,6 +263,13 @@ test('verifyIdToken accepts aud arrays containing the client id', () => {
 	expect(claims.sub).toBe('sub-1');
 });
 
+test('verifyIdToken checks the authorized party when present', () => {
+	expect(() => verify(signClaims(validClaims({ azp: 'other' })))).toThrow(
+		'OIDC id_token authorized party mismatch'
+	);
+	expect(verify(signClaims(validClaims({ azp: CLIENT_ID }))).sub).toBe('sub-1');
+});
+
 test('verifyIdToken rejects wrong issuer, audience, expiry, iat, and nonce', () => {
 	expect(() => verify(signClaims(validClaims({ iss: 'https://evil.example.com' })))).toThrow(/issuer/);
 	expect(() => verify(signClaims(validClaims({ aud: 'someone-else' })))).toThrow(/audience/);
@@ -316,6 +323,65 @@ test('links an existing user by verified email and records the sub', async () =>
 	} as IdTokenClaims);
 	expect(res).toEqual({ ok: true, userId: u.id, outcome: 'linked' });
 	expect(usersRepo.getUserById(u.id)?.oidc_sub).toBe('sub-sso');
+});
+
+test('rejects a different subject for a linked email and accepts the linked subject', async () => {
+	const user = makeUser(kitDb(), { email: 'linked@x.c' });
+	usersRepo.updateUser(user.id, { oidc_sub: 'sub-linked' });
+	const claims = { email: 'linked@x.c', email_verified: true };
+
+	expect(await resolveOidcUser({ ...claims, sub: 'sub-different' })).toEqual({
+		ok: false,
+		error: 'This account is already linked to a different SSO identity.'
+	});
+	expect(await resolveOidcUser({ ...claims, sub: 'sub-linked' })).toEqual({
+		ok: true,
+		userId: user.id,
+		outcome: 'linked'
+	});
+});
+
+test('rejects linking an email account to a subject owned by another user', async () => {
+	const owner = makeUser(kitDb(), { email: 'subject-owner@x.c' });
+	usersRepo.updateUser(owner.id, { oidc_sub: 'sub-owned' });
+	const user = makeUser(kitDb(), { email: 'unlinked@x.c' });
+
+	expect(await resolveOidcUser({ sub: 'sub-owned', email: 'unlinked@x.c', email_verified: true })).toEqual({
+		ok: false,
+		error: 'This SSO identity is already linked to another account.'
+	});
+	expect(usersRepo.getUserById(user.id)?.oidc_sub).toBeNull();
+});
+
+test('uses the linked subject when the provider sends a new verified email', async () => {
+	configureRegistration(true);
+	const user = makeUser(kitDb(), { email: 'original@x.c' });
+	usersRepo.updateUser(user.id, { oidc_sub: 'sub-email-changed' });
+	const claims = { sub: 'sub-email-changed', email: 'changed@x.c', email_verified: true };
+
+	expect(await resolveOidcUser(claims)).toEqual({
+		ok: true,
+		userId: user.id,
+		outcome: 'linked_by_sub'
+	});
+	expect(usersRepo.getUserByEmail(claims.email)).toBeNull();
+});
+
+test('concurrent sign-ins provision only one user for the same subject', async () => {
+	configureRegistration(true);
+	const claims = { sub: 'sub-concurrent', email_verified: true };
+	const results = await Promise.all([
+		resolveOidcUser({ ...claims, email: 'concurrent-first@x.c' }),
+		resolveOidcUser({ ...claims, email: 'concurrent-second@x.c' })
+	]);
+	const owner = usersRepo.getUserByOidcSub(claims.sub);
+
+	expect(results).toEqual(
+		expect.arrayContaining([
+			{ ok: true, userId: Number(owner?.id), outcome: 'provisioned' },
+			{ ok: true, userId: Number(owner?.id), outcome: 'linked_by_sub' }
+		])
+	);
 });
 
 test('rejects unverified email claims', async () => {

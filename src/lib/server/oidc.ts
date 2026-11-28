@@ -292,9 +292,10 @@ export function verifyOidcFlowCookie(
 	if (dot <= 0) return null;
 	const payload = value.slice(0, dot);
 	const sig = value.slice(dot + 1);
+	if (!/^[0-9a-f]{64}$/i.test(sig)) return null;
 	const expected = Buffer.from(sign(payload), 'hex');
 	const actual = Buffer.from(sig, 'hex');
-	if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return null;
+	if (!timingSafeEqual(actual, expected)) return null;
 	let flow: OidcFlow;
 	try {
 		flow = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as OidcFlow;
@@ -457,6 +458,9 @@ export function verifyIdToken(
 	if (claims.iss !== opts.issuer) throw new OidcError('OIDC id_token issuer mismatch');
 	const aud = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
 	if (!aud.includes(opts.clientId)) throw new OidcError('OIDC id_token audience mismatch');
+	if (claims.azp !== undefined && claims.azp !== opts.clientId) {
+		throw new OidcError('OIDC id_token authorized party mismatch');
+	}
 	if (typeof claims.exp !== 'number' || claims.exp < now - CLOCK_SKEW_S) {
 		throw new OidcError('OIDC id_token is expired');
 	}
@@ -491,18 +495,22 @@ export async function resolveOidcUser(claims: IdTokenClaims): Promise<OidcUserRe
 		const existing = usersRepo.getUserByEmail(email);
 		if (existing) {
 			if (existing.disabled) return { ok: false, error: 'This account is disabled.' };
+			if (existing.oidc_sub && existing.oidc_sub !== claims.sub) {
+				return { ok: false, error: 'This account is already linked to a different SSO identity.' };
+			}
 			if (!existing.oidc_sub) {
+				const subOwner = usersRepo.getUserByOidcSub(claims.sub);
+				if (subOwner && Number(subOwner.id) !== Number(existing.id)) {
+					return { ok: false, error: 'This SSO identity is already linked to another account.' };
+				}
 				usersRepo.updateUser(Number(existing.id), { oidc_sub: claims.sub });
 			}
 			logAudit(Number(existing.id), 'oidc_login_linked', 'user', Number(existing.id), {});
 			return { ok: true, userId: Number(existing.id), outcome: 'linked' };
 		}
-		return provisionOidcUser(claims, email);
 	}
 
-	// No verified email: fall back to the provider subject recorded on an
-	// earlier email-linked login. Provisioning without a verified email is
-	// never allowed — Roamarr accounts require a real email address.
+	// A known subject can sign in even if the provider changes or omits the email.
 	const bySub = usersRepo.getUserByOidcSub(claims.sub);
 	if (bySub) {
 		if (bySub.disabled) return { ok: false, error: 'This account is disabled.' };
@@ -510,6 +518,7 @@ export async function resolveOidcUser(claims: IdTokenClaims): Promise<OidcUserRe
 		return { ok: true, userId: Number(bySub.id), outcome: 'linked_by_sub' };
 	}
 	if (email) {
+		if (claims.email_verified === true) return provisionOidcUser(claims, email);
 		return { ok: false, error: 'The identity provider did not verify this email address.' };
 	}
 	return { ok: false, error: 'The identity provider did not return an email address.' };
@@ -539,6 +548,10 @@ async function provisionOidcUser(claims: IdTokenClaims, email: string): Promise<
 	// Random 32-byte password: the hash is valid argon2id but the password is
 	// unknowable, so password login is effectively disabled for this account.
 	const passwordHash = await hashPassword(randomBytes(32).toString('base64url'));
+	// Another sign-in may have linked this email or subject during hashing.
+	if (usersRepo.getUserByEmail(email) || usersRepo.getUserByOidcSub(claims.sub)) {
+		return resolveOidcUser(claims);
+	}
 	const user = usersRepo.createUser({
 		email,
 		password_hash: passwordHash,

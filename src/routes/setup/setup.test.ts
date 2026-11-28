@@ -10,21 +10,49 @@ vi.mock('$lib/server/db', async () => {
 import { _createAdmin as createAdmin, actions, load } from './+page.server';
 import { users } from '$lib/server/db/mongrelSchema';
 import { checkRateLimit, resetRateLimit, DEFAULT_MAX_ATTEMPTS } from '$lib/server/rateLimit';
+import { listSessionsForUser } from '$lib/server/repositories/usersRepo';
 
-test('creates exactly one admin; second attempt rejected', () => {
-	createAdmin({
-		email: 'Admin@X.com ',
-		password: 'correcthorse',
-		displayName: 'Admin',
-		instanceName: 'R',
-		timezone: 'UTC'
+function setupEvent(password: string, headers?: Headers) {
+	return {
+		request: {
+			headers,
+			formData: async () =>
+				new Map([
+					['email', 'Admin@X.com '],
+					['displayName', 'Admin'],
+					['password', password],
+					['confirmPassword', password]
+				])
+		},
+		getClientAddress: () => '192.0.2.1',
+		cookies: { set: vi.fn() },
+		locals: {}
+	};
+}
+
+test.each([
+	['ASCII', 'a'.repeat(1025)],
+	['multibyte UTF-8', 'é'.repeat(513)]
+])('setup rejects an oversized %s password', async (_encoding, password) => {
+	await expect(actions.default(setupEvent(password) as any)).resolves.toMatchObject({
+		status: 400,
+		data: { error: 'Password must be 1024 bytes or fewer.' }
 	});
+});
+
+test('setup creates one admin and records session metadata; second attempt rejected', async () => {
+	const event = setupEvent('é'.repeat(512), new Headers({ 'user-agent': 'SetupTest/1.0' }));
+	await expect(actions.default(event as any)).rejects.toMatchObject({ status: 303, location: '/' });
 	const all = (ctx as any).kit.selectFrom(users).executeSync();
 	expect(all.length).toBe(1);
 	expect(all[0].role).toBe('admin');
 	expect(all[0].email).toBe('admin@x.com');
 	expect(Number(all[0].flight_checkin_lead_hours)).toBe(24);
 	expect(Number(all[0].document_expiry_lead_days)).toBe(90);
+	expect(event.cookies.set).toHaveBeenCalledWith('session', expect.any(String), expect.any(Object));
+	expect(listSessionsForUser(Number(all[0].id))).toMatchObject([
+		{ last_ip: '192.0.2.1', user_agent: 'SetupTest/1.0' }
+	]);
 	expect(() =>
 		createAdmin({
 			email: 'b@x.com',

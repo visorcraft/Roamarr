@@ -21,7 +21,8 @@ export async function _registerUser(email: string, password: string, displayName
 
 export const actions: Actions = {
 	default: async ({ request, cookies, getClientAddress }) => {
-		const limit = checkRateLimit(getClientAddress(), 'register');
+		const ip = getClientAddress();
+		const limit = checkRateLimit(ip, 'register');
 		if (!limit.allowed)
 			return fail(429, {
 				error: 'Too many attempts. Try again later.',
@@ -34,16 +35,27 @@ export const actions: Actions = {
 			displayName = String(f.get('displayName') ?? '');
 		if (!email || password.length < 8 || !displayName)
 			return fail(400, { error: 'All fields required; password ≥ 8 chars.' });
+		if (Buffer.byteLength(password, 'utf8') > 1024)
+			return fail(400, { error: 'Password must be 1024 bytes or fewer.' });
 		let u;
 		try {
 			u = await _registerUser(email, password, displayName);
 		} catch (e) {
-			if (e instanceof Error && e.message.includes('already registered')) {
-				return fail(409, { error: 'Email already registered.' });
+			if (e instanceof Error) {
+				if (e.message.includes('already registered')) {
+					return fail(409, { error: 'Email already registered.' });
+				}
+				switch (e.message) {
+					case 'A valid email is required.':
+					case 'Display name is required and must be 200 characters or fewer.':
+					case 'password must be 8–1024 bytes':
+						return fail(400, { error: e.message });
+				}
 			}
 			throw e;
 		}
-		cookies.set('session', createSession(u.id), sessionCookieOptions());
+		const userAgent = request.headers?.get?.('user-agent') ?? undefined;
+		cookies.set('session', createSession(u.id, ip, userAgent), sessionCookieOptions());
 		throw redirect(303, '/');
 	}
 };

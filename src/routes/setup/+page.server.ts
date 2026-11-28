@@ -62,7 +62,8 @@ export const actions: Actions = {
 			});
 		}
 
-		const limit = checkRateLimit(getClientAddress(), 'setup');
+		const ip = getClientAddress();
+		const limit = checkRateLimit(ip, 'setup');
 		if (!limit.allowed)
 			return fail(429, {
 				error: 'Too many attempts. Try again later.',
@@ -77,6 +78,8 @@ export const actions: Actions = {
 		const timezone = String(f.get('timezone') ?? 'UTC');
 		if (!email || password.length < 8 || !displayName)
 			return fail(400, { error: 'All fields required; password ≥ 8 chars.' });
+		if (Buffer.byteLength(password, 'utf8') > 1024)
+			return fail(400, { error: 'Password must be 1024 bytes or fewer.' });
 		if (password !== confirmPassword)
 			return fail(400, { error: 'Passwords do not match.' });
 		let user;
@@ -91,7 +94,8 @@ export const actions: Actions = {
 			}
 			throw e;
 		}
-		cookies.set('session', createSession(user.id), sessionCookieOptions());
+		const userAgent = request.headers?.get?.('user-agent') ?? undefined;
+		cookies.set('session', createSession(user.id, ip, userAgent), sessionCookieOptions());
 		throw redirect(303, '/');
 	}
 };

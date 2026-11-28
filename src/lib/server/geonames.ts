@@ -1,8 +1,8 @@
-import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { createReadStream, createWriteStream, type ReadStream } from 'node:fs';
+import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Readable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createInterface } from 'node:readline';
 import unzipper from 'unzipper';
@@ -19,7 +19,27 @@ import { nowIso } from './tz';
 export type { GeonamesCityRow };
 export const GEONAMES_DOWNLOAD_URL = 'https://download.geonames.org/export/dump/cities1000.zip';
 export const GEONAMES_ADMIN1_URL = 'https://download.geonames.org/export/dump/admin1CodesASCII.txt';
+export const MAX_CITIES_ZIP_BYTES = 64 * 1024 * 1024;
+export const MAX_CITIES_TXT_BYTES = 128 * 1024 * 1024;
+export const MAX_ADMIN1_BYTES = 10 * 1024 * 1024;
 const IMPORT_TIMEOUT_MS = 5 * 60 * 1000;
+
+interface GeonamesImportLimits {
+	maxZipBytes?: number;
+	maxTxtBytes?: number;
+	maxAdmin1Bytes?: number;
+}
+
+function limitBytes(maxBytes: number, message: string): Transform {
+	let total = 0;
+	return new Transform({
+		transform(chunk: Buffer, _encoding, callback) {
+			total += chunk.byteLength;
+			if (total > maxBytes) return callback(new Error(message));
+			callback(null, chunk);
+		}
+	});
+}
 
 export function parseCities1000Line(line: string): GeonamesCityRow | null {
 	const trimmed = line.trim();
@@ -102,14 +122,36 @@ async function importAdmin1FromText(text: string): Promise<number> {
 	return importAdmin1Batch(rows);
 }
 
-async function importAdmin1LabelsFromUrl(): Promise<number> {
+async function importAdmin1LabelsFromUrl(maxBytes = MAX_ADMIN1_BYTES): Promise<number> {
 	const controller = new AbortController();
 	const timeout = setTimeout(() => controller.abort(), IMPORT_TIMEOUT_MS);
 	try {
 		const res = await fetch(GEONAMES_ADMIN1_URL, { redirect: 'follow', signal: controller.signal });
-		if (!res.ok) return 0;
-		const text = await res.text();
-		return await importAdmin1FromText(text);
+		if (!res.body) return 0;
+		if (!res.ok || Number(res.headers.get('content-length')) > maxBytes) {
+			await res.body.cancel();
+			return 0;
+		}
+
+		const reader = res.body.getReader();
+		const decoder = new TextDecoder();
+		let total = 0;
+		let text = '';
+		try {
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				total += value.byteLength;
+				if (total > maxBytes) {
+					await reader.cancel();
+					return 0;
+				}
+				text += decoder.decode(value, { stream: true });
+			}
+		} finally {
+			reader.releaseLock();
+		}
+		return await importAdmin1FromText(text + decoder.decode());
 	} catch {
 		return 0;
 	} finally {
@@ -117,31 +159,59 @@ async function importAdmin1LabelsFromUrl(): Promise<number> {
 	}
 }
 
-async function importCitiesFromZipFile(zipPath: string): Promise<{ imported: number }> {
+async function importCitiesFromZipFile(
+	zipPath: string,
+	maxTxtBytes = MAX_CITIES_TXT_BYTES
+): Promise<{ imported: number }> {
 	const extractDir = await mkdtemp(path.join(tmpdir(), 'roamarr-geonames-extract-'));
+	const archiveStreams = new Set<ReadStream>();
 	try {
-		const directory = await unzipper.Open.file(zipPath);
+		// Stopping the entry stream early does not close unzipper's archive readers.
+		const directory = await unzipper.Open.custom({
+			size: async () => (await stat(zipPath)).size,
+			stream(start, length) {
+				const stream = createReadStream(zipPath, { start, end: length ? start + length : undefined });
+				archiveStreams.add(stream);
+				stream.once('close', () => archiveStreams.delete(stream));
+				return stream;
+			}
+		});
 		const entry = directory.files.find((f) => f.path === 'cities1000.txt');
 		if (!entry) {
 			throw new Error('cities1000.txt not found in archive');
 		}
 
+		const sizeError = `cities1000.txt exceeds the ${maxTxtBytes}-byte limit`;
+		if (Number.isFinite(entry.uncompressedSize) && entry.uncompressedSize > maxTxtBytes) {
+			throw new Error(sizeError);
+		}
 		const txtPath = path.join(extractDir, 'cities1000.txt');
-		await pipeline(entry.stream(), createWriteStream(txtPath));
+		await pipeline(entry.stream(), limitBytes(maxTxtBytes, sizeError), createWriteStream(txtPath));
 		return await importCitiesFromTextFile(txtPath);
 	} finally {
+		await Promise.all(
+			[...archiveStreams].map((stream) => new Promise<void>((resolve) => stream.close(() => resolve())))
+		);
 		await rm(extractDir, { recursive: true, force: true });
 	}
 }
 
-export async function importCitiesFromReadable(readable: Readable): Promise<{ imported: number }> {
+export async function importCitiesFromReadable(
+	readable: Readable,
+	limits?: GeonamesImportLimits
+): Promise<{ imported: number }> {
+	const maxZipBytes = limits?.maxZipBytes ?? MAX_CITIES_ZIP_BYTES;
 	const tempDir = await mkdtemp(path.join(tmpdir(), 'roamarr-geonames-'));
 	try {
 		const zipPath = path.join(tempDir, 'cities1000.zip');
-		await pipeline(readable, createWriteStream(zipPath));
-		const result = await importCitiesFromZipFile(zipPath);
+		await pipeline(
+			readable,
+			limitBytes(maxZipBytes, `cities1000.zip exceeds the ${maxZipBytes}-byte limit`),
+			createWriteStream(zipPath)
+		);
+		const result = await importCitiesFromZipFile(zipPath, limits?.maxTxtBytes);
 		// Best-effort labels (network may be unavailable for offline zip upload)
-		await importAdmin1LabelsFromUrl();
+		await importAdmin1LabelsFromUrl(limits?.maxAdmin1Bytes);
 		ensureAdmin1LabelsFromCities();
 		return result;
 	} finally {
@@ -149,7 +219,10 @@ export async function importCitiesFromReadable(readable: Readable): Promise<{ im
 	}
 }
 
-export async function importCitiesFromUrl(url = GEONAMES_DOWNLOAD_URL): Promise<{ imported: number }> {
+export async function importCitiesFromUrl(
+	url = GEONAMES_DOWNLOAD_URL,
+	limits?: GeonamesImportLimits
+): Promise<{ imported: number }> {
 	const controller = new AbortController();
 	const timeout = setTimeout(() => controller.abort(), IMPORT_TIMEOUT_MS);
 	try {
@@ -158,7 +231,8 @@ export async function importCitiesFromUrl(url = GEONAMES_DOWNLOAD_URL): Promise<
 		if (!res.body) throw new Error('GeoNames download returned no body');
 		const result = await importCitiesFromReadable(
 			// Node/DOM ReadableStream types differ; cast is required.
-			Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream)
+			Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream),
+			limits
 		);
 		updateSettings({ mapsEnabled: true, mapsGeonamesImportedAt: nowIso() });
 		return result;

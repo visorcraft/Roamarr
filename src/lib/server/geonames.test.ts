@@ -1,5 +1,9 @@
-import { test, expect, vi } from 'vitest';
+import { readdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { Readable } from 'node:stream';
+import { afterEach, test, expect, vi } from 'vitest';
 import { eq } from '@visorcraft/mongreldb-kit';
+import unzipper from 'unzipper';
 
 const ctx = vi.hoisted(() => ({ kit: null as never }));
 vi.mock('./db', async () => {
@@ -8,12 +12,31 @@ vi.mock('./db', async () => {
 	return ctx;
 });
 
-import { parseCities1000Line, parseAdmin1Line, bulkInsertCities } from './geonames';
+import {
+	bulkInsertCities,
+	importCitiesFromReadable,
+	importCitiesFromUrl,
+	parseAdmin1Line,
+	parseCities1000Line
+} from './geonames';
 import { geonamesCities } from './db/mongrelSchema';
+import { getCityByGeoNameId, listAdmin1ForCountry } from './repositories/travelDataRepo';
 
 // GeoNames fields: id,name,ascii,alt,lat,lng,fclass,fcode,cc,cc2,admin1,admin2,...
 const SAMPLE_LINE =
 	'2988507\tParis\tParis\t\t48.8534\t2.3488\tP\tPPLC\tFR\t\t11\t75\t\t\t2161000\t\t\tEurope/Paris\t2024-01-01';
+
+// Single-entry ZIP containing SAMPLE_LINE as cities1000.txt.
+const SAMPLE_ZIP = Buffer.from(
+	'UEsDBBQAAAAIAAAAIQBPV0e6TAAAAFgAAAAOAAAAY2l0aWVzMTAwMC50eHQtyyEOgDAMBVD9D7PRdi0rmoBCNNwAgUBBRrg/AsxzTwZ3o4rY2nH/Qj27FYXkou4IRCwj5hVgRjUAwj0TEYDpaee1d98UEk3EifgFUEsBAhQDFAAAAAgAAAAhAE9XR7pMAAAAWAAAAA4AAAAAAAAAAAAAAIABAAAAAGNpdGllczEwMDAudHh0UEsFBgAAAAABAAEAPAAAAHgAAAAAAA==',
+	'base64'
+);
+
+async function geonamesTempDirs() {
+	return (await readdir(tmpdir())).filter((name) => name.startsWith('roamarr-geonames-')).sort();
+}
+
+afterEach(() => vi.restoreAllMocks());
 
 test('parseCities1000Line extracts required fields including admin1', () => {
 	const row = parseCities1000Line(SAMPLE_LINE);
@@ -88,4 +111,93 @@ test('city import preserves alternate names', () => {
 	const stored = (ctx as { kit: import('@visorcraft/mongreldb-kit').KitDatabase }).kit
 		.selectFrom(geonamesCities).where(eq(geonamesCities.geoname_id, BigInt(row.geonameId))).executeSync()[0];
 	expect(stored.alternate_names).toBe(row.alternateNames);
+});
+
+test.each([
+	{ description: 'declared size exceeds the limit', declaredSize: SAMPLE_LINE.length, streamsEntry: false },
+	{ description: 'stream exceeds the declared size', declaredSize: 16, streamsEntry: true }
+])('rejects oversized city text and removes temp directories when $description', async ({
+	declaredSize,
+	streamsEntry
+}) => {
+	const before = await geonamesTempDirs();
+	const openArchive = unzipper.Open.custom;
+	const archiveStreams: Readable[] = [];
+	let entryStream: ReturnType<typeof vi.spyOn> | undefined;
+	vi.spyOn(unzipper.Open, 'custom').mockImplementation(async (source) => {
+		const directory = await openArchive({
+			...source,
+			stream(start, length) {
+				const stream = source.stream(start, length);
+				archiveStreams.push(stream);
+				return stream;
+			}
+		});
+		const [entry] = directory.files;
+		entry.uncompressedSize = declaredSize;
+		entryStream = vi.spyOn(entry, 'stream');
+		return directory;
+	});
+	const fetchMock = vi.spyOn(globalThis, 'fetch');
+
+	await expect(
+		importCitiesFromReadable(Readable.from([SAMPLE_ZIP]), { maxTxtBytes: 16 })
+	).rejects.toThrow('cities1000.txt exceeds the 16-byte limit');
+	expect(entryStream?.mock.calls).toHaveLength(streamsEntry ? 1 : 0);
+	expect(archiveStreams.every((stream) => stream.closed)).toBe(true);
+	expect(await geonamesTempDirs()).toEqual(before);
+	expect(fetchMock).not.toHaveBeenCalled();
+});
+
+test('rejects an oversized zip stream and removes its temp directory', async () => {
+	const before = await geonamesTempDirs();
+	const openArchive = vi.spyOn(unzipper.Open, 'custom');
+	const zip = Readable.from([SAMPLE_ZIP.subarray(0, 16), SAMPLE_ZIP.subarray(16)]);
+
+	await expect(importCitiesFromReadable(zip, { maxZipBytes: 16 })).rejects.toThrow(
+		'cities1000.zip exceeds the 16-byte limit'
+	);
+	expect(zip.destroyed).toBe(true);
+	expect(openArchive).not.toHaveBeenCalled();
+	expect(await geonamesTempDirs()).toEqual(before);
+});
+
+test.each([
+	{ contentLength: '100', expectedReads: 0 },
+	{ contentLength: undefined, expectedReads: 2 },
+	{ contentLength: '32', expectedReads: 2 }
+])('cancels oversized admin1 responses and still imports cities ($contentLength)', async ({
+	contentLength,
+	expectedReads
+}) => {
+	const cancel = vi.fn();
+	const chunks = ['US.TX\tTexas\tTexas\t4736286\n', '# This chunk puts the response over the limit\n'];
+	const pull = vi.fn((controller: ReadableStreamDefaultController<Uint8Array>) => {
+		const chunk = chunks.shift();
+		if (chunk === undefined) controller.close();
+		else controller.enqueue(Buffer.from(chunk));
+	});
+	const body = new ReadableStream({ pull, cancel }, { highWaterMark: 0 });
+	const headers = contentLength === undefined ? undefined : { 'content-length': contentLength };
+	vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body, { headers }));
+
+	await expect(
+		importCitiesFromReadable(Readable.from([SAMPLE_ZIP]), { maxAdmin1Bytes: 32 })
+	).resolves.toEqual({ imported: 1 });
+	expect(pull).toHaveBeenCalledTimes(expectedReads);
+	expect(cancel).toHaveBeenCalledOnce();
+	expect(listAdmin1ForCountry('US')).toEqual([]);
+	expect(getCityByGeoNameId(2988507)?.name).toBe('Paris');
+});
+
+test('imports valid GeoNames city and admin1 downloads', async () => {
+	vi.spyOn(globalThis, 'fetch')
+		.mockResolvedValueOnce(new Response(new Uint8Array(SAMPLE_ZIP)))
+		.mockResolvedValueOnce(new Response('FR.11\tÎle-de-France\tIle-de-France\t3012874\n'));
+
+	await expect(importCitiesFromUrl()).resolves.toEqual({ imported: 1 });
+	expect(getCityByGeoNameId(2988507)?.name).toBe('Paris');
+	expect(listAdmin1ForCountry('FR')).toEqual([
+		{ countryCode: 'FR', admin1Code: '11', name: 'Île-de-France', asciiName: 'Ile-de-France' }
+	]);
 });

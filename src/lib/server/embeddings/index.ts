@@ -59,13 +59,36 @@ function patchEmbeddings(partial: Partial<EmbeddingsConfig>): EmbeddingsConfig {
 	return next;
 }
 
+/** One in-flight corpus rebuild. Concurrent callers share it so wipes cannot interleave. */
+let activeReindex: Promise<{ trips: number; segments: number; places: number }> | null = null;
+/** One in-flight enable. Same model coalesces; a different model waits, then starts. */
+let activeEnable: { modelId: string; promise: Promise<EmbeddingsConfig> } | null = null;
+
 /**
  * Enable embeddings: mark downloading, fetch MiniLM ONNX from HF Hub, reindex,
  * then mark ready. Cached Hub files make subsequent enables fast.
+ * Concurrent enables of the same model share one in-flight attempt.
  */
 export async function enableEmbeddings(model?: string): Promise<EmbeddingsConfig> {
 	const current = getEmbeddingsConfig();
 	const modelId = (model?.trim() || current.model || DEFAULT_EMBEDDINGS_CONFIG.model).trim();
+
+	if (activeEnable?.modelId === modelId) return activeEnable.promise;
+	if (activeEnable) {
+		await activeEnable.promise.catch(() => {});
+		return enableEmbeddings(model);
+	}
+
+	const run = performEnable(modelId);
+	activeEnable = { modelId, promise: run };
+	try {
+		return await run;
+	} finally {
+		if (activeEnable?.promise === run) activeEnable = null;
+	}
+}
+
+async function performEnable(modelId: string): Promise<EmbeddingsConfig> {
 	patchEmbeddings({
 		enabled: true,
 		model: modelId,
@@ -77,7 +100,8 @@ export async function enableEmbeddings(model?: string): Promise<EmbeddingsConfig
 		if (!getEmbeddingsConfig().enabled) return getEmbeddingsConfig();
 		// Temporarily treat as ready so upsert helpers work during reindex.
 		patchEmbeddings({ enabled: true, model: modelId, status: 'ready', error: null });
-		await reindexAll();
+		// Internal helper: calling reindexAll here would wait on activeEnable and deadlock.
+		await runReindexAll();
 		if (!getEmbeddingsConfig().enabled) return getEmbeddingsConfig();
 		return patchEmbeddings({
 			enabled: true,
@@ -185,15 +209,44 @@ export function removeTripSearchDocuments(tripId: number): void {
 		.executeSync();
 }
 
+/** Public trip tags as a space-separated string. Empty when `raw` is not a JSON array. */
+function parseTripTags(raw: string): string {
+	try {
+		const parsed = JSON.parse(raw);
+		return Array.isArray(parsed) ? parsed.join(' ') : '';
+	} catch {
+		return '';
+	}
+}
+
+const TOKEN_SPLIT_RE = /[^\p{L}\p{N}]+/u;
+
+/**
+ * True when some whitespace-delimited query word is fully grounded in public
+ * title/body tokens. Every alphanumeric part of that word must match, so a
+ * compound probe such as SECRET-LISBON-777 does not pass on the public part alone.
+ * A word that splits to no parts (pure punctuation) does not match: `[].every` is true.
+ */
+function queryMatchesPublicText(query: string, title: string, safeBody: string): boolean {
+	const publicTokens = `${title} ${safeBody}`.toLowerCase().split(TOKEN_SPLIT_RE).filter(Boolean);
+	if (publicTokens.length === 0) return false;
+	const publicTokenSet = new Set(publicTokens);
+	const queryWords = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+	return queryWords.some((word) => {
+		const parts = word.split(TOKEN_SPLIT_RE).filter(Boolean);
+		return (
+			parts.length > 0 &&
+			parts.every(
+				(part) =>
+					publicTokenSet.has(part) ||
+					(part.length >= 2 && publicTokens.some((token) => token.startsWith(part)))
+			)
+		);
+	});
+}
+
 function tripSearchDoc(trip: tripsRepo.Trip): SearchDocumentInput {
-	const tags = (() => {
-		try {
-			const parsed = JSON.parse(trip.tags);
-			return Array.isArray(parsed) ? parsed.join(' ') : '';
-		} catch {
-			return '';
-		}
-	})();
+	const tags = parseTripTags(trip.tags);
 	const city = trip.destinationCityName ?? '';
 	const country = trip.destinationCountryCode ?? '';
 	const dest = trip.destination ?? '';
@@ -294,19 +347,18 @@ export async function indexTrip(tripId: number): Promise<void> {
 	await writeSearchDocument(tripSearchDoc(trip));
 	const segs = segmentsRepo.listSegmentsForTrip(tripId);
 	const keep = new Set(segs.map((s) => s.id));
-	// Drop segment docs that no longer exist for this trip. Match on the stored
-	// href (and the live segment when it still exists) so deleted segments are
-	// caught too — getSegmentById returns null for rows already gone.
+	// Same href scope as removeTripSearchDocuments — no per-row segment lookup.
 	const existingSegs = kit
 		.selectFrom(searchDocuments)
-		.where(eq(searchDocuments.entity_type, 'segment'))
-		.executeSync()
-		.filter((r) => Number(r.owner_id) === trip.ownerId);
+		.where(
+			and(
+				eq(searchDocuments.entity_type, 'segment'),
+				eq(searchDocuments.href, `/trips/${tripId}`)
+			)
+		)
+		.executeSync();
 	for (const row of existingSegs) {
 		const entityId = Number(row.entity_id);
-		const seg = segmentsRepo.getSegmentById(entityId);
-		const belongsToTrip = row.href === `/trips/${tripId}` || seg?.tripId === tripId;
-		if (!belongsToTrip) continue;
 		if (!keep.has(entityId)) removeSearchDocument('segment', entityId);
 	}
 	for (const s of segs) {
@@ -314,7 +366,7 @@ export async function indexTrip(tripId: number): Promise<void> {
 	}
 }
 
-export async function reindexAll(): Promise<{ trips: number; segments: number; places: number }> {
+async function executeReindex(): Promise<{ trips: number; segments: number; places: number }> {
 	const cfg = getEmbeddingsConfig();
 	if (!cfg.enabled) return { trips: 0, segments: 0, places: 0 };
 
@@ -331,19 +383,44 @@ export async function reindexAll(): Promise<{ trips: number; segments: number; p
 	let tripCount = 0;
 	let segmentCount = 0;
 	for (const trip of allTrips) {
+		if (!getEmbeddingsConfig().enabled) return { trips: 0, segments: 0, places: 0 };
 		await writeSearchDocument(tripSearchDoc(trip));
 		tripCount++;
 		for (const s of segmentsRepo.listSegmentsForTrip(trip.id)) {
+			if (!getEmbeddingsConfig().enabled) return { trips: 0, segments: 0, places: 0 };
 			await writeSearchDocument(segmentSearchDoc(s, trip.ownerId));
 			segmentCount++;
 		}
 	}
 	let placeCount = 0;
 	for (const place of kit.selectFrom(placesTable).executeSync()) {
+		if (!getEmbeddingsConfig().enabled) return { trips: 0, segments: 0, places: 0 };
 		await writeSearchDocument(placeSearchDoc(place));
 		placeCount++;
 	}
 	return { trips: tripCount, segments: segmentCount, places: placeCount };
+}
+
+/** Serialized rebuild. `enableEmbeddings` calls this directly so it does not wait on itself. */
+async function runReindexAll(): Promise<{ trips: number; segments: number; places: number }> {
+	if (activeReindex) return activeReindex;
+	const run = executeReindex();
+	activeReindex = run;
+	try {
+		return await run;
+	} finally {
+		if (activeReindex === run) activeReindex = null;
+	}
+}
+
+export async function reindexAll(): Promise<{ trips: number; segments: number; places: number }> {
+	// Wait out every in-flight enable, including one that starts as the previous
+	// settles, so this wipe cannot overlap an enable's own reindex.
+	while (activeEnable) {
+		await activeEnable.promise.catch(() => {});
+	}
+	if (activeReindex) return activeReindex;
+	return runReindexAll();
 }
 
 /**
@@ -374,14 +451,25 @@ export async function semanticSearch(
 		if (seen.has(key)) continue;
 
 		let safeBody = row.body as string;
+		let safeTitle = row.title as string;
 		let tripId: number | undefined;
 		if (entityType === 'trip') {
 			const trip = tripsRepo.getTripById(entityId);
 			if (!trip || !canView(userId, trip)) continue;
+			// Live name: a stale indexed title must not leak or mislead.
+			safeTitle = trip.name;
 			if (!canViewDetails(userId, trip)) {
-				safeBody = [trip.destination, trip.destinationCityName, trip.destinationCountryCode, trip.status]
+				safeBody = [
+					trip.destination,
+					trip.destinationCityName,
+					trip.destinationCountryCode,
+					parseTripTags(trip.tags),
+					trip.status
+				]
 					.filter(Boolean)
 					.join(' ');
+				// Drop ANN hits that only matched private notes. Never read notes here.
+				if (!queryMatchesPublicText(q, safeTitle, safeBody)) continue;
 			}
 			tripId = entityId;
 		} else if (entityType === 'segment') {
@@ -389,10 +477,13 @@ export async function semanticSearch(
 			if (!seg) continue;
 			const trip = tripsRepo.getTripById(seg.tripId);
 			if (!trip || !canView(userId, trip)) continue;
+			safeTitle = seg.title;
 			if (!canViewDetails(userId, trip)) {
 				safeBody = [seg.type, seg.location, seg.cityName, seg.countryCode, seg.venue]
 					.filter(Boolean)
 					.join(' ');
+				// Drop ANN hits that only matched a confirmation number.
+				if (!queryMatchesPublicText(q, safeTitle, safeBody)) continue;
 			}
 			tripId = seg.tripId;
 		} else if (entityType === 'place') {
@@ -412,7 +503,7 @@ export async function semanticSearch(
 			entityType,
 			entityId,
 			ownerId: Number(row.owner_id),
-			title: row.title as string,
+			title: safeTitle,
 			body: safeBody,
 			href: row.href as string,
 			...(tripId !== undefined ? { tripId } : {})

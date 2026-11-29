@@ -29,36 +29,41 @@ export async function globalSearch(userId: number, rawQuery: string): Promise<Gl
 	}
 
 	if (embeddingsReady()) {
-		const hits = await semanticSearch(userId, q, 40);
-		// Hydrate only the matched trip IDs, in ANN order, deduplicated.
-		const ordered: GlobalSearchTrip[] = [];
-		const added = new Set<number>();
-		for (const h of hits) {
-			let tripId: number | undefined;
-			if (h.tripId !== undefined) {
-				tripId = h.tripId;
-			} else {
-				const m = h.href.match(/\/trips\/(\d+)/);
-				tripId = m ? Number(m[1]) : undefined;
+		try {
+			const hits = await semanticSearch(userId, q, 40);
+			// Hydrate only the matched trip IDs, in ANN order, deduplicated.
+			const ordered: GlobalSearchTrip[] = [];
+			const added = new Set<number>();
+			for (const h of hits) {
+				let tripId: number | undefined;
+				if (h.tripId !== undefined) {
+					tripId = h.tripId;
+				} else {
+					const m = h.href.match(/\/trips\/(\d+)/);
+					tripId = m ? Number(m[1]) : undefined;
+				}
+				if (tripId === undefined || added.has(tripId)) continue;
+				added.add(tripId);
+				const trip = tripsRepo.getTripById(tripId);
+				if (!trip || trip.archived) continue;
+				if (!canView(userId, trip)) continue;
+				ordered.push(
+					trip.ownerId === userId
+						? { ...trip, isShared: false }
+						: { ...viewerProjection(trip, [], false), isShared: true }
+				);
 			}
-			if (tripId === undefined || added.has(tripId)) continue;
-			added.add(tripId);
-			const trip = tripsRepo.getTripById(tripId);
-			if (!trip || trip.archived) continue;
-			if (!canView(userId, trip)) continue;
-			ordered.push(
-				trip.ownerId === userId
-					? { ...trip, isShared: false }
-					: { ...viewerProjection(trip, [], false), isShared: true }
-			);
-		}
 
-		// If ANN found nothing viewable, fall back to lexical for empty-corpus safety.
-		if (ordered.length === 0) {
-			const lexical = listViewableTrips(userId, { q, filter: 'active' });
-			return { trips: lexical, hits, semantic: true, q };
+			// If ANN found nothing viewable, fall back to lexical for empty-corpus safety.
+			// Semantic hits must not be merged with lexical results.
+			if (ordered.length === 0) {
+				const lexical = listViewableTrips(userId, { q, filter: 'active' });
+				return { trips: lexical, hits, semantic: true, q };
+			}
+			return { trips: ordered, hits, semantic: true, q };
+		} catch (e) {
+			console.error('[embeddings] semanticSearch failed; falling back to lexical search', e);
 		}
-		return { trips: ordered, hits, semantic: true, q };
 	}
 
 	const trips = listViewableTrips(userId, { q, filter: 'active' });

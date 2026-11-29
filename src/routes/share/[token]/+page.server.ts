@@ -12,7 +12,7 @@ export function _loadByToken(token: string) {
 	const t = tripsRepo.getTripByPublicToken(token);
 	if (!t || isExpired(t.publicTokenExpiresAt)) throw error(404, 'Not found');
 	const segs = listSegmentsForTrip(t.id);
-	return { instanceName: getSettings().instanceName, trip: viewerProjection(t, segs, t.publicShowDetails) };
+	return { instanceName: getSettings().instanceName, trip: viewerProjection(t, segs, false) };
 }
 
 export const load: PageServerLoad = ({ params, getClientAddress }) => {

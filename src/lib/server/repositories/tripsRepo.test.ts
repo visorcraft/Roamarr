@@ -136,6 +136,32 @@ test('group shares resolve via group membership', () => {
 	expect(tripsRepo.listEditableTripIdsForUser(member.id)).toContain(t.id);
 });
 
+test('listGroupSharesForTrip returns every matching group share for the trip', () => {
+	const owner = makeUser('multi-owner@x.c');
+	const member = makeUser('multi-member@x.c');
+	const outsider = makeUser('multi-out@x.c');
+	const trip = makeTrip(owner.id, 'Multi');
+	const other = makeTrip(owner.id, 'Other trip');
+	const empty = makeTrip(owner.id, 'Empty');
+	const g1 = tripsRepo.createGroup({ ownerId: owner.id, name: 'one' });
+	const g2 = tripsRepo.createGroup({ ownerId: owner.id, name: 'two' });
+	const g3 = tripsRepo.createGroup({ ownerId: owner.id, name: 'three' });
+	tripsRepo.addGroupMember(g1.id, member.id);
+	tripsRepo.addGroupMember(g2.id, member.id);
+	tripsRepo.createShare({ tripId: trip.id, sharedWithGroupId: g1.id, permission: 'read' });
+	tripsRepo.createShare({ tripId: trip.id, sharedWithGroupId: g2.id, permission: 'edit' });
+	tripsRepo.createShare({ tripId: trip.id, sharedWithGroupId: g3.id, permission: 'edit' });
+	tripsRepo.createShare({ tripId: other.id, sharedWithGroupId: g1.id, permission: 'read' });
+
+	const shares = tripsRepo.listGroupSharesForTrip(trip.id, member.id);
+	expect(shares.map((s) => s.sharedWithGroupId).sort()).toEqual([g1.id, g2.id].sort());
+	expect(shares.map((s) => s.permission).sort()).toEqual(['edit', 'read']);
+	expect(tripsRepo.getGroupShareForTrip(trip.id, member.id)).toEqual(shares[0] ?? null);
+	expect(tripsRepo.listGroupSharesForTrip(trip.id, outsider.id)).toEqual([]);
+	expect(tripsRepo.listGroupSharesForTrip(empty.id, member.id)).toEqual([]);
+	expect(tripsRepo.listGroupSharesForTrip(other.id, member.id).map((s) => s.sharedWithGroupId)).toEqual([g1.id]);
+});
+
 test('groups and members persist', () => {
 	const kit = kitDb();
 	const owner = makeUser('owner@x.c');

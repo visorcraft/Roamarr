@@ -5,6 +5,8 @@
 	import Icon from '$lib/components/Icon.svelte';
 	import TextField from '$lib/components/TextField.svelte';
 	import SelectField from '$lib/components/SelectField.svelte';
+	import { useDateFormat } from '$lib/dateFormatContext.svelte';
+	import { formatZoneLabel } from '$lib/dateFormat';
 
 	let { data, form } = $props();
 	let sharingUser = $state(false);
@@ -13,6 +15,13 @@
 	let calendarBusy = $state(false);
 	const userShares = $derived(data.shares.filter((s) => s.email));
 	const groupShares = $derived(data.shares.filter((s) => s.groupName));
+	const { formatDateTime } = useDateFormat();
+
+	function expiryLabel(iso: string, expired: boolean): string {
+		const zone = formatZoneLabel(iso, data.ownerTimezone) || data.ownerTimezone;
+		const when = formatDateTime(iso, { timeZone: data.ownerTimezone });
+		return `${expired ? 'Expired' : 'Expires'} ${when} (${zone})`;
+	}
 </script>
 
 <header class="page-header">
@@ -30,7 +39,7 @@
 	{#if userShares.length}
 		<ul class="list-stack">
 			{#each userShares as s (s.id)}
-				<li class="list-item flex items-center justify-between gap-3">
+				<li class="list-item flex flex-wrap items-center justify-between gap-3">
 					<div class="flex items-center gap-3 min-w-0">
 						<span class="list-icon">
 							<Icon name="user" class="h-4 w-4" />
@@ -42,6 +51,14 @@
 						<span class="badge badge-slate uppercase">{s.permission}</span>
 					</div>
 					<div class="action-row">
+						<form method="POST" action="?/setPermission" class="flex flex-wrap items-center gap-2">
+							<input type="hidden" name="shareId" value={s.id} />
+							<select name="permission" aria-label="Permission" class="select select-compact">
+								<option value="read" selected={s.permission === 'read'}>Read</option>
+								<option value="edit" selected={s.permission === 'edit'}>Edit</option>
+							</select>
+							<button class="btn btn-ghost">Update</button>
+						</form>
 						<form method="POST" action="?/setShowDetails">
 							<input type="hidden" name="shareId" value={s.id} />
 							<input type="hidden" name="showDetails" value={s.showDetails ? '0' : '1'} />
@@ -88,7 +105,7 @@
 		{#if groupShares.length}
 			<ul class="list-stack">
 				{#each groupShares as s (s.id)}
-					<li class="list-item flex items-center justify-between gap-3">
+					<li class="list-item flex flex-wrap items-center justify-between gap-3">
 						<div class="flex items-center gap-3 min-w-0">
 							<span class="list-icon">
 								<Icon name="users" class="h-4 w-4" />
@@ -97,6 +114,14 @@
 							<span class="badge badge-slate uppercase">{s.permission}</span>
 						</div>
 						<div class="action-row">
+							<form method="POST" action="?/setPermission" class="flex flex-wrap items-center gap-2">
+								<input type="hidden" name="shareId" value={s.id} />
+								<select name="permission" aria-label="Permission" class="select select-compact">
+									<option value="read" selected={s.permission === 'read'}>Read</option>
+									<option value="edit" selected={s.permission === 'edit'}>Edit</option>
+								</select>
+								<button class="btn btn-ghost">Update</button>
+							</form>
 							<form method="POST" action="?/setShowDetails">
 								<input type="hidden" name="shareId" value={s.id} />
 								<input type="hidden" name="showDetails" value={s.showDetails ? '0' : '1'} />
@@ -135,29 +160,26 @@
 
 <section class="card mt-6 p-5 sm:p-6">
 	<h2 class="section-title mb-3">Public link</h2>
+	<p class="field-help">Private details and confirmation numbers are never included on public links.</p>
 	{#if data.publicShareUrl}
-		<p class="field-help">Anyone with this link can view the trip.</p>
+		<p class="field-help mt-2">Anyone with this link can view the trip.</p>
+		<div class="mt-2 flex flex-wrap items-center gap-2">
+			<span class="badge {data.publicTokenExpired ? 'badge-amber' : 'badge-green'}">{data.publicTokenExpired ? 'Expired' : 'Active'}</span>
+			{#if data.trip.publicTokenExpiresAt}
+				<span class="field-help">{expiryLabel(data.trip.publicTokenExpiresAt, data.publicTokenExpired)}</span>
+			{/if}
+		</div>
 		<div class="mt-2 flex items-center gap-2">
 			<p class="code-chip flex-1">/share/{data.trip.publicToken}</p>
 			<CopyButton text={data.publicShareUrl} class="btn btn-ghost shrink-0" label="Copy link" />
 		</div>
-		<form method="POST" action="?/setPublicShowDetails" class="mt-3">
-			<input type="hidden" name="publicShowDetails" value={data.trip.publicShowDetails ? '0' : '1'} />
-			<button class="btn btn-ghost">{data.trip.publicShowDetails ? 'Hide details on public link' : 'Show details on public link'}</button>
-		</form>
 		<form method="POST" action="?/revokePublic" class="mt-3">
 			<ConfirmButton class="btn btn-danger" message="Revoke the public link? Anyone with the link will lose access.">Revoke public link</ConfirmButton>
 		</form>
 	{:else}
-		<p class="field-help">Generate a link that lets anyone view this trip without an account. You can optionally set an expiry.</p>
+		<p class="field-help mt-2">Generate a link that lets anyone view this trip without an account. You can optionally set an expiry.</p>
 		<form method="POST" action="?/makePublic" class="mt-4 grid gap-4 sm:grid-cols-2" use:enhance={() => { makingPublic = true; return async ({ update }) => { await update(); makingPublic = false; }; }} aria-busy={makingPublic}>
-			<TextField name="publicExpiresAt" label="Expires (optional)" type="datetime-local" disabled={makingPublic} />
-			<div class="field flex items-end">
-				<label class="checkbox-label">
-					<input type="checkbox" name="publicShowDetails" value="1" class="checkbox" disabled={makingPublic} />
-					Show confirmation numbers and details
-				</label>
-			</div>
+			<TextField name="publicExpiresAt" label="Expires (optional)" type="datetime-local" disabled={makingPublic} errors={form?.errors} />
 			<div class="flex justify-end sm:col-span-2">
 				<button class="btn btn-primary" disabled={makingPublic} class:btn-loading={makingPublic}>Create public link</button>
 			</div>
@@ -169,13 +191,19 @@
 	<h2 class="section-title">Calendar feed</h2>
 	<p class="field-help mt-1">Subscribe to this trip from a calendar app using a private feed URL.</p>
 	{#if data.feedUrl}
+		<div class="mt-2 flex flex-wrap items-center gap-2">
+			<span class="badge {data.calendarTokenExpired ? 'badge-amber' : 'badge-green'}">{data.calendarTokenExpired ? 'Expired' : 'Active'}</span>
+			{#if data.trip.calendarTokenExpiresAt}
+				<span class="field-help">{expiryLabel(data.trip.calendarTokenExpiresAt, data.calendarTokenExpired)}</span>
+			{/if}
+		</div>
 		<div class="mt-4 flex items-start gap-2">
 			<p class="code-chip flex-1 px-2.5 text-xs leading-relaxed">{data.feedUrl}</p>
 			<CopyButton text={data.feedUrl} class="btn btn-ghost shrink-0" label="Copy feed URL" />
 		</div>
 		<div class="mt-4 grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
 			<form method="POST" action="?/regenerateCalendarFeed" class="grid gap-4" use:enhance={() => { calendarBusy = true; return async ({ update }) => { await update(); calendarBusy = false; }; }} aria-busy={calendarBusy}>
-				<TextField name="calendarExpiresAt" label="New URL expires (optional)" type="datetime-local" disabled={calendarBusy} />
+				<TextField name="calendarExpiresAt" label="New URL expires (optional)" type="datetime-local" disabled={calendarBusy} errors={form?.errors} />
 				<div class="flex justify-end"><button class="btn btn-primary" disabled={calendarBusy} class:btn-loading={calendarBusy}>Regenerate feed URL</button></div>
 			</form>
 			<form method="POST" action="?/revokeCalendarFeed" use:enhance={() => { calendarBusy = true; return async ({ update }) => { await update(); calendarBusy = false; }; }} aria-busy={calendarBusy}>
@@ -184,7 +212,7 @@
 		</div>
 	{:else}
 		<form method="POST" action="?/regenerateCalendarFeed" class="mt-4 grid gap-4 sm:grid-cols-2" use:enhance={() => { calendarBusy = true; return async ({ update }) => { await update(); calendarBusy = false; }; }} aria-busy={calendarBusy}>
-			<TextField name="calendarExpiresAt" label="Expires (optional)" type="datetime-local" disabled={calendarBusy} />
+			<TextField name="calendarExpiresAt" label="Expires (optional)" type="datetime-local" disabled={calendarBusy} errors={form?.errors} />
 			<div class="flex justify-end sm:col-span-2"><button class="btn btn-primary" disabled={calendarBusy} class:btn-loading={calendarBusy}>Generate feed URL</button></div>
 		</form>
 	{/if}

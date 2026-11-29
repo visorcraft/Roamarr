@@ -124,6 +124,141 @@ test('showDetails gate exposes confirmation numbers and details only when enable
 	expect(canViewDetails(groupMember.id, t)).toBe(true);
 });
 
+test('viewerProjection keeps scheduling fields and gates private details', () => {
+	const owner = makeUser('proj-owner@x.c');
+	const t = makeTrip(owner.id, 'T');
+	const seg = {
+		id: 4,
+		type: 'flight',
+		title: 'UA1',
+		startAt: '2026-07-02T02:00:00.000Z',
+		endAt: '2026-07-02T05:00:00.000Z',
+		status: 'planned',
+		location: 'JFK',
+		venue: null,
+		meetingPoint: null,
+		meetingAt: null,
+		cityName: null,
+		countryCode: null,
+		startTz: 'America/New_York',
+		endTz: 'Europe/London',
+		daySortOrder: 3,
+		confirmationNumber: 'CONF123',
+		detailsJson: '{"seat":"12A"}',
+		notes: 'SECRETNOTE'
+	};
+
+	const hidden = viewerProjection(t, [seg]);
+	expect(hidden.segments[0]).toMatchObject({
+		startTz: 'America/New_York',
+		endTz: 'Europe/London',
+		daySortOrder: 3
+	});
+	expect(hidden.segments[0]).not.toHaveProperty('confirmationNumber');
+	expect(hidden.segments[0]).not.toHaveProperty('detailsJson');
+	expect(hidden.segments[0]).not.toHaveProperty('notes');
+	expect(JSON.stringify(hidden)).not.toContain('CONF123');
+	expect(JSON.stringify(hidden)).not.toContain('12A');
+	expect(JSON.stringify(hidden)).not.toContain('SECRETNOTE');
+
+	const shown = viewerProjection(t, [seg], true);
+	expect(shown.segments[0]).toMatchObject({
+		startTz: 'America/New_York',
+		endTz: 'Europe/London',
+		daySortOrder: 3,
+		confirmationNumber: 'CONF123',
+		detailsJson: '{"seat":"12A"}'
+	});
+	expect(shown.segments[0]).not.toHaveProperty('notes');
+
+	const defaults = viewerProjection(t, [{ ...seg, startTz: null, endTz: null, daySortOrder: null }]);
+	expect(defaults.segments[0]).toMatchObject({ startTz: 'UTC', endTz: null, daySortOrder: null });
+	expect(defaults.segments[0]).not.toHaveProperty('confirmationNumber');
+});
+
+test('edit and detail grants combine independently across groups and direct shares', () => {
+	const owner = makeUser('combo-owner@x.c');
+	const member = makeUser('combo-member@x.c');
+	const direct = makeUser('combo-direct@x.c');
+	const trip = makeTrip(owner.id, 'Combo');
+
+	const readGroup = tripsRepo.createGroup({ ownerId: owner.id, name: 'read-group' });
+	const editGroup = tripsRepo.createGroup({ ownerId: owner.id, name: 'edit-group' });
+	tripsRepo.addGroupMember(readGroup.id, member.id);
+	tripsRepo.addGroupMember(editGroup.id, member.id);
+	tripsRepo.createShare({
+		tripId: trip.id,
+		sharedWithGroupId: readGroup.id,
+		permission: 'read',
+		showDetails: false
+	});
+	tripsRepo.createShare({
+		tripId: trip.id,
+		sharedWithGroupId: editGroup.id,
+		permission: 'edit',
+		showDetails: true
+	});
+	expect(canView(member.id, trip)).toBe(true);
+	expect(canEdit(member.id, trip)).toBe(true);
+	expect(canViewDetails(member.id, trip)).toBe(true);
+
+	const splitTrip = makeTrip(owner.id, 'Split groups');
+	const editOnly = tripsRepo.createGroup({ ownerId: owner.id, name: 'edit-only' });
+	const detailsOnly = tripsRepo.createGroup({ ownerId: owner.id, name: 'details-only' });
+	tripsRepo.addGroupMember(editOnly.id, member.id);
+	tripsRepo.addGroupMember(detailsOnly.id, member.id);
+	tripsRepo.createShare({
+		tripId: splitTrip.id,
+		sharedWithGroupId: editOnly.id,
+		permission: 'edit',
+		showDetails: false
+	});
+	tripsRepo.createShare({
+		tripId: splitTrip.id,
+		sharedWithGroupId: detailsOnly.id,
+		permission: 'read',
+		showDetails: true
+	});
+	expect(canEdit(member.id, splitTrip)).toBe(true);
+	expect(canViewDetails(member.id, splitTrip)).toBe(true);
+
+	const directTrip = makeTrip(owner.id, 'Direct plus group');
+	const editors = tripsRepo.createGroup({ ownerId: owner.id, name: 'editors' });
+	tripsRepo.addGroupMember(editors.id, direct.id);
+	tripsRepo.createShare({
+		tripId: directTrip.id,
+		sharedWithUserId: direct.id,
+		permission: 'read',
+		showDetails: true
+	});
+	tripsRepo.createShare({
+		tripId: directTrip.id,
+		sharedWithGroupId: editors.id,
+		permission: 'edit',
+		showDetails: false
+	});
+	expect(canEdit(direct.id, directTrip)).toBe(true);
+	expect(canViewDetails(direct.id, directTrip)).toBe(true);
+
+	const flipped = makeTrip(owner.id, 'Flipped direct');
+	const readers = tripsRepo.createGroup({ ownerId: owner.id, name: 'readers' });
+	tripsRepo.addGroupMember(readers.id, direct.id);
+	tripsRepo.createShare({
+		tripId: flipped.id,
+		sharedWithUserId: direct.id,
+		permission: 'edit',
+		showDetails: false
+	});
+	tripsRepo.createShare({
+		tripId: flipped.id,
+		sharedWithGroupId: readers.id,
+		permission: 'read',
+		showDetails: true
+	});
+	expect(canEdit(direct.id, flipped)).toBe(true);
+	expect(canViewDetails(direct.id, flipped)).toBe(true);
+});
+
 test('listViewableTrips searches segment titles and confirmation numbers for owners', () => {
 	const kit = kitDb();
 	const owner = makeUser('search@x.c');

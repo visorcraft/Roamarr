@@ -26,6 +26,9 @@ type Segment = {
 	venue: string | null;
 	meetingPoint: string | null;
 	meetingAt: string | null;
+	startTz?: string | null;
+	endTz?: string | null;
+	daySortOrder?: number | null;
 	confirmationNumber: string | null;
 	detailsJson: string | null;
 };
@@ -49,8 +52,7 @@ export function canEdit(userId: number, trip: Trip) {
 	if (trip.ownerId === userId) return true;
 	const direct = tripsRepo.getDirectShareForTrip(trip.id, userId);
 	if (direct?.permission === 'edit') return true;
-	const viaGroup = tripsRepo.getGroupShareForTrip(trip.id, userId);
-	return viaGroup?.permission === 'edit';
+	return tripsRepo.listGroupSharesForTrip(trip.id, userId).some((s) => s.permission === 'edit');
 }
 
 export function listEditableTripIds(userId: number): number[] {
@@ -61,16 +63,14 @@ export function canView(userId: number, trip: Trip) {
 	if (trip.ownerId === userId) return true;
 	const direct = tripsRepo.getDirectShareForTrip(trip.id, userId);
 	if (direct) return true;
-	const viaGroup = tripsRepo.getGroupShareForTrip(trip.id, userId);
-	return !!viaGroup;
+	return tripsRepo.listGroupSharesForTrip(trip.id, userId).length > 0;
 }
 
 export function canViewDetails(userId: number, trip: Trip) {
 	if (trip.ownerId === userId) return true;
 	const direct = tripsRepo.getDirectShareForTrip(trip.id, userId);
 	if (direct?.showDetails) return true;
-	const viaGroup = tripsRepo.getGroupShareForTrip(trip.id, userId);
-	return viaGroup?.showDetails ?? false;
+	return tripsRepo.listGroupSharesForTrip(trip.id, userId).some((s) => s.showDetails);
 }
 
 export function viewerProjection(trip: Trip, segs: Segment[], includeDetails = false) {
@@ -104,6 +104,9 @@ export function viewerProjection(trip: Trip, segs: Segment[], includeDetails = f
 			venue: s.venue,
 			meetingPoint: s.meetingPoint,
 			meetingAt: s.meetingAt,
+			startTz: s.startTz ?? 'UTC',
+			endTz: s.endTz ?? null,
+			daySortOrder: s.daySortOrder ?? null,
 			...(includeDetails && {
 				confirmationNumber: s.confirmationNumber,
 				detailsJson: s.detailsJson

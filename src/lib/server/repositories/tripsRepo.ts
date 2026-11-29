@@ -498,19 +498,36 @@ export function getDirectShareForTrip(tripId: number, userId: number): TripShare
 	return rows[0] ? toTripShare(rows[0]) : null;
 }
 
-export function getGroupShareForTrip(tripId: number, userId: number): TripShare | null {
+export function listGroupSharesForTrip(tripId: number, userId: number): TripShare[] {
 	const memberships = kit
 		.selectFrom(groupMembers)
 		.where(kitEq(groupMembers.user_id, kitId(userId)))
 		.executeSync();
 	const groupIds = memberships.map((m) => num(m.group_id));
-	if (groupIds.length === 0) return null;
+	if (groupIds.length === 0) return [];
 	const rows = kit
 		.selectFrom(tripShares)
 		.where(
 			kitAnd(
 				kitEq(tripShares.trip_id, kitId(tripId)),
 				inList(tripShares.shared_with_group_id, groupIds.map(kitId))
+			)
+		)
+		.executeSync();
+	return rows.map(toTripShare);
+}
+
+export function getGroupShareForTrip(tripId: number, userId: number): TripShare | null {
+	return listGroupSharesForTrip(tripId, userId)[0] ?? null;
+}
+
+export function getGroupShareByGroupForTrip(tripId: number, groupId: number): TripShare | null {
+	const rows = kit
+		.selectFrom(tripShares)
+		.where(
+			kitAnd(
+				kitEq(tripShares.trip_id, kitId(tripId)),
+				kitEq(tripShares.shared_with_group_id, kitId(groupId))
 			)
 		)
 		.executeSync();

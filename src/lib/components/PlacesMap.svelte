@@ -1,8 +1,9 @@
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, untrack } from 'svelte';
 	import { browser } from '$app/env';
-	import type { Map as MapType } from 'maplibre-gl';
+	import type { GeoJSONSource, Map as MapType, Popup } from 'maplibre-gl';
 	import type { FeatureCollection } from 'geojson';
+	import type { GpxBounds } from '$lib/gpx';
 	import { loadGpxTracks, type GpxTrackRef } from '$lib/gpxTracks';
 
 	export interface PlaceMarker {
@@ -17,22 +18,27 @@
 		markers,
 		tileUrls,
 		attribution,
-		tracks = []
+		tracks = [],
+		onSelectPlace
 	}: {
 		markers: PlaceMarker[];
 		tileUrls: string[];
 		attribution: string;
 		/** GPX tracks attached to places; rendered in the place's category color. */
 		tracks?: GpxTrackRef[];
+		onSelectPlace?: (id: number) => void;
 	} = $props();
 
 	let container = $state<HTMLDivElement | null>(null);
 	let map = $state<MapType | null>(null);
+	let styleLoaded = $state(false);
 	let showTracks = $state(true);
-	// Layer ids of loaded GPX tracks, for the visibility toggle.
+	let maplibre: typeof import('maplibre-gl') | null = null;
+	let trackSourceIds: string[] = [];
 	let trackLayerIds = $state<string[]>([]);
-	// Set in onDestroy so an in-flight dynamic import that resolves after the
-	// component is gone removes the map it just built instead of leaking it.
+	let loadedTrackBounds: GpxBounds[] = [];
+	let trackSyncVersion = 0;
+	let activePopup: Popup | null = null;
 	let destroyed = false;
 
 	function toGeoJSON(items: PlaceMarker[]): FeatureCollection {
@@ -46,6 +52,27 @@
 		};
 	}
 
+	function fitMapBounds(m: MapType, currentMarkers: PlaceMarker[]) {
+		if (!maplibre) return;
+		const bounds = new maplibre.LngLatBounds();
+		for (const marker of currentMarkers) bounds.extend([marker.lng, marker.lat]);
+		for (const track of loadedTrackBounds) {
+			bounds.extend([track.minLng, track.minLat]);
+			bounds.extend([track.maxLng, track.maxLat]);
+		}
+		if (!bounds.isEmpty()) {
+			m.resize();
+			m.fitBounds(bounds, { padding: 60, maxZoom: 12 });
+		}
+	}
+
+	function clearTrackLayers(m: MapType) {
+		for (const id of untrack(() => trackLayerIds)) m.removeLayer(id);
+		for (const id of trackSourceIds) m.removeSource(id);
+		trackLayerIds = [];
+		trackSourceIds = [];
+	}
+
 	onMount(async () => {
 		if (!browser || !container) return;
 
@@ -54,6 +81,8 @@
 		await import('maplibre-gl/dist/maplibre-gl.css');
 		// Vite must emit a self-contained worker chunk (?worker&url).
 		const workerUrl = (await import('maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url')).default;
+		if (destroyed) return;
+		maplibre = maplibregl;
 		maplibregl.setWorkerUrl(workerUrl);
 
 		const instance = new maplibregl.Map({
@@ -73,10 +102,7 @@
 			center: [0, 20],
 			zoom: 1.5
 		});
-		if (destroyed) {
-			instance.remove();
-			return;
-		}
+		instance.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
 
 		instance.on('load', () => {
 			if (destroyed) return;
@@ -126,10 +152,26 @@
 				const feature = e.features?.[0];
 				if (!feature || feature.geometry.type !== 'Point') return;
 				const name = String(feature.properties?.name ?? '');
-				new maplibregl.Popup({ closeButton: false })
-					.setLngLat(feature.geometry.coordinates as [number, number])
-					.setText(name)
-					.addTo(instance);
+				const placeId = Number(feature.properties?.id);
+				activePopup?.remove();
+				const popup = new maplibregl.Popup({ closeButton: false })
+					.setLngLat(feature.geometry.coordinates as [number, number]);
+				if (onSelectPlace && Number.isInteger(placeId) && placeId > 0) {
+					const wrapper = document.createElement('div');
+					const title = document.createElement('div');
+					title.className = 'font-semibold text-slate-900';
+					title.textContent = name;
+					const button = document.createElement('button');
+					button.type = 'button';
+					button.className = 'mt-1 cursor-pointer text-blue-800 underline focus-visible:outline-blue-800';
+					button.textContent = 'Show in list';
+					button.addEventListener('click', () => onSelectPlace?.(placeId));
+					wrapper.append(title, button);
+					popup.setDOMContent(wrapper);
+				} else {
+					popup.setText(name);
+				}
+				activePopup = popup.addTo(instance);
 			});
 			instance.on('mouseenter', 'place-points', () => {
 				instance.getCanvas().style.cursor = 'pointer';
@@ -144,62 +186,20 @@
 				// Capture before the async callback: the geometry type narrowing
 				// does not survive into .then().
 				const center = feature.geometry.coordinates as [number, number];
-				const source = instance.getSource('places') as
-					| import('maplibre-gl').GeoJSONSource
-					| undefined;
+				const source = instance.getSource('places') as GeoJSONSource | undefined;
 				source?.getClusterExpansionZoom(Number(clusterId)).then((zoom) => {
 					if (destroyed) return;
 					instance.easeTo({ center, zoom });
 				});
 			});
+			instance.on('mouseenter', 'place-clusters', () => {
+				instance.getCanvas().style.cursor = 'pointer';
+			});
+			instance.on('mouseleave', 'place-clusters', () => {
+				instance.getCanvas().style.cursor = '';
+			});
 
-			// Fit once markers and any GPX tracks are known, so tracks without a
-			// place pin still frame the map.
-			const fitBounds = () => {
-				const bounds = new maplibregl.LngLatBounds();
-				let has = false;
-				for (const m of markers) {
-					bounds.extend([m.lng, m.lat]);
-					has = true;
-				}
-				for (const t of loadedTrackBounds) {
-					bounds.extend([t.minLng, t.minLat]);
-					bounds.extend([t.maxLng, t.maxLat]);
-					has = true;
-				}
-				if (has) instance.fitBounds(bounds, { padding: 60, maxZoom: 12 });
-			};
-			const loadedTrackBounds: { minLat: number; minLng: number; maxLat: number; maxLng: number }[] =
-				[];
-
-			if (tracks.length === 0) {
-				fitBounds();
-				return;
-			}
-			void (async () => {
-				const loaded = await loadGpxTracks(tracks);
-				if (destroyed) return;
-				loaded.forEach((t, i) => {
-					instance.addSource(`gpx-track-${i}`, { type: 'geojson', data: t.geojson });
-					const casingId = `gpx-track-casing-${i}`;
-					const lineId = `gpx-track-line-${i}`;
-					instance.addLayer({
-						id: casingId,
-						type: 'line',
-						source: `gpx-track-${i}`,
-						paint: { 'line-color': '#ffffff', 'line-width': 5, 'line-opacity': 0.6 }
-					});
-					instance.addLayer({
-						id: lineId,
-						type: 'line',
-						source: `gpx-track-${i}`,
-						paint: { 'line-color': t.color, 'line-width': 2.5 }
-					});
-					trackLayerIds = [...trackLayerIds, casingId, lineId];
-					if (t.bounds) loadedTrackBounds.push(t.bounds);
-				});
-				fitBounds();
-			})();
+			styleLoaded = true;
 		});
 
 		map = instance;
@@ -207,8 +207,67 @@
 
 	onDestroy(() => {
 		destroyed = true;
+		trackSyncVersion++;
+		activePopup?.remove();
+		activePopup = null;
 		map?.remove();
 		map = null;
+		styleLoaded = false;
+	});
+
+	$effect(() => {
+		const m = map;
+		if (!m || !styleLoaded) return;
+		const currentTracks = tracks.map((track) => ({ ...track }));
+		const version = ++trackSyncVersion;
+		clearTrackLayers(m);
+		loadedTrackBounds = [];
+
+		if (currentTracks.length === 0) {
+			untrack(() => fitMapBounds(m, markers));
+			return;
+		}
+		void loadGpxTracks(currentTracks).then((loaded) => {
+			if (destroyed || version !== trackSyncVersion || map !== m) return;
+			clearTrackLayers(m);
+			const visibility = untrack(() => showTracks) ? 'visible' : 'none';
+			const layerIds: string[] = [];
+			loaded.forEach((track, i) => {
+				const source = `gpx-track-${version}-${i}`;
+				const casingId = `${source}-casing`;
+				const lineId = `${source}-line`;
+				m.addSource(source, { type: 'geojson', data: track.geojson });
+				m.addLayer({
+					id: casingId,
+					type: 'line',
+					source,
+					layout: { visibility },
+					paint: { 'line-color': '#ffffff', 'line-width': 5, 'line-opacity': 0.6 }
+				});
+				m.addLayer({
+					id: lineId,
+					type: 'line',
+					source,
+					layout: { visibility },
+					paint: { 'line-color': track.color, 'line-width': 2.5 }
+				});
+				trackSourceIds.push(source);
+				layerIds.push(casingId, lineId);
+				if (track.bounds) loadedTrackBounds.push(track.bounds);
+			});
+			trackLayerIds = layerIds;
+			untrack(() => fitMapBounds(m, markers));
+		});
+	});
+
+	$effect(() => {
+		const m = map;
+		if (!m || !styleLoaded) return;
+		const currentMarkers = markers;
+		activePopup?.remove();
+		activePopup = null;
+		(m.getSource('places') as GeoJSONSource | undefined)?.setData(toGeoJSON(currentMarkers));
+		fitMapBounds(m, currentMarkers);
 	});
 
 	$effect(() => {

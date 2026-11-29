@@ -12,10 +12,23 @@
 	import Gallery from '$lib/components/Gallery.svelte';
 	import { COUNTRIES } from '$lib/countries';
 	import { enhance } from '$app/forms';
-	import { untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import type { PageData, ActionData, SubmitFunction } from './$types';
 
 	let { data, form }: { data: PageData; form?: ActionData } = $props();
+
+	let selectedPlaceId = $state<number | null>(null);
+	let highlightTimer: ReturnType<typeof setTimeout> | undefined;
+	onDestroy(() => clearTimeout(highlightTimer));
+
+	function selectPlace(id: number) {
+		selectedPlaceId = id;
+		clearTimeout(highlightTimer);
+		highlightTimer = setTimeout(() => (selectedPlaceId = null), 3000);
+		const el = document.getElementById(`place-${id}`);
+		el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+		el?.focus({ preventScroll: true });
+	}
 
 	interface SearchResult {
 		name: string;
@@ -406,9 +419,15 @@
 	</div>
 </section>
 
-{#if data.map && (data.markers.length > 0 || data.gpxTracks.length > 0)}
-	<section class="mt-6">
-		<PlacesMap markers={data.markers} tileUrls={data.map.tileUrls} attribution={data.map.attribution} tracks={data.gpxTracks} />
+{#if data.map}
+	<section class="mt-6" hidden={data.markers.length === 0 && data.gpxTracks.length === 0}>
+		<PlacesMap
+			markers={data.markers}
+			tileUrls={data.map.tileUrls}
+			attribution={data.map.attribution}
+			tracks={data.gpxTracks}
+			onSelectPlace={selectPlace}
+		/>
 	</section>
 {/if}
 
@@ -431,7 +450,11 @@
 				{@const category = place.categoryId != null ? categoryById.get(place.categoryId) : undefined}
 				{@const photoCount = data.galleries[place.id]?.length ?? 0}
 				{@const linkCount = data.linksByPlace[place.id]?.length ?? 0}
-				<li class="flex flex-wrap items-center gap-3 py-3">
+				<li
+					id={`place-${place.id}`}
+					tabindex="-1"
+					class="flex flex-wrap items-center gap-3 py-3 scroll-mt-24 transition-[background-color,box-shadow] motion-reduce:transition-none focus:outline-none {selectedPlaceId === place.id ? 'rounded-md bg-(--theme-active) px-2 -mx-2 ring-2 ring-(--theme-brand)' : ''}"
+				>
 					<span
 						class="inline-block h-3 w-3 shrink-0 rounded-full"
 						style:background-color={category?.color ?? '#64748b'}

@@ -4,6 +4,7 @@ import { requireCompanionOnTrip, requireCompanionsOnTrip, requireEditableTrip } 
 import { logAudit } from '../audit';
 import { publishTripChanged } from '../eventBus';
 import { BUDGET_CATEGORIES } from '../tripBudgets';
+import { deleteAttachment as deleteGenericAttachment } from '../attachments/attachmentService';
 import type { TripExpenseView } from './types';
 
 function parseSplitAmong(raw: string): Array<'owner' | number> {
@@ -116,11 +117,30 @@ export function addTripExpense(
 	return { ...toExpenseView(inserted), splitAmong };
 }
 
-export function deleteTripExpense(userId: number, expenseId: number) {
+export async function deleteTripExpense(
+	userId: number,
+	expenseId: number,
+	expectedTripId?: number
+): Promise<void> {
 	const expense = expensesRepo.getExpenseById(expenseId);
 	if (!expense) throw error(404, 'Expense not found');
+	if (expectedTripId !== undefined && expense.tripId !== expectedTripId) {
+		throw error(404, 'Expense not found');
+	}
 	requireEditableTrip(userId, expense.tripId);
+	// Collect attachment ids before the expense delete: the FK cascades
+	// trip_expense_attachments away with the expense row.
+	const attachmentIds = expensesRepo
+		.listAttachmentsForExpense(expenseId)
+		.map((a) => a.attachmentId);
 	expensesRepo.deleteExpense(expenseId);
+	for (const attachmentId of attachmentIds) {
+		try {
+			await deleteGenericAttachment(attachmentId);
+		} catch (e) {
+			console.warn('Failed to delete expense attachment', { expenseId, tripId: expense.tripId, attachmentId, error: e });
+		}
+	}
 	logAudit(userId, 'delete', 'trip_expense', expenseId, { tripId: expense.tripId });
 	publishTripChanged(expense.tripId);
 }

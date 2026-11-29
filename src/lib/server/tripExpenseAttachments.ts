@@ -90,8 +90,8 @@ export async function readAttachment(
 export async function deleteAttachment(userId: number, linkId: number): Promise<void> {
 	const { link, tripId } = requireAttachmentLinkForEdit(userId, linkId);
 	const attachmentId = link.attachmentId;
-	const attachment = await deleteGenericAttachment(attachmentId);
 	expensesRepo.deleteExpenseAttachmentLink(link.id);
+	const attachment = await deleteGenericAttachment(attachmentId);
 	logAudit(userId, 'delete', 'trip_expense_attachment', linkId, {
 		tripId,
 		expenseId: link.expenseId,

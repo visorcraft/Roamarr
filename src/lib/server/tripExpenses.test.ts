@@ -1,4 +1,7 @@
 import { test, expect, vi } from 'vitest';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 const ctx = vi.hoisted(() => ({ kit: null as never }));
 vi.mock('./db', async () => {
@@ -17,10 +20,13 @@ import {
 	addExpense,
 	deleteExpense
 } from './tripExpenses';
-import { tripExpenses, tripCompanions, auditLogs } from './db/mongrelSchema';
+import { tripExpenses, tripCompanions, auditLogs, attachments, tripExpenseAttachments } from './db/mongrelSchema';
 import { eq, and } from '@visorcraft/mongreldb-kit';
 import { makeSyncedUser, makeSyncedTrip, makeSyncedCompanion } from '../../../tests/helpers';
 import { makeActionEvent } from '../../../tests/eventHelpers';
+import { addAttachment, deleteAttachment } from './tripExpenseAttachments';
+import * as attachmentStorage from './attachments/attachmentStorage';
+import * as attachmentService from './attachments/attachmentService';
 
 const event = makeActionEvent;
 const kit = (ctx as { kit: import('@visorcraft/mongreldb-kit').KitDatabase }).kit;
@@ -129,7 +135,7 @@ test('deleteTripExpense removes expense for trip editor and logs audit', async (
 	const t = makeSyncedTrip(kit, { ownerId: owner.id, name: 'T' });
 	const e = addTripExpense(owner.id, t.id, { description: 'Taxi', amount: 2500, currency: 'USD' });
 
-	deleteTripExpense(owner.id, e.id);
+	await deleteTripExpense(owner.id, e.id);
 	expect(kit.selectFrom(tripExpenses).where(eq(tripExpenses.id, BigInt(e.id))).executeSync()[0]).toBeUndefined();
 
 	const audit = kit
@@ -140,7 +146,7 @@ test('deleteTripExpense removes expense for trip editor and logs audit', async (
 	expect(audit.some((a) => a.action === 'delete')).toBe(true);
 
 	const e2 = addTripExpense(owner.id, t.id, { description: 'Bus', amount: 1500, currency: 'USD' });
-	expect(() => deleteTripExpense(other.id, e2.id)).toThrowError(expect.objectContaining({ status: 404 }));
+	await expect(deleteTripExpense(other.id, e2.id)).rejects.toMatchObject({ status: 404 });
 });
 
 test('summarizeTripExpenses computes totals and split balances', () => {
@@ -547,4 +553,112 @@ test('summarizeTripExpenses and computeSettlement tolerate a stale splitAmong co
 	const netSum = settlement.USD.balances.reduce((sum, b) => sum + b.net, 0);
 	expect(netSum).toBe(0);
 	expect(settlement.USD.payments).toEqual([{ from: a.id, to: 'owner', amount: 10000 }]);
+});
+
+function receiptFile(contents: string, name: string) {
+	const prefix = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+	return new File([Buffer.concat([prefix, Buffer.from(contents)])], name, { type: 'image/png' });
+}
+
+async function withReceiptDir<T>(fn: (baseDir: string) => Promise<T>): Promise<T> {
+	const previous = process.env.ATTACHMENTS_PATH;
+	const baseDir = mkdtempSync(path.join(tmpdir(), 'roamarr-exp-del-'));
+	process.env.ATTACHMENTS_PATH = baseDir;
+	try {
+		return await fn(baseDir);
+	} finally {
+		if (existsSync(baseDir)) rmSync(baseDir, { recursive: true, force: true });
+		if (previous === undefined) delete process.env.ATTACHMENTS_PATH;
+		else process.env.ATTACHMENTS_PATH = previous;
+	}
+}
+
+test('deleteTripExpense removes receipt links, attachment rows, and ciphertext files', async () => {
+	await withReceiptDir(async (baseDir) => {
+		const u = makeSyncedUser(kit, { email: 'rcpt@x.c', passwordHash: 'x', displayName: 'U' });
+		const t = makeSyncedTrip(kit, { ownerId: u.id, name: 'T' });
+		const e = addTripExpense(u.id, t.id, { description: 'Dinner', amount: 5000, currency: 'USD' });
+		const first = await addAttachment(u.id, e.id, receiptFile('one', 'one.png'));
+		const second = await addAttachment(u.id, e.id, receiptFile('two', 'two.png'));
+		const paths = [first.attachment.storageKey, second.attachment.storageKey].map((key) =>
+			attachmentStorage.attachmentPath(key, baseDir)
+		);
+		expect(paths.every((p) => existsSync(p))).toBe(true);
+
+		await deleteTripExpense(u.id, e.id);
+
+		expect(kit.selectFrom(tripExpenses).where(eq(tripExpenses.id, BigInt(e.id))).executeSync()[0]).toBeUndefined();
+		expect(
+			kit
+				.selectFrom(tripExpenseAttachments)
+				.where(eq(tripExpenseAttachments.expense_id, BigInt(e.id)))
+				.executeSync()
+		).toEqual([]);
+		for (const attachmentId of [first.attachment.id, second.attachment.id]) {
+			expect(
+				kit.selectFrom(attachments).where(eq(attachments.id, BigInt(attachmentId))).executeSync()[0]
+			).toBeUndefined();
+		}
+		expect(paths.every((p) => existsSync(p))).toBe(false);
+	});
+});
+
+test('deleteExpense action rejects an expense that belongs to another trip', async () => {
+	await withReceiptDir(async (baseDir) => {
+		const u = makeSyncedUser(kit, { email: 'xtrip@x.c', passwordHash: 'x', displayName: 'U' });
+		const home = makeSyncedTrip(kit, { ownerId: u.id, name: 'Home' });
+		const other = makeSyncedTrip(kit, { ownerId: u.id, name: 'Other' });
+		const e = addTripExpense(u.id, other.id, { description: 'Hotel', amount: 8000, currency: 'USD' });
+		const { link, attachment } = await addAttachment(u.id, e.id, receiptFile('stay', 'stay.png'));
+		const cipherPath = attachmentStorage.attachmentPath(attachment.storageKey, baseDir);
+
+		await expect(deleteExpense(event(u, home.id, { expenseId: String(e.id) }))).rejects.toMatchObject({
+			status: 404
+		});
+
+		expect(kit.selectFrom(tripExpenses).where(eq(tripExpenses.id, BigInt(e.id))).executeSync()[0]).toBeDefined();
+		expect(
+			kit.selectFrom(tripExpenseAttachments).where(eq(tripExpenseAttachments.id, BigInt(link.id))).executeSync()[0]
+		).toBeDefined();
+		expect(
+			kit.selectFrom(attachments).where(eq(attachments.id, BigInt(attachment.id))).executeSync()[0]
+		).toBeDefined();
+		expect(existsSync(cipherPath)).toBe(true);
+	});
+});
+
+test('deleteAttachment drops the expense link before deleting the ciphertext', async () => {
+	await withReceiptDir(async (baseDir) => {
+		const u = makeSyncedUser(kit, { email: 'ord@x.c', passwordHash: 'x', displayName: 'U' });
+		const t = makeSyncedTrip(kit, { ownerId: u.id, name: 'T' });
+		const e = addTripExpense(u.id, t.id, { description: 'Taxi', amount: 2200, currency: 'USD' });
+		const { link, attachment } = await addAttachment(u.id, e.id, receiptFile('cab', 'cab.png'));
+		const cipherPath = attachmentStorage.attachmentPath(attachment.storageKey, baseDir);
+		let linkGoneDuringDelete = false;
+
+		const spy = vi.spyOn(attachmentService, 'deleteAttachment').mockImplementation(async (attachmentId: number) => {
+			linkGoneDuringDelete =
+				kit
+					.selectFrom(tripExpenseAttachments)
+					.where(eq(tripExpenseAttachments.id, BigInt(link.id)))
+					.executeSync()[0] === undefined;
+			spy.mockRestore();
+			return attachmentService.deleteAttachment(attachmentId);
+		});
+
+		try {
+			await deleteAttachment(u.id, link.id);
+		} finally {
+			spy.mockRestore();
+		}
+
+		expect(linkGoneDuringDelete).toBe(true);
+		expect(
+			kit.selectFrom(tripExpenseAttachments).where(eq(tripExpenseAttachments.id, BigInt(link.id))).executeSync()[0]
+		).toBeUndefined();
+		expect(
+			kit.selectFrom(attachments).where(eq(attachments.id, BigInt(attachment.id))).executeSync()[0]
+		).toBeUndefined();
+		expect(existsSync(cipherPath)).toBe(false);
+	});
 });

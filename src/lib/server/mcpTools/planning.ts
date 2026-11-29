@@ -189,7 +189,7 @@ export const planningTools: McpToolModule = {
 		handler: async ({ userId, args }) => {
 			const { deleteTripExpense } = await import('../tripExpenses/repository');
 			const id = Number(args.expenseId);
-			deleteTripExpense(userId, id);
+			await deleteTripExpense(userId, id);
 			logAudit(userId, 'mcp_expense_delete', 'trip_expense', id, {});
 			return textResult({ ok: true, expenseId: id });
 		}

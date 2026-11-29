@@ -9,9 +9,10 @@ vi.mock('$lib/server/db', async () => {
 
 import { GET, PATCH } from './+server';
 import { kit } from '$lib/server/db';
-import { makeUser, makeTrip, makeSegment, makeCompanion } from '../../../../../../tests/helpers';
+import { makeUser, makeTrip, makeSegment, makeCompanion, makeCard } from '../../../../../../tests/helpers';
 import * as tripsRepo from '$lib/server/repositories/tripsRepo';
-import { addAttendee } from '$lib/server/repositories/segmentsRepo';
+import { addAttendee, getSegmentById } from '$lib/server/repositories/segmentsRepo';
+import { GET as listAttendees } from './attendees/+server';
 import type { AppUser } from '$lib/server/auth';
 
 const EXPECTED_KEYS = [
@@ -148,6 +149,55 @@ test('PATCH from an edit share without details returns the reduced projection wi
 	const ownerBody = await ownerRes.json();
 	expect(ownerBody.segment.confirmationNumber).toBe('CONF-PATCH-9999');
 	expect(String(ownerBody.segment.detailsJson)).toContain('SEAT-PATCH-SECRET');
+});
+
+test('collaborator PATCH keeps the owner card unless it sends its own cardId', async () => {
+	const ownerCard = makeCard(kit, fx.owner.id, { nickname: 'Owner', network: 'visa', last4: '1111' });
+	const editorCard = makeCard(kit, fx.editorNoDetails.id, { nickname: 'Editor', network: 'mc', last4: '2222' });
+	const linked = makeSegment(kit, fx.trip.id, {
+		type: 'flight', title: 'Paid', startAt: '2026-07-03T15:00:00Z', startTz: 'UTC', cardId: ownerCard.id
+	});
+	const patch = (body: unknown, id = linked.id) => PATCH({
+		locals: { user: fx.editorNoDetails as AppUser },
+		params: { id: String(id) },
+		request: new Request(`http://localhost/api/mobile/segments/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+	} as never);
+
+	const kept = await patch({ title: 'Paid updated' });
+	expect(kept.status).toBe(200);
+	expect((await kept.json()).segment.title).toBe('Paid updated');
+	expect(getSegmentById(linked.id)?.cardId).toBe(ownerCard.id);
+
+	await expect(patch({ title: 'Hijack', cardId: ownerCard.id })).rejects.toMatchObject({ status: 404 });
+	expect(getSegmentById(linked.id)?.title).toBe('Paid updated');
+	expect(getSegmentById(linked.id)?.cardId).toBe(ownerCard.id);
+
+	const own = makeSegment(kit, fx.trip.id, {
+		type: 'flight', title: 'Open', startAt: '2026-07-04T15:00:00Z', startTz: 'UTC'
+	});
+	const attached = await patch({ title: 'Open updated', cardId: editorCard.id }, own.id);
+	expect(attached.status).toBe(200);
+	expect(getSegmentById(own.id)?.cardId).toBe(editorCard.id);
+	expect(getSegmentById(own.id)?.title).toBe('Open updated');
+});
+
+test('attendee list is limited to editors and show-details viewers', async () => {
+	const id = String(fx.segment.id);
+	const rows = async (user: unknown) => {
+		const res = await listAttendees(event(user, id));
+		expect(res.status).toBe(200);
+		return res.json();
+	};
+	expect((await rows(fx.owner)).rows).toHaveLength(1);
+	expect((await rows(fx.editorNoDetails)).rows).toHaveLength(1);
+	expect((await rows(fx.viewerDetails)).rows).toHaveLength(1);
+	expect(await rows(fx.viewerNoDetails)).toEqual({ rows: [] });
+	try {
+		await listAttendees(event(fx.outsider, id));
+		expect.fail('expected 404');
+	} catch (e: any) {
+		expect(e.status).toBe(404);
+	}
 });
 
 test('load rejects malformed and unknown ids with 404', async () => {

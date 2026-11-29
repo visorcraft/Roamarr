@@ -16,7 +16,8 @@ import {
 	makeShare,
 	makeInsurancePolicy,
 	makeFareProvider,
-	makeExpense
+	makeExpense,
+	makeCard
 } from '../../../../tests/helpers';
 
 
@@ -93,6 +94,35 @@ test('load includes attached insurance policies and user cards for the owner', a
 	expect(result.policies[0].provider).toBe('Acme Insurance');
 	expect(result.availablePolicies).toHaveLength(0);
 	expect(Array.isArray(result.cards)).toBe(true);
+});
+
+test('load projects only the viewer card fields', async () => {
+	const owner = makeUser(kit, { email: 'cards-owner@x.c', passwordHash: 'x', displayName: 'O' });
+	const editor = makeUser(kit, { email: 'cards-editor@x.c', passwordHash: 'x', displayName: 'E' });
+	const reader = makeUser(kit, { email: 'cards-reader@x.c', passwordHash: 'x', displayName: 'R' });
+	const t = makeTrip(kit, owner.id, { name: 'T' });
+	makeShare(kit, { tripId: t.id, sharedWithUserId: editor.id, permission: 'edit' });
+	makeShare(kit, { tripId: t.id, sharedWithUserId: reader.id, permission: 'read' });
+	const ownerCard = makeCard(kit, owner.id, { nickname: 'Owner Card', network: 'visa', last4: '1111', notes: 'owner-secret' });
+	const editorCard = makeCard(kit, editor.id, { nickname: 'Editor Card', network: 'mc', last4: '2222', notes: 'editor-secret' });
+	makeCard(kit, reader.id, { nickname: 'Reader Card', network: 'amex', last4: '3333', notes: 'reader-secret' });
+
+	const ownerResult = await load(event(owner, t.id)) as { cards: Record<string, unknown>[] };
+	expect(ownerResult.cards).toEqual([{ id: ownerCard.id, nickname: 'Owner Card', network: 'visa', last4: '1111' }]);
+	expect(ownerResult.cards[0]).not.toHaveProperty('notes');
+	expect(ownerResult.cards[0]).not.toHaveProperty('userId');
+	expect(JSON.stringify(ownerResult.cards)).not.toContain('owner-secret');
+
+	const editorResult = await load(event(editor, t.id)) as { cards: Record<string, unknown>[] };
+	expect(editorResult.cards).toEqual([{ id: editorCard.id, nickname: 'Editor Card', network: 'mc', last4: '2222' }]);
+	expect(JSON.stringify(editorResult.cards)).not.toContain('Owner Card');
+	expect(JSON.stringify(editorResult.cards)).not.toContain('owner-secret');
+	expect(JSON.stringify(editorResult.cards)).not.toContain('editor-secret');
+	expect(editorResult.cards[0]).not.toHaveProperty('notes');
+	expect(editorResult.cards[0]).not.toHaveProperty('userId');
+
+	const readerResult = await load(event(reader, t.id)) as { cards: unknown[] };
+	expect(readerResult.cards).toEqual([]);
 });
 
 test('load separates available unattached policies from attached policies', async () => {

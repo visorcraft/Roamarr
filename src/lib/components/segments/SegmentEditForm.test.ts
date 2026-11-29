@@ -7,7 +7,7 @@ import SegmentEditForm from './SegmentEditForm.svelte';
 const segment = {
 	id: 42, type: 'flight', title: 'Flight to Lisbon', startAt: '2026-08-01T09:00:00Z', startTz: 'UTC',
 	endAt: '2026-08-01T13:00:00Z', endTz: 'UTC', meetingAt: null, meetingPoint: 'Gate A12',
-	countryCode: 'PT', cityName: 'Lisbon', venue: 'LIS', confirmationNumber: 'ABC123',
+	countryCode: 'PT', cityName: 'Lisbon', venue: 'LIS', location: 'LIS-OPO', confirmationNumber: 'ABC123',
 	paymentStatus: 'deposit_paid', paymentDueDate: '2026-07-15', detailsJson: '{}', cardId: null
 };
 
@@ -15,7 +15,7 @@ const segment = {
 // locks field names/ids and the per-segment dynamic id convention.
 test('SegmentEditForm renders all expected fields with per-segment ids', () => {
 	const { body } = render(SegmentEditForm, { props: { segment, tripId: 7, onCancel: () => {} } });
-	for (const f of ['segmentId', 'title', 'localStart', 'startTz', 'endAt', 'endTz', 'countryCode', 'cityName', 'cityLat', 'cityLng', 'venue', 'confirmationNumber', 'meetingPoint', 'meetingAt', 'paymentStatus', 'paymentDueDate', 'detailsJson']) {
+	for (const f of ['segmentId', 'title', 'localStart', 'startTz', 'endAt', 'endTz', 'countryCode', 'cityName', 'cityLat', 'cityLng', 'venue', 'location', 'confirmationNumber', 'meetingPoint', 'meetingAt', 'paymentStatus', 'paymentDueDate', 'detailsJson']) {
 		expect(body, `expected name="${f}"`).toContain(`name="${f}"`);
 	}
 	// dynamic per-segment ids
@@ -69,6 +69,24 @@ test('SegmentEditForm uses hotel check-in and check-out labels', () => {
 	expect(body).not.toContain('>Ends<');
 });
 
+test('SegmentEditForm renders a prefilled location field with a type-specific label', () => {
+	const { body } = render(SegmentEditForm, { props: { segment, tripId: 7, onCancel: () => {} } });
+	expect(body).toContain('name="location"');
+	expect(body).toContain('id="location-42"');
+	expect(body).toContain('value="LIS-OPO"');
+	expect(body).toContain('maxlength="200"');
+	expect(body).toContain('>Route label</label>');
+	for (const [type, label] of [
+		['parking', 'Lot / garage'],
+		['directions', 'Destination'],
+		['train', 'Route'],
+		['rental_car', 'Address']
+	] as const) {
+		const rendered = render(SegmentEditForm, { props: { segment: { ...segment, type }, tripId: 7, onCancel: () => {} } }).body;
+		expect(rendered, type).toContain(`>${label}</label>`);
+	}
+});
+
 test('SegmentEditForm uses flight departure and arrival labels', () => {
 	const { body } = render(SegmentEditForm, { props: { segment, tripId: 7, onCancel: () => {} } });
 	expect(body).toContain('Departure');
@@ -94,6 +112,11 @@ const expectedMessages: Record<string, string> = {
 	plan_country_placeholder: 'Select country',
 	hotel_address_label: 'Address',
 	plan_location_label: 'Venue',
+	flight_route_label: 'Route label',
+	parking_lot_label: 'Lot / garage',
+	directions_to_placeholder: 'Destination',
+	train_route_label: 'Route',
+	rental_car_address_label: 'Address',
 	plan_meeting_point_label: 'Meeting / rally point',
 	plan_rally_time_label: 'Rally time',
 	common_cancel: 'Cancel',

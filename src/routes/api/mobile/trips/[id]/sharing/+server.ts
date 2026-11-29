@@ -25,7 +25,9 @@ export const GET: RequestHandler = ({ locals, params, url }) => {
 };
 
 export const POST: RequestHandler = async ({ locals, params, request, url }) => {
-	const user = requireUser(locals), tripId = requirePositiveId(params.id, 400, 'Invalid id'), body = await request.json() as Record<string, unknown>, action = String(body.action ?? '');
+	const user = requireUser(locals), tripId = requirePositiveId(params.id, 400, 'Invalid id'), body = await request.json().catch(() => { throw error(400, 'Invalid JSON'); }) as Record<string, unknown>;
+	if (!body || typeof body !== 'object' || Array.isArray(body)) throw error(400, 'Invalid JSON');
+	const action = String(body.action ?? '');
 	requireOwnedTrip(user.id, tripId);
 	if (action === 'share-user') { const access = permission(body.permission); if (!access || typeof body.email !== 'string') throw error(400, 'Email and permission required'); return json(await emailTripShare(user.id, tripId, body.email, access, url.origin)); }
 	if (action === 'share-group') { const access = permission(body.permission); if (!access) throw error(400, 'Invalid permission'); _shareWithGroup(user.id, tripId, requirePositiveId(String(body.groupId), 400, 'Invalid id'), access); }

@@ -1,4 +1,4 @@
-import { json } from '@sveltejs/kit';
+import { error, json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { requireUser } from '$lib/server/auth';
 import { getSettings } from '$lib/server/settings';
@@ -15,7 +15,9 @@ export const GET: RequestHandler = ({ locals }) => {
 };
 
 export const PATCH: RequestHandler = async ({ locals, request }) => {
-	const user = requireUser(locals), values = await request.json() as Record<string, unknown>, section = String(values.section ?? ''), settings = getSettings();
+	const user = requireUser(locals), values = await request.json().catch(() => { throw error(400, 'Invalid JSON'); }) as Record<string, unknown>;
+	if (!values || typeof values !== 'object' || Array.isArray(values)) throw error(400, 'Invalid JSON');
+	const section = String(values.section ?? ''), settings = getSettings();
 	if (!['inbound', 'parsing', 'sender'].includes(section)) return json({ error: 'Invalid email settings section' }, { status: 400 });
 	if ((section === 'inbound' && !settings.allowUserImap) || (section === 'sender' && !settings.allowUserSmtp) || (section === 'parsing' && !settings.allowUserParsingProviders)) return json({ error: 'This setting is disabled by the administrator' }, { status: 403 });
 	const old = getEmailProcessingConfig(user.id);
@@ -53,12 +55,15 @@ export const PATCH: RequestHandler = async ({ locals, request }) => {
 		const config = saveEmailProcessingConfig(user.id, patch);
 		logAudit(user.id, 'email_processing_update', 'user', user.id, { section });
 		return json({ config });
-	} catch (error) { return json({ error: error instanceof Error ? error.message : 'Invalid settings' }, { status: 400 }); }
+	} catch (err) { return json({ error: err instanceof Error ? err.message : 'Invalid settings' }, { status: 400 }); }
 };
 
 export const POST: RequestHandler = async ({ locals, request, getClientAddress }) => {
-	const user = requireUser(locals), { action } = await request.json() as { action?: string };
-	const limit = checkRateLimit(getClientAddress(), `mobile_email_${action}`);
+	const user = requireUser(locals), body = await request.json().catch(() => { throw error(400, 'Invalid JSON'); }) as Record<string, unknown>;
+	if (!body || typeof body !== 'object' || Array.isArray(body)) throw error(400, 'Invalid JSON');
+	const action = typeof body.action === 'string' ? body.action : '';
+	const bucket = action === 'poll' ? 'mobile_email_poll' : action === 'test' ? 'mobile_email_test' : 'mobile_email_invalid';
+	const limit = checkRateLimit(getClientAddress(), bucket);
 	if (!limit.allowed) return json({ error: 'Too many attempts. Try again later.' }, { status: 429 });
 	if (action === 'poll') {
 		if (!getSettings().allowUserImap) return json({ error: 'Per-user IMAP is disabled by the administrator.' }, { status: 403 });

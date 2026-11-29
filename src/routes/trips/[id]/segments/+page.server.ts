@@ -51,7 +51,9 @@ export const actions: Actions = {
 		const startTz = v.timezone(f.get('startTz') || u.timezone, 'startTz');
 		const endAt = v.dateTime(f.get('endAt'), 'endAt');
 		const endTz = v.timezone(f.get('endTz') || startTz, 'endTz');
-		const location = v.optionalString(f.get('location'), 'location', { max: 200 });
+		const location = !f.has('location')
+			? undefined
+			: (v.optionalString(f.get('location'), 'location', { max: 200 }) ?? null);
 		const countryCode =
 			f.get('countryCode') && String(f.get('countryCode')).trim()
 				? v.countryCode(f.get('countryCode'), 'countryCode')

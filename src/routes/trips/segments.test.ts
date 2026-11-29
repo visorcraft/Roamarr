@@ -90,6 +90,31 @@ test('update segment edits fields and re-arms reminders when flight time changes
 	expect(rearmed!.fire_at).toBe('2026-07-01T14:00:00.000Z');
 });
 
+test('update keeps an omitted location and clears an explicit null', () => {
+	const a = makeUser(kit, { email: 'loc-direct@x.c', passwordHash: 'x', displayName: 'A' });
+	const t = makeTrip(kit, a.id, { name: 'T' });
+	const seg = addSegment(a.id, t.id, {
+		type: 'flight',
+		title: 'UA1',
+		localStart: '2026-07-01T15:00:00',
+		startTz: 'UTC',
+		location: 'JFK-LHR'
+	});
+	const kept = updateSegment(a.id, t.id, seg.id, {
+		title: 'UA1',
+		localStart: '2026-07-01T15:00:00',
+		startTz: 'UTC'
+	});
+	expect(kept.location).toBe('JFK-LHR');
+	const cleared = updateSegment(a.id, t.id, seg.id, {
+		title: 'UA1',
+		localStart: '2026-07-01T15:00:00',
+		startTz: 'UTC',
+		location: null
+	});
+	expect(cleared.location).toBeNull();
+});
+
 test('update segment is ownership-checked', () => {
 	const a = makeUser(kit, { email: 'owner-a@x.c', passwordHash: 'x', displayName: 'A' });
 	const b = makeUser(kit, { email: 'owner-b@x.c', passwordHash: 'x', displayName: 'B' });
@@ -259,6 +284,49 @@ test('update action validates segmentId and required fields', async () => {
 	};
 	expect(result.status).toBe(400);
 	expect(result.data.errors.title).toBe('title is required');
+});
+
+test('update action preserves an omitted location and clears a blank one', async () => {
+	const a = makeUser(kit, { email: 'loc-act@x.c', passwordHash: 'x', displayName: 'A' });
+	const t = makeTrip(kit, a.id, { name: 'T' });
+	const seg = addSegment(a.id, t.id, {
+		type: 'flight',
+		title: 'UA1',
+		localStart: '2026-07-01T15:00:00',
+		startTz: 'UTC',
+		location: 'JFK-LHR'
+	});
+	const base = {
+		segmentId: String(seg.id),
+		title: 'UA1',
+		localStart: '2026-07-01T15:00',
+		startTz: 'UTC'
+	};
+	const stored = () => kit.selectFrom(segments).where(eq(segments.id, BigInt(seg.id))).executeSync()[0]!.location;
+
+	await expect(actions.update(makeEvent(makeFormData(base), { id: String(t.id) }, a.id))).rejects.toMatchObject({
+		status: 303,
+		location: `/trips/${t.id}`
+	});
+	expect(stored()).toBe('JFK-LHR');
+
+	await expect(actions.update(makeEvent(makeFormData({ ...base, location: '' }), { id: String(t.id) }, a.id))).rejects.toMatchObject({
+		status: 303,
+		location: `/trips/${t.id}`
+	});
+	expect(stored()).toBeNull();
+
+	await expect(actions.update(makeEvent(makeFormData({ ...base, location: 'Terminal 2' }), { id: String(t.id) }, a.id))).rejects.toMatchObject({
+		status: 303,
+		location: `/trips/${t.id}`
+	});
+	expect(stored()).toBe('Terminal 2');
+
+	await expect(actions.update(makeEvent(makeFormData({ ...base, location: '   ' }), { id: String(t.id) }, a.id))).rejects.toMatchObject({
+		status: 303,
+		location: `/trips/${t.id}`
+	});
+	expect(stored()).toBeNull();
 });
 
 test('update action stores country, city, and venue', async () => {

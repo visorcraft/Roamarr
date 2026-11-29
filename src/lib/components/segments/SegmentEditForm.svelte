@@ -28,6 +28,7 @@
 		cityLat?: number | null;
 		cityLng?: number | null;
 		venue?: string | null;
+		location?: string | null;
 		confirmationNumber?: string | null;
 		paymentStatus?: string | null;
 		paymentDueDate?: string | null;
@@ -118,6 +119,23 @@
 		{errors}
 	/>
 	<TextField name="venue" id={fid('venue')} label={hotel ? m.hotel_address_label() : m.plan_location_label()} value={s.venue ?? ''} class="sm:col-span-2" {errors} />
+	<TextField
+		name="location"
+		id={fid('location')}
+		label={s.type === 'flight'
+			? m.flight_route_label()
+			: s.type === 'parking'
+				? m.parking_lot_label()
+				: s.type === 'directions'
+					? m.directions_to_placeholder()
+					: s.type === 'train'
+						? m.train_route_label()
+						: m.rental_car_address_label()}
+		value={s.location ?? ''}
+		maxlength="200"
+		class="sm:col-span-2"
+		{errors}
+	/>
 	<TextField name="confirmationNumber" id={fid('confirmationNumber')} label={m.segment_edit_confirmation_label()} value={s.confirmationNumber ?? ''} {errors} />
 	<TextField name="meetingPoint" id={fid('meetingPoint')} label={m.plan_meeting_point_label()} value={s.meetingPoint ?? ''} maxlength="200" class="sm:col-span-2" {errors} />
 	<TextField name="meetingAt" id={fid('meetingAt')} label={m.plan_rally_time_label()} type="datetime-local" value={toDatetimeLocal(s.meetingAt, s.startTz ?? 'UTC')} {errors} />

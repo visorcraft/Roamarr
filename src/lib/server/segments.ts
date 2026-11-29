@@ -55,7 +55,7 @@ export function addSegment(
 		startTz: string;
 		endAt?: string;
 		endTz?: string;
-		location?: string;
+		location?: string | null;
 		countryCode?: string;
 		admin1Code?: string;
 		cityName?: string;
@@ -154,7 +154,7 @@ export function updateSegment(
 		startTz: string;
 		endAt?: string;
 		endTz?: string;
-		location?: string;
+		location?: string | null;
 		countryCode?: string;
 		admin1Code?: string;
 		cityName?: string;
@@ -188,7 +188,7 @@ export function updateSegment(
 		start_tz: i.startTz,
 		end_at: i.endAt ? localToUtc(i.endAt, endTz) : null,
 		end_tz: endTz,
-		location: i.location ?? null,
+		location: i.location === undefined ? existing.location : i.location,
 		country_code: i.countryCode ?? null,
 		admin1_code: i.admin1Code ?? null,
 		city_name: i.cityName ?? null,

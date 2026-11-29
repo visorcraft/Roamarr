@@ -42,8 +42,13 @@ export const GET: RequestHandler = ({ params, locals }) => {
 	return json({ segment: projectSegment(segment, full), attendees: editor || full ? listAttendeesForSegment(segment.id) : [] });
 };
 export const PATCH: RequestHandler = async ({ params, locals, request }) => {
-	const user = requireUser(locals), old = load(params.id, user.id), trip = requireViewableTrip(user.id, old.tripId), body = await request.json() as Record<string, unknown>;
-	const segment = updateSegment(user.id, old.tripId, old.id, parseMobileSegment({ ...editable(old), ...body, type: old.type }, old.startTz));
+	const user = requireUser(locals), old = load(params.id, user.id), trip = requireViewableTrip(user.id, old.tripId);
+	const body = await request.json().catch(() => { throw error(400, 'Invalid JSON'); }) as Record<string, unknown>;
+	if (!body || typeof body !== 'object' || Array.isArray(body)) throw error(400, 'Invalid JSON');
+	const merged: Record<string, unknown> = { ...editable(old), ...body, type: old.type };
+	// Omitting cardId must not resubmit a card the collaborator does not own.
+	if (user.id !== trip.ownerId && body.cardId === undefined) delete merged.cardId;
+	const segment = updateSegment(user.id, old.tripId, old.id, parseMobileSegment(merged, old.startTz));
 	logAudit(user.id, 'segment_update', 'segment', old.id, { tripId: old.tripId });
 	const full = canViewDetails(user.id, trip);
 	return json({ segment: full ? segment : projectSegment(segment, false) });

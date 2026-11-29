@@ -1,4 +1,5 @@
 import { expect, test, vi } from 'vitest';
+import { DEFAULT_MAX_ATTEMPTS, resetRateLimit } from '$lib/server/rateLimit';
 
 const ctx = vi.hoisted(() => ({ kit: null as never }));
 vi.mock('$lib/server/db', async () => {
@@ -7,7 +8,7 @@ vi.mock('$lib/server/db', async () => {
 	return ctx;
 });
 
-import { GET, PATCH } from './+server';
+import { GET, PATCH, POST } from './+server';
 import { validateOAuthUser } from '$lib/server/auth';
 import { updateSettings } from '$lib/server/settings';
 import { makeKitUser } from '../../../../../tests/kitHelpers';
@@ -24,4 +25,31 @@ test('mobile email settings validate and never return secrets', async () => {
 	const text = await response.text();
 	expect(text).not.toContain('private');
 	expect(JSON.parse(text).config.imapPasswordSet).toBe(true);
+});
+
+test('unknown email actions share one rate-limit bucket', async () => {
+	resetRateLimit();
+	const row = makeKitUser({ email: 'bucket@example.com', password_hash: 'hash', display_name: 'Mail' });
+	const user = validateOAuthUser(Number(row.id));
+	for (let i = 0; i < DEFAULT_MAX_ATTEMPTS + 1; i++) {
+		const res = await POST({
+			locals: { user },
+			getClientAddress: () => '203.0.113.77',
+			request: new Request('https://roamarr.test/api/mobile/email-processing', {
+				method: 'POST',
+				body: JSON.stringify({ action: `unknown-${i}` })
+			})
+		} as any) as Response;
+		expect(res.status, `attempt ${i + 1}`).toBe(i < DEFAULT_MAX_ATTEMPTS ? 400 : 429);
+	}
+});
+
+test('email processing rejects malformed and non-object JSON', async () => {
+	const row = makeKitUser({ email: 'bad-json@example.com', password_hash: 'hash', display_name: 'Mail' });
+	const user = validateOAuthUser(Number(row.id));
+	for (const raw of ['{bad', 'null', '[]']) {
+		const request = (method: string) => new Request('https://roamarr.test/api/mobile/email-processing', { method, body: raw });
+		await expect(PATCH({ locals: { user }, request: request('PATCH') } as any)).rejects.toMatchObject({ status: 400 });
+		await expect(POST({ locals: { user }, getClientAddress: () => '203.0.113.78', request: request('POST') } as any)).rejects.toMatchObject({ status: 400 });
+	}
 });

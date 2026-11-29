@@ -131,6 +131,14 @@ export async function buildTripDetail(
 	if (view.editor) {
 		attendeesBySegment = listAttendeesForSegments(segmentIdsForTrip);
 	}
+	const userCards = view.editor
+		? listCards(u.id).map((c) => ({
+				id: c.id,
+				nickname: c.nickname,
+				network: c.network,
+				last4: c.last4
+			}))
+		: [];
 	if (view.owner) {
 		const providers = listFareProvidersForUser(u.id)
 			.filter((p) => p.enabled)
@@ -155,7 +163,6 @@ export async function buildTripDetail(
 		const publicShareUrl = view.trip.publicToken
 			? `${url.origin}/share/${encodeURIComponent(view.trip.publicToken)}`
 			: null;
-		const userCards = listCards(u.id);
 		const allPolicies = listInsurancePolicies(u.id);
 		const policies = allPolicies.filter((p) => p.tripId === view.trip.id);
 		const availablePolicies = allPolicies.filter((p) => p.tripId !== view.trip.id);
@@ -222,6 +229,7 @@ export async function buildTripDetail(
 		gallery,
 		polls,
 		attendeesBySegment,
+		cards: userCards,
 		comments: view.editor ? listComments(view.trip.id) : [],
 		homeTasks,
 		mailHolds,

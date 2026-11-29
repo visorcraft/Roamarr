@@ -20,6 +20,8 @@ import {
 	removePlaceGpx,
 	createPlaceCategory,
 	deletePlaceCategory,
+	getPlaceCategoryById,
+	updatePlaceCategory,
 	type PlaceInput
 } from '$lib/server/places';
 import {
@@ -43,6 +45,7 @@ import {
 	type PlaceLink
 } from '$lib/server/placeLinks';
 import { PLACE_STATUSES } from '$lib/server/db/mongrelSchema';
+import type { PlaceSearchProvider } from '$lib/server/placeSearch';
 import type { PageServerLoad } from './$types';
 
 const DEFAULT_CATEGORY_COLOR = '#64748b';
@@ -290,7 +293,10 @@ export const load: PageServerLoad = ({ locals, url }) => {
 			color: placeColor(p)
 		}));
 
-	const mapsEnabled = getMapSettings().mapsEnabled;
+	const mapSettings = getMapSettings();
+	const mapsEnabled = mapSettings.mapsEnabled;
+	const placeSearchProvider: PlaceSearchProvider =
+		mapSettings.placeSearchProvider === 'google' ? 'google' : 'nominatim';
 	const galleryByPlace = listGalleriesForOwners(
 		'place',
 		places.map((p) => p.id)
@@ -314,6 +320,7 @@ export const load: PageServerLoad = ({ locals, url }) => {
 		citiesById,
 		filters: { categoryId, status, favorite, q },
 		mapsEnabled,
+		placeSearchProvider,
 		map: mapsEnabled ? resolveTileConfig() : null,
 		markers,
 		gpxTracks: mapsEnabled ? gpxTracks : [],
@@ -553,6 +560,27 @@ export const actions: Actions = {
 		if (!v.ok()) return fail(400, { error: v.failMessage(), errors: v.errors });
 		const category = createPlaceCategory(u.id, { name: name!, color });
 		logAudit(u.id, 'place_category_create', 'place_category', category.id);
+		throw redirect(303, placesReturnTarget(f.get('returnTo')));
+	},
+
+	updateCategory: async ({ request, locals, getClientAddress }) => {
+		const u = requireUser(locals);
+		const limit = checkRateLimit(getClientAddress(), 'places:category');
+		if (!limit.allowed) {
+			return fail(429, { error: 'Too many attempts. Try again later.', retryAfter: limit.retryAfter });
+		}
+		const f = await request.formData();
+		const v = new Validator();
+		const id = v.positiveId(f.get('id'), 'id');
+		const name = v.requiredString(f.get('name'), 'name', { max: 100 });
+		const color = v.optionalString(f.get('color'), 'color', { max: 20 });
+		if (color && !/^#[0-9a-fA-F]{6}$/.test(color)) {
+			v.addError('color', 'color must be a hex color like #2f9e44');
+		}
+		if (!v.ok() || !id) return fail(400, { error: v.failMessage(), errors: v.errors });
+		if (!getPlaceCategoryById(id, u.id)) return fail(404, { error: 'Not found' });
+		updatePlaceCategory(id, u.id, { name: name!, color });
+		logAudit(u.id, 'place_category_update', 'place_category', id);
 		throw redirect(303, placesReturnTarget(f.get('returnTo')));
 	},
 

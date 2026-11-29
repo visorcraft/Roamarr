@@ -2,7 +2,7 @@ import { test, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { resetRateLimit } from '$lib/server/rateLimit';
+import { checkRateLimit, resetRateLimit, DEFAULT_MAX_ATTEMPTS } from '$lib/server/rateLimit';
 
 const ctx = vi.hoisted(() => ({
 	kit: null as unknown as import('@visorcraft/mongreldb-kit').KitDatabase,
@@ -335,6 +335,149 @@ test('createCategory and deleteCategory manage categories', async () => {
 		.where(kitEq(placeCategories.user_id, BigInt(user.user.id)))
 		.executeSync();
 	expect(remaining.map((c) => c.name)).not.toContain('Hidden gems');
+});
+
+test('load reports the configured place search provider', () => {
+	const user = makeUserLocals(ctx.kit);
+	updateSettings({ placeSearchProvider: 'nominatim' });
+	const nominatim = load(event(user.user)) as { placeSearchProvider: string };
+	expect(nominatim.placeSearchProvider).toBe('nominatim');
+	updateSettings({ placeSearchProvider: 'google' });
+	const google = load(event(user.user)) as { placeSearchProvider: string };
+	expect(google.placeSearchProvider).toBe('google');
+	updateSettings({ placeSearchProvider: 'nominatim' });
+});
+
+test('updateCategory requires a signed-in user', async () => {
+	const f = new FormData();
+	f.set('id', '1');
+	f.set('name', 'Museums');
+	await expect(actions.updateCategory(event(null, f))).rejects.toEqual(expect.objectContaining({ status: 401 }));
+});
+
+test('updateCategory renames and recolors an owned category and preserves returnTo', async () => {
+	const user = makeUserLocals(ctx.kit);
+	const created = new FormData();
+	created.set('name', 'Museums');
+	created.set('color', '#ff0000');
+	await expect(actions.createCategory(event(user.user, created))).rejects.toMatchObject({ status: 303 });
+	const row = ctx.kit
+		.selectFrom(placeCategories)
+		.where(kitEq(placeCategories.user_id, BigInt(user.user.id)))
+		.executeSync()
+		.find((c) => c.name === 'Museums')!;
+
+	const f = new FormData();
+	f.set('id', String(Number(row.id)));
+	f.set('name', 'Galleries');
+	f.set('color', '#00aa00');
+	f.set('returnTo', '/places?q=tower');
+	await expect(actions.updateCategory(event(user.user, f))).rejects.toMatchObject({
+		status: 303,
+		location: '/places?q=tower'
+	});
+
+	const updated = ctx.kit
+		.selectFrom(placeCategories)
+		.where(kitEq(placeCategories.id, row.id))
+		.executeSync()[0]!;
+	expect(updated.name).toBe('Galleries');
+	expect(updated.color).toBe('#00aa00');
+	const logs = ctx.kit.selectFrom(auditLogs).executeSync();
+	expect(logs.some((entry) => entry.action === 'place_category_update' && Number(entry.entity_id) === Number(row.id))).toBe(
+		true
+	);
+});
+
+test('updateCategory rejects blank names, bad colors, and invalid ids', async () => {
+	const user = makeUserLocals(ctx.kit);
+	const created = new FormData();
+	created.set('name', 'Museums');
+	created.set('color', '#ff0000');
+	await expect(actions.createCategory(event(user.user, created))).rejects.toMatchObject({ status: 303 });
+	const row = ctx.kit
+		.selectFrom(placeCategories)
+		.where(kitEq(placeCategories.user_id, BigInt(user.user.id)))
+		.executeSync()
+		.find((c) => c.name === 'Museums')!;
+	const id = String(Number(row.id));
+
+	const blank = new FormData();
+	blank.set('id', id);
+	blank.set('name', '   ');
+	blank.set('color', '#112233');
+	const blankResult = (await actions.updateCategory(event(user.user, blank))) as {
+		status: number;
+		data: { errors: Record<string, string> };
+	};
+	expect(blankResult.status).toBe(400);
+	expect(blankResult.data.errors.name).toBeTruthy();
+
+	const badColor = new FormData();
+	badColor.set('id', id);
+	badColor.set('name', 'Galleries');
+	badColor.set('color', 'red');
+	const colorResult = (await actions.updateCategory(event(user.user, badColor))) as {
+		status: number;
+		data: { errors: Record<string, string> };
+	};
+	expect(colorResult.status).toBe(400);
+	expect(colorResult.data.errors.color).toBe('color must be a hex color like #2f9e44');
+
+	const badId = new FormData();
+	badId.set('id', 'nope');
+	badId.set('name', 'Galleries');
+	badId.set('color', '#112233');
+	const idResult = (await actions.updateCategory(event(user.user, badId))) as {
+		status: number;
+		data: { errors: Record<string, string> };
+	};
+	expect(idResult.status).toBe(400);
+	expect(idResult.data.errors.id).toBeTruthy();
+
+	const unchanged = ctx.kit
+		.selectFrom(placeCategories)
+		.where(kitEq(placeCategories.id, row.id))
+		.executeSync()[0]!;
+	expect(unchanged.name).toBe('Museums');
+	expect(unchanged.color).toBe('#ff0000');
+});
+
+test('updateCategory rejects another user\'s category without changing it', async () => {
+	const user = makeUserLocals(ctx.kit);
+	const other = makeUser(ctx.kit);
+	const row = ctx.kit
+		.insertInto(placeCategories)
+		.values({ user_id: BigInt(other.id), name: 'Secret', color: '#112233' } as any)
+		.executeSync();
+	const f = new FormData();
+	f.set('id', String(Number(row.id)));
+	f.set('name', 'Hijacked');
+	f.set('color', '#abcdef');
+	const result = (await actions.updateCategory(event(user.user, f))) as { status: number };
+	expect(result.status).toBe(404);
+	const still = ctx.kit
+		.selectFrom(placeCategories)
+		.where(kitEq(placeCategories.id, row.id))
+		.executeSync()[0]!;
+	expect(still.name).toBe('Secret');
+	expect(still.color).toBe('#112233');
+});
+
+test('updateCategory enforces the places:category rate limit', async () => {
+	const user = makeUserLocals(ctx.kit);
+	for (let i = 0; i < DEFAULT_MAX_ATTEMPTS; i++) checkRateLimit('127.0.0.1', 'places:category');
+	const f = new FormData();
+	f.set('id', '1');
+	f.set('name', 'Nope');
+	f.set('color', '#112233');
+	const result = (await actions.updateCategory(event(user.user, f))) as {
+		status: number;
+		data: { error: string; retryAfter?: number };
+	};
+	expect(result.status).toBe(429);
+	expect(result.data.error).toBe('Too many attempts. Try again later.');
+	expect(result.data.retryAfter).toBeGreaterThan(0);
 });
 
 test('saveLink creates a link and load groups links by place', async () => {

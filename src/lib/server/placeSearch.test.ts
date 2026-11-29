@@ -7,7 +7,7 @@ vi.mock('./db', async () => {
 	return ctx;
 });
 
-import { searchPlaceCatalog, resetPlaceSearchCache } from './placeSearch';
+import { searchPlaceCatalog, resetPlaceSearchCache, MAX_NOMINATIM_QUEUE_DEPTH } from './placeSearch';
 import { updateSettings } from './settings';
 import { encrypt } from './crypto';
 
@@ -283,4 +283,109 @@ test('does not serve truncated cached results when a follow-up request asks for 
 	if (!third.ok) return;
 	expect(third.results).toHaveLength(2);
 	expect(calls).toBe(2);
+});
+
+const NOMINATIM_CONFIG = { provider: 'nominatim' as const, googleApiKey: null };
+
+test('google searches bypass the nominatim throttle, including while one is in flight', async () => {
+	let releaseNominatim: (value: Response) => void = () => {};
+	const gate = new Promise<Response>((resolve) => {
+		releaseNominatim = resolve;
+	});
+	const calls: string[] = [];
+	const fetchImpl = async (url: string) => {
+		calls.push(url);
+		if (url.includes('nominatim')) return gate;
+		return jsonResponse({ places: [GOOGLE_ROW] });
+	};
+
+	const slow = searchPlaceCatalog('slow nominatim landmark', { fetchImpl, config: NOMINATIM_CONFIG });
+	await new Promise((resolve) => setImmediate(resolve));
+	expect(calls.some((url) => url.includes('nominatim'))).toBe(true);
+
+	const started = Date.now();
+	const first = await searchPlaceCatalog('google alpha landmark', { fetchImpl, config: GOOGLE_CONFIG });
+	const concurrent = await Promise.all([
+		searchPlaceCatalog('google beta landmark', { fetchImpl, config: GOOGLE_CONFIG }),
+		searchPlaceCatalog('google gamma landmark', { fetchImpl, config: GOOGLE_CONFIG })
+	]);
+	expect(Date.now() - started).toBeLessThan(500);
+	expect(first.ok).toBe(true);
+	expect(concurrent.every((outcome) => outcome.ok)).toBe(true);
+	expect(calls.filter((url) => url.includes('googleapis'))).toHaveLength(3);
+
+	releaseNominatim(jsonResponse([NOMINATIM_ROW]));
+	const done = await slow;
+	expect(done.ok).toBe(true);
+});
+
+test('nominatim still serializes requests to one per second', async () => {
+	vi.useFakeTimers();
+	const pending: Promise<unknown>[] = [];
+	try {
+		const starts: number[] = [];
+		const fetchImpl = async () => {
+			starts.push(Date.now());
+			return jsonResponse([NOMINATIM_ROW]);
+		};
+		pending.push(
+			searchPlaceCatalog('first serial place', { fetchImpl, config: NOMINATIM_CONFIG }),
+			searchPlaceCatalog('second serial place', { fetchImpl, config: NOMINATIM_CONFIG })
+		);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(starts).toHaveLength(1);
+		await vi.advanceTimersByTimeAsync(999);
+		expect(starts).toHaveLength(1);
+		await vi.advanceTimersByTimeAsync(1);
+		await Promise.all(pending);
+		expect(starts).toHaveLength(2);
+		expect(starts[1]! - starts[0]!).toBeGreaterThanOrEqual(1000);
+	} finally {
+		await vi.advanceTimersByTimeAsync(5_000);
+		await Promise.allSettled(pending);
+		vi.useRealTimers();
+	}
+});
+
+test('nominatim rejects the request past the queue depth and accepts again after drain', async () => {
+	vi.useFakeTimers();
+	const pending: Promise<unknown>[] = [];
+	try {
+		const fetched: string[] = [];
+		const fetchImpl = async (url: string) => {
+			fetched.push(url);
+			if (url.includes('googleapis')) return jsonResponse({ places: [GOOGLE_ROW] });
+			return jsonResponse([NOMINATIM_ROW]);
+		};
+		pending.push(
+			...Array.from({ length: MAX_NOMINATIM_QUEUE_DEPTH }, (_, i) =>
+				searchPlaceCatalog(`queued place ${i} xx`, { fetchImpl, config: NOMINATIM_CONFIG })
+			)
+		);
+		const overflow = await searchPlaceCatalog('overflow place query', { fetchImpl, config: NOMINATIM_CONFIG });
+		expect(overflow).toEqual({ ok: false, error: 'Place search is busy; please try again shortly' });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(fetched.some((url) => url.includes('overflow'))).toBe(false);
+		expect(fetched.filter((url) => url.includes('nominatim'))).toHaveLength(1);
+
+		const google = await searchPlaceCatalog('google during saturation', { fetchImpl, config: GOOGLE_CONFIG });
+		expect(google.ok).toBe(true);
+		expect(fetched.some((url) => url.includes('googleapis'))).toBe(true);
+
+		await vi.advanceTimersByTimeAsync(MAX_NOMINATIM_QUEUE_DEPTH * 1000);
+		const settled = await Promise.all(pending);
+		expect(settled.every((outcome) => (outcome as { ok: boolean }).ok)).toBe(true);
+		expect(fetched.filter((url) => url.includes('nominatim'))).toHaveLength(MAX_NOMINATIM_QUEUE_DEPTH);
+
+		const again = searchPlaceCatalog('after drain place', { fetchImpl, config: NOMINATIM_CONFIG });
+		pending.push(again);
+		await vi.advanceTimersByTimeAsync(1000);
+		const againOutcome = await again;
+		expect(againOutcome.ok).toBe(true);
+		expect(fetched.some((url) => url.includes('after+drain+place') || url.includes('after%20drain%20place'))).toBe(true);
+	} finally {
+		await vi.advanceTimersByTimeAsync(MAX_NOMINATIM_QUEUE_DEPTH * 1000 + 2_000);
+		await Promise.allSettled(pending);
+		vi.useRealTimers();
+	}
 });

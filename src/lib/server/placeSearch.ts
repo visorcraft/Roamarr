@@ -3,16 +3,18 @@
  * providers sit behind the same `searchPlaceCatalog` signature:
  *
  * - OpenStreetMap Nominatim (default). Policy compliance: identifies with a
- *   descriptive User-Agent, serializes requests to at most 1 per second,
- *   caches recent queries in memory, and fails gracefully.
+ *   descriptive User-Agent, serializes Nominatim requests to at most 1 per
+ *   second on a bounded queue, caches recent queries in memory, and fails
+ *   gracefully.
  * - Google Places API (New) Text Search, enabled when the admin selects it on
  *   the Maps settings tab and stores an API key (encrypted at rest). Sends the
- *   key via the `X-Goog-Api-Key` header with a narrow field mask.
+ *   key via the `X-Goog-Api-Key` header with a narrow field mask. Google
+ *   requests bypass the Nominatim queue and are not held to 1 req/s.
  *
- * Both providers share the serialized queue and the in-memory cache so the
- * caller never cares which one is active, and both honor the never-throws
- * contract (offline/timeout => ok:false). When Google is selected but no key
- * is configured, the search falls back to Nominatim and reports a `warning`.
+ * Both providers share the in-memory cache and honor the never-throws contract
+ * (offline/timeout => ok:false). Only Nominatim uses the bounded 1 req/s serial
+ * queue. When Google is selected but no key is configured, the search falls
+ * back to Nominatim (and that queue) and reports a `warning`.
  */
 
 export const PLACE_SEARCH_PROVIDERS = ['nominatim', 'google'] as const;
@@ -46,6 +48,11 @@ const MIN_INTERVAL_MS = 1000;
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const CACHE_MAX_ENTRIES = 200;
 
+/** Pending Nominatim turns (active wait + queued) before searches are rejected. */
+export const MAX_NOMINATIM_QUEUE_DEPTH = 20;
+
+const NOMINATIM_BUSY_ERROR = 'Place search is busy; please try again shortly';
+
 const GOOGLE_FALLBACK_WARNING =
 	'Google Places is selected but no API key is configured; results come from OpenStreetMap Nominatim.';
 
@@ -53,10 +60,11 @@ type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
 const cache = new Map<string, { at: number; requestedLimit: number; results: PlaceSearchResult[] }>();
 
-// Serialized request queue enforcing at most 1 req/s for either provider
-// (required by the Nominatim usage policy, harmless for Google).
-let queue: Promise<unknown> = Promise.resolve();
+// Nominatim-only serial queue: at most 1 req/s, depth capped at
+// MAX_NOMINATIM_QUEUE_DEPTH. Google Places does not enter this queue.
+let nominatimQueue: Promise<unknown> = Promise.resolve();
 let lastRequestAt = 0;
+let pendingNominatimQueue = 0;
 
 function normalizeQuery(query: string): string {
 	return query.trim().toLowerCase().replace(/\s+/g, ' ');
@@ -85,15 +93,24 @@ function storeResults(key: string, requestedLimit: number, results: PlaceSearchR
 	cache.set(key, { at: Date.now(), requestedLimit, results });
 }
 
-async function waitTurn(): Promise<void> {
-	const turn = queue.then(async () => {
+/**
+ * Reserve a Nominatim turn. Returns undefined immediately when the queue is
+ * already at MAX_NOMINATIM_QUEUE_DEPTH — callers must not append or sleep.
+ * The slot is released when this turn finishes, not when the HTTP call ends.
+ */
+function waitNominatimTurn(): Promise<void> | undefined {
+	if (pendingNominatimQueue >= MAX_NOMINATIM_QUEUE_DEPTH) return undefined;
+	pendingNominatimQueue += 1;
+	const turn = nominatimQueue.then(async () => {
 		const wait = Math.max(0, MIN_INTERVAL_MS - (Date.now() - lastRequestAt));
 		if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
 		lastRequestAt = Date.now();
 	});
 	// Keep the chain alive even if a caller's turn rejects.
-	queue = turn.catch(() => {});
-	await turn;
+	nominatimQueue = turn.catch(() => {});
+	return turn.finally(() => {
+		pendingNominatimQueue -= 1;
+	});
 }
 
 // Reads the admin-configured provider from instance settings. Dynamic import
@@ -238,7 +255,11 @@ export async function searchPlaceCatalog(
 
 	const fetchImpl = opts.fetchImpl ?? fetch;
 	try {
-		await waitTurn();
+		if (provider === 'nominatim') {
+			const turn = waitNominatimTurn();
+			if (!turn) return { ok: false, error: NOMINATIM_BUSY_ERROR };
+			await turn;
+		}
 		const searched =
 			provider === 'google'
 				? await searchGoogle(key, limit, config.googleApiKey!, fetchImpl)
@@ -251,7 +272,8 @@ export async function searchPlaceCatalog(
 	}
 }
 
-/** Test hook: drop the in-memory cache between runs. */
+/** Test hook: drop the in-memory cache and the throttle timestamp between runs. */
 export function resetPlaceSearchCache(): void {
 	cache.clear();
+	lastRequestAt = 0;
 }

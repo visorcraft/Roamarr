@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { render } from 'svelte/server';
 import { test, expect, vi } from 'vitest';
 import Page from './+page.svelte';
@@ -177,6 +178,68 @@ test('delete category button carries an accessible name', () => {
 		} as any
 	});
 	expect(body).toMatch(/<button(?=[^>]*aria-label="Delete category Museums")[^>]*>/);
+	expect(body).toMatch(/<button(?=[^>]*aria-label="Edit category Museums")[^>]*>/);
+});
+
+test('search label follows the place search provider', () => {
+	const osm = render(Page, { props: { data: fixture() } as any }).body;
+	expect(osm).toContain('Find on OpenStreetMap (optional prefill)');
+	expect(osm).not.toContain('Find on Google Places (optional prefill)');
+	const google = render(Page, {
+		props: { data: fixture({}, { placeSearchProvider: 'google' }) } as any
+	}).body;
+	expect(google).toContain('Find on Google Places (optional prefill)');
+});
+
+test('search result buttons use the theme hover token', () => {
+	const source = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
+	expect(source).toContain('hover:bg-[var(--theme-subtle-hover)]');
+	expect(source).not.toContain('hover:bg-muted/40');
+	const { body } = render(Page, { props: { data: fixture() } as any });
+	expect(body).not.toContain('hover:bg-muted/40');
+});
+
+test('place rows show duration, price, and an external map link only when present', () => {
+	const { body } = render(Page, {
+		props: {
+			data: fixture({}, {
+				placeSearchProvider: 'nominatim',
+				places: [
+					placeFixture({ durationMin: 90, priceCents: 1250, lat: 48.8583, lng: 2.2945 }),
+					placeFixture({ id: 2, name: 'Free Park', durationMin: 15, priceCents: 0, lat: 1, lng: 2 }),
+					placeFixture({ id: 3, name: 'Bare Place', durationMin: null, priceCents: null, lat: null, lng: null })
+				]
+			})
+		} as any
+	});
+	expect(body).toContain('90 min');
+	expect(body).toContain('12.50');
+	expect(body).toContain('>Free<');
+	expect(body).toContain('https://www.openstreetmap.org/?mlat=48.8583&amp;mlon=2.2945#map=15/48.8583/2.2945');
+	expect(body).toContain('https://www.openstreetmap.org/?mlat=1&amp;mlon=2#map=15/1/2');
+	expect(body).toMatch(/<a(?=[^>]*aria-label="Open Eiffel Tower on map")(?=[^>]*title="Open on map")(?=[^>]*target="_blank")(?=[^>]*rel="noopener noreferrer")[^>]*>/);
+	expect(body).not.toMatch(/<span[^>]*role="img"[^>]*>[^<]*min/);
+	const bare = body.split('Bare Place')[1]?.split('</li>')[0] ?? '';
+	expect(bare).not.toContain(' min');
+	expect(bare).not.toContain('>Free<');
+	expect(bare).not.toContain('openstreetmap.org');
+	expect(bare).not.toContain('google.com/maps');
+	expect(bare).not.toContain('Open Bare Place on map');
+});
+
+test('place rows link to Google Maps when that provider is selected', () => {
+	const { body } = render(Page, {
+		props: {
+			data: fixture({}, {
+				placeSearchProvider: 'google',
+				places: [placeFixture({ lat: 48.8583, lng: 2.2945 })]
+			})
+		} as any
+	});
+	expect(body).toContain('https://www.google.com/maps/search/?api=1&amp;query=48.8583%2C2.2945');
+	expect(body).not.toContain('openstreetmap.org');
+	expect(body).not.toContain('90 min');
+	expect(body).not.toContain('>Free<');
 });
 
 function formMarkup(body: string, action: string): string {

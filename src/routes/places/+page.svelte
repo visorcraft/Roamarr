@@ -150,6 +150,7 @@
 	}
 
 	let dialogOpen = $state(untrack(() => isSavePlaceAction(form)));
+	let namePrefilled = $state(false);
 	let formState = $state<PlaceFormState>(
 		untrack(() => {
 			const current = form;
@@ -165,6 +166,7 @@
 		if (!isSavePlaceAction(current)) return;
 		modalErrorDismissed = false;
 		dialogOpen = true;
+		namePrefilled = false;
 		if (current.values) {
 			formState = stateFromSaveFailure(current, untrack(() => data.places));
 		}
@@ -220,6 +222,7 @@
 	function openCreate() {
 		modalErrorDismissed = true;
 		formState = emptyForm();
+		namePrefilled = false;
 		searchResults = [];
 		searchError = '';
 		searchWarning = '';
@@ -249,6 +252,7 @@
 			hasLinkedCity: place.cityId != null,
 			clearCity: false
 		};
+		namePrefilled = false;
 		searchResults = [];
 		searchError = '';
 		searchWarning = '';
@@ -283,11 +287,21 @@
 	}
 
 	function applyResult(r: SearchResult) {
-		formState.name = formState.name || r.name;
+		if (!formState.name.trim() || namePrefilled) {
+			formState.name = r.name;
+			namePrefilled = true;
+		}
 		formState.address = r.displayName;
 		formState.lat = String(r.lat);
 		formState.lng = String(r.lng);
 		searchResults = [];
+	}
+
+	function externalMapHref(lat: number, lng: number, provider: string | undefined): string {
+		if (provider === 'google') {
+			return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${lat},${lng}`)}`;
+		}
+		return `https://www.openstreetmap.org/?mlat=${encodeURIComponent(String(lat))}&mlon=${encodeURIComponent(String(lng))}#map=15/${encodeURIComponent(String(lat))}/${encodeURIComponent(String(lng))}`;
 	}
 
 	const categoryById = $derived(new Map(data.categories.map((c) => [c.id, c])));
@@ -344,6 +358,19 @@
 		return async ({ result, update }) => {
 			if (result.type === 'redirect' || result.type === 'success') {
 				editingLink = null;
+				await update();
+				return;
+			}
+			await update({ reset: false });
+		};
+	};
+
+	let editingCategory = $state<{ id: number; name: string; color: string } | null>(null);
+
+	const enhanceUpdateCategory: SubmitFunction = () => {
+		return async ({ result, update }) => {
+			if (result.type === 'redirect' || result.type === 'success') {
+				editingCategory = null;
 				await update();
 				return;
 			}
@@ -476,11 +503,29 @@
 								{place.status}
 							</span>
 							{#if category}<span class="badge badge-compact badge-slate">{category.name}</span>{/if}
+							{#if place.durationMin != null}
+								<span class="badge badge-compact badge-slate">{place.durationMin} min</span>
+							{/if}
+							{#if place.priceCents != null}
+								<span class="badge badge-compact badge-slate">{place.priceCents === 0 ? 'Free' : (place.priceCents / 100).toFixed(2)}</span>
+							{/if}
 						</div>
 						{#if place.address}<p class="truncate text-sm opacity-75">{place.address}</p>{/if}
 						{#if place.description}<MarkdownText text={place.description} class="mt-1 text-sm opacity-75" />{/if}
 					</div>
 					<div class="flex items-center gap-2">
+						{#if place.lat != null && place.lng != null}
+							<a
+								href={externalMapHref(place.lat, place.lng, data.placeSearchProvider)}
+								target="_blank"
+								rel="noopener noreferrer"
+								title="Open on map"
+								aria-label={`Open ${place.name} on map`}
+								class="btn btn-ghost btn-sm"
+							>
+								<Icon name="location" class="h-4 w-4" />
+							</a>
+						{/if}
 						<button
 							type="button"
 							class="btn btn-ghost btn-sm"
@@ -695,22 +740,62 @@
 	<h2 class="mb-3 text-base font-semibold">Categories</h2>
 	<ul class="mb-4 flex flex-wrap gap-2">
 		{#each data.categories as c (c.id)}
-			<li class="badge badge-compact badge-slate flex items-center gap-1.5">
-				<span class="inline-block h-2 w-2 rounded-full" style:background-color={c.color}></span>
-				{c.name}
-				<form method="POST" action="?/deleteCategory" class="inline-flex" use:enhance={enhancePreserve}>
-					<input type="hidden" name="id" value={c.id} />
-					<input type="hidden" name="returnTo" value={currentReturnTo} />
-					<ConfirmButton
-						class="btn btn-ghost btn-sm"
-						title="Delete category"
-						aria-label={`Delete category ${c.name}`}
-						message={`Delete category ${c.name}? Places in it are kept but unlinked.`}
-						confirmLabel="Delete"
+			<li>
+				{#if editingCategory && editingCategory.id === c.id}
+					<form
+						method="POST"
+						action="?/updateCategory"
+						class="flex flex-wrap items-center gap-1.5"
+						use:enhance={enhanceUpdateCategory}
 					>
-						<Icon name="close" class="h-3 w-3" />
-					</ConfirmButton>
-				</form>
+						<input type="hidden" name="id" value={c.id} />
+						<input type="hidden" name="returnTo" value={currentReturnTo} />
+						<input
+							name="name"
+							class="input text-sm"
+							maxlength="100"
+							required
+							aria-label={`Category name for ${c.name}`}
+							bind:value={editingCategory.name}
+						/>
+						<input
+							name="color"
+							type="color"
+							class="input h-8 w-12 p-1"
+							aria-label={`Category color for ${c.name}`}
+							bind:value={editingCategory.color}
+						/>
+						<button type="submit" class="btn btn-secondary btn-sm">Save</button>
+						<button type="button" class="btn btn-ghost btn-sm" onclick={() => (editingCategory = null)}>Cancel</button>
+					</form>
+				{:else}
+					<span class="badge badge-compact badge-slate flex items-center gap-1.5">
+						<span class="inline-block h-2 w-2 rounded-full" style:background-color={c.color}></span>
+						{c.name}
+						<button
+							type="button"
+							class="btn btn-ghost btn-sm"
+							title="Edit category"
+							aria-label={`Edit category ${c.name}`}
+							onclick={() => (editingCategory = { id: c.id, name: c.name, color: c.color })}
+						>
+							<Icon name="edit" class="h-3 w-3" />
+						</button>
+						<form method="POST" action="?/deleteCategory" class="inline-flex" use:enhance={enhancePreserve}>
+							<input type="hidden" name="id" value={c.id} />
+							<input type="hidden" name="returnTo" value={currentReturnTo} />
+							<ConfirmButton
+								class="btn btn-ghost btn-sm"
+								title="Delete category"
+								aria-label={`Delete category ${c.name}`}
+								message={`Delete category ${c.name}? Places in it are kept but unlinked.`}
+								confirmLabel="Delete"
+							>
+								<Icon name="close" class="h-3 w-3" />
+							</ConfirmButton>
+						</form>
+					</span>
+				{/if}
 			</li>
 		{/each}
 	</ul>
@@ -738,7 +823,7 @@
 			{/if}
 
 			<div class="field sm:col-span-2">
-				<label class="label" for="place-search">Find on OpenStreetMap (optional prefill)</label>
+				<label class="label" for="place-search">Find on {data.placeSearchProvider === 'google' ? 'Google Places' : 'OpenStreetMap'} (optional prefill)</label>
 				<div class="flex gap-2">
 					<input
 						id="place-search"
@@ -761,11 +846,11 @@
 			{#if searchWarning}<p class="field-help">{searchWarning}</p>{/if}
 				{#if searchResults.length > 0}
 					<ul class="mt-2 max-h-40 overflow-y-auto rounded-md border border-(--theme-line)">
-						{#each searchResults as r (r.displayName)}
+						{#each searchResults as r, i (`${r.displayName}:${r.lat}:${r.lng}:${i}`)}
 							<li>
 								<button
 									type="button"
-									class="block w-full px-3 py-2 text-left text-sm hover:bg-muted/40"
+									class="block w-full px-3 py-2 text-left text-sm hover:bg-[var(--theme-subtle-hover)]"
 									onclick={() => applyResult(r)}
 								>
 									<span class="font-medium">{r.name}</span>
@@ -777,7 +862,19 @@
 				{/if}
 			</div>
 
-			<TextField name="name" label="Name" placeholder="Eiffel Tower" required value={formState.name} errors={fieldErrors} class="sm:col-span-2" />
+			<TextField
+				name="name"
+				label="Name"
+				placeholder="Eiffel Tower"
+				required
+				value={formState.name}
+				errors={fieldErrors}
+				class="sm:col-span-2"
+				oninput={(e: Event) => {
+					formState.name = (e.currentTarget as HTMLInputElement).value;
+					namePrefilled = false;
+				}}
+			/>
 
 			<SelectField name="categoryId" label="Category" value={formState.categoryId} errors={fieldErrors}>
 				<option value="">Uncategorized</option>

@@ -916,7 +916,7 @@
 					<h1 class="trip-hero-title mt-2 text-3xl font-extrabold sm:text-4xl">{trip.name}</h1>
 					<div class="mt-3 flex flex-wrap gap-2">
 						{#if destinationLabel}<span class="badge badge-brand"><Icon name="location" class="h-3.5 w-3.5" />{destinationLabel}</span>{/if}
-						{#if trip.startDate || trip.endDate}<span class="badge badge-brand"><span class="font-mono leading-none">{trip.startDate || '—'}</span><Icon name="arrow-right" class="h-3.5 w-3.5" /><span class="font-mono leading-none">{trip.endDate || '—'}</span></span>{/if}
+						{#if trip.startDate || trip.endDate}<span class="badge badge-brand"><span class="font-mono leading-none">{trip.startDate ? formatDate(trip.startDate) : '—'}</span><Icon name="arrow-right" class="h-3.5 w-3.5" /><span class="font-mono leading-none">{trip.endDate ? formatDate(trip.endDate) : '—'}</span></span>{/if}
 						{#if days}<span class="badge badge-brand">{days} day{days === 1 ? '' : 's'}</span>{/if}
 						{#if daysUntil != null}<span class="badge badge-brand">Starts in {daysUntil} day{daysUntil === 1 ? '' : 's'}</span>{/if}
 						<span class="badge badge-brand">{segmentList.length} segment{segmentList.length === 1 ? '' : 's'}</span>
@@ -930,7 +930,7 @@
 							{#if data.owner === true}<form method="POST" action="?/toggleFavorite"><button class="app-user-menu-item app-user-menu-button w-full" type="submit"><Icon name="star" class="h-4.5 w-4.5" /><span>{trip.favorite ? 'Favorited' : 'Favorite'}</span></button></form><a href={`/trips/${trip.id}/share`} class="app-user-menu-item"><Icon name="share" class="h-4.5 w-4.5" /><span>Share</span></a>{#if data.publicShareUrl}<CopyButton text={data.publicShareUrl} class="app-user-menu-item app-user-menu-button w-full" label="Copy public link" icon="copy" />{/if}{/if}
 							<a href={`/trips/${trip.id}/print`} class="app-user-menu-item"><Icon name="print" class="h-4.5 w-4.5" /><span>Print</span></a>
 							<a href={`/trips/${trip.id}/calendar`} class="app-user-menu-item"><Icon name="calendar" class="h-4.5 w-4.5" /><span>Calendar</span></a>
-							{#if isEditor}<form method="POST" action="?/duplicate"><button class="app-user-menu-item app-user-menu-button w-full" type="submit"><Icon name="duplicate" class="h-4.5 w-4.5" /><span>Duplicate</span></button></form>{/if}
+							{#if data.owner === true}<form method="POST" action="?/duplicate"><button class="app-user-menu-item app-user-menu-button w-full" type="submit"><Icon name="duplicate" class="h-4.5 w-4.5" /><span>Duplicate</span></button></form>{/if}
 							{#if data.owner === true}<form method="POST" action="?/markVisitedPlaces"><button class="app-user-menu-item app-user-menu-button w-full" type="submit"><Icon name="location" class="h-4.5 w-4.5" /><span>Mark Places Visited</span></button></form><form method="POST" action="?/toggleArchive"><button class="app-user-menu-item app-user-menu-button w-full" type="submit"><Icon name="archive" class="h-4.5 w-4.5" /><span>{trip.archived ? 'Unarchive' : 'Archive'}</span></button></form>{/if}
 						</div></div>
 					</details>

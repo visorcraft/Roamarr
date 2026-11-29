@@ -29,7 +29,7 @@
 		{ label: 'Upcoming trips', value: data.stats.upcoming, href: '/trips', accent: 'text-[var(--theme-brand)]' },
 		{ label: 'Unread alerts', value: data.stats.unread, href: '/notifications', accent: 'text-[var(--theme-readable-warning)]' },
 		{ label: 'Docs expiring', value: data.stats.expiring, href: '/profile/documents', accent: 'text-[var(--theme-readable-success)]' },
-		{ label: 'Fare watches', value: data.stats.watches, href: '/fare-providers', accent: 'text-fuchsia-500' }
+		{ label: 'Fare watches', value: data.stats.watches, href: data.user?.role === 'admin' ? '/fare-providers' : '/trips', accent: 'text-fuchsia-500' }
 	]);
 </script>
 

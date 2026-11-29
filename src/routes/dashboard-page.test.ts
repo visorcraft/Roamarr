@@ -26,7 +26,7 @@ test('dashboard stat cards keep their href, label and value', () => {
 		{ href: '/trips', label: 'Upcoming trips', value: '3' },
 		{ href: '/notifications', label: 'Unread alerts', value: '2' },
 		{ href: '/profile/documents', label: 'Docs expiring', value: '1' },
-		{ href: '/fare-providers', label: 'Fare watches', value: '4' }
+		{ href: '/trips', label: 'Fare watches', value: '4' }
 	];
 	for (const [i, { href, label, value }] of expected.entries()) {
 		expect(blocks[i]).toContain(`href="${href}"`);
@@ -35,6 +35,16 @@ test('dashboard stat cards keep their href, label and value', () => {
 		expect(blocks[i].indexOf(`href="${href}"`)).toBeLessThan(blocks[i].indexOf(`>${value}</div>`));
 		expect(blocks[i].indexOf(`>${value}</div>`)).toBeLessThan(blocks[i].indexOf(label));
 	}
+});
+
+test('admin fare watches link to fare providers', () => {
+	const { body } = render(Page, {
+		props: {
+			data: { ...fixture, user: { displayName: 'Ada Lovelace', role: 'admin' } }
+		} as any
+	});
+	const fare = cardBlocks(body).find((block) => block.includes('Fare watches'));
+	expect(fare).toContain('href="/fare-providers"');
 });
 
 test('dashboard stat values use readable theme tokens', () => {

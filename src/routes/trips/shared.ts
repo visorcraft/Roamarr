@@ -4,7 +4,9 @@ import * as tripsRepo from '$lib/server/repositories/tripsRepo';
 import type { Trip } from '$lib/server/repositories/tripsRepo';
 import { listSegmentsForTrip, createSegment } from '$lib/server/repositories/segmentsRepo';
 import { canView, canEdit, canViewDetails, viewerProjection } from '$lib/server/sharing';
-import { requireOwnedTrip } from '$lib/server/ownership';
+import { ownedCardId, requireOwnedTrip } from '$lib/server/ownership';
+import { upsertRemindersForSegment } from '$lib/server/reminders';
+import { logAudit } from '$lib/server/audit';
 import { serializeTags } from '$lib/tags';
 
 type Segment = ReturnType<typeof listSegmentsForTrip>[number];
@@ -60,6 +62,44 @@ export function revokeCalendarToken(ownerId: number, tripId: number) {
 	tripsRepo.updateTrip(tripId, { calendarToken: null, calendarTokenExpiresAt: null });
 }
 
+const BOOKING_IDENTIFIER_KEYS = [
+	'confirmationNumber',
+	'confirmation_number',
+	'bookingRef',
+	'booking_ref',
+	'bookingReference',
+	'booking_reference',
+	'recordLocator',
+	'record_locator',
+	'pnr',
+	'ticketNumber',
+	'ticket_number',
+	'reservationNumber',
+	'reservation_number'
+] as const;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+	return value != null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function stripBookingIdentifiersFromDetailsJson(raw: string | null): string | null {
+	if (!raw) return null;
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw);
+	} catch {
+		return raw;
+	}
+	if (!isPlainObject(parsed)) return raw;
+	for (const key of BOOKING_IDENTIFIER_KEYS) delete parsed[key];
+	if (isPlainObject(parsed.bookingInfo)) {
+		delete parsed.bookingInfo.reference;
+		if (Object.keys(parsed.bookingInfo).length === 0) delete parsed.bookingInfo;
+	}
+	if (Object.keys(parsed).length === 0) return null;
+	return JSON.stringify(parsed);
+}
+
 export function duplicateTrip(ownerId: number, tripId: number) {
 	const t = requireOwnedTrip(ownerId, tripId);
 	const segs = listSegmentsForTrip(tripId);
@@ -74,27 +114,39 @@ export function duplicateTrip(ownerId: number, tripId: number) {
 		endDate: t.endDate,
 		notes: t.notes,
 		tags: t.tags,
-		defaultVisibility: t.defaultVisibility
+		defaultVisibility: t.defaultVisibility,
+		baseCurrency: t.baseCurrency,
+		calendarToken: randomBytes(24).toString('base64url')
 	});
 	for (const s of segs) {
-		createSegment({
+		const cardId = s.cardId != null ? ownedCardId(ownerId, s.cardId) : null;
+		const clonedSeg = createSegment({
 			trip_id: BigInt(copy.id),
 			type: s.type,
 			title: s.title,
 			start_at: s.startAt,
 			start_tz: s.startTz,
 			end_at: s.endAt,
+			end_tz: s.endTz ?? s.startTz,
 			location: s.location,
 			country_code: s.countryCode,
 			admin1_code: s.admin1Code,
 			city_name: s.cityName,
 			city_lat: s.cityLat,
 			city_lng: s.cityLng,
-			confirmation_number: s.confirmationNumber,
-			details_json: s.detailsJson,
-			card_id: s.cardId != null ? BigInt(s.cardId) : null
+			venue: s.venue,
+			meeting_point: s.meetingPoint,
+			meeting_at: s.meetingAt,
+			day_sort_order: s.daySortOrder != null ? BigInt(s.daySortOrder) : null,
+			status: 'planned',
+			payment_status: 'quoted',
+			confirmation_number: null,
+			details_json: stripBookingIdentifiersFromDetailsJson(s.detailsJson),
+			card_id: cardId != null ? BigInt(cardId) : null
 		});
+		upsertRemindersForSegment(clonedSeg);
 	}
+	logAudit(ownerId, 'trip_duplicate', 'trip', copy.id, { sourceTripId: tripId, segmentCount: segs.length });
 	return copy;
 }
 

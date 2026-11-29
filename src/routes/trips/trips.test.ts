@@ -13,7 +13,7 @@ vi.mock('$lib/server/db', async () => {
 });
 import { kit } from '$lib/server/db';
 
-import { makeUser, makeTrip, makeSegment, makeGroup, makeGroupMember, makeShare, makeExpense } from '../../../tests/helpers';
+import { makeUser, makeTrip, makeSegment, makeGroup, makeGroupMember, makeShare, makeExpense, makeCard } from '../../../tests/helpers';
 
 
 import { eq } from '@visorcraft/mongreldb-kit';
@@ -692,10 +692,145 @@ test('duplicateTrip 404s for non-owner and copies details for the owner', () => 
 	const copy = duplicateTrip(a.id, t.id);
 	expect(copy.id).not.toBe(t.id);
 	expect(copy.notes).toBe('OWNER NOTES');
+	expect(copy.baseCurrency).toBe(t.baseCurrency);
+	expect(copy.calendarToken).toBeTruthy();
+	expect(copy.calendarToken).not.toBe(t.calendarToken);
 	const copySegs = kit.selectFrom(segments).where(eq(segments.trip_id, BigInt(copy.id))).executeSync();
 	expect(copySegs).toHaveLength(1);
-	expect(copySegs[0]!.confirmation_number).toBe('CONF123');
+	expect(copySegs[0]!.confirmation_number).toBeNull();
 	expect(copySegs[0]!.details_json).toBe('{"seat":"12A"}');
+	expect(copySegs[0]!.status).toBe('planned');
+	expect(copySegs[0]!.payment_status).toBe('quoted');
+});
+
+test('duplicateTrip keeps owner fidelity, strips booking identifiers, and arms flight reminders', () => {
+	const owner = makeUser(kit, { email: 'dup-own@x.c', passwordHash: 'x', displayName: 'Owner' });
+	const editor = makeUser(kit, { email: 'dup-ed@x.c', passwordHash: 'x', displayName: 'Editor' });
+	const other = makeUser(kit, { email: 'dup-oth@x.c', passwordHash: 'x', displayName: 'Other' });
+	const ownCard = makeCard(kit, owner.id, { nickname: 'Own card' });
+	const foreignCard = makeCard(kit, other.id, { nickname: 'Foreign card' });
+	const source = makeTrip(kit, owner.id, {
+		name: 'Kyoto',
+		notes: 'OWNER NOTES',
+		baseCurrency: 'JPY',
+		calendarToken: 'source-calendar-token',
+		startDate: '2027-06-01',
+		endDate: '2027-06-10'
+	});
+	makeShare(kit, { tripId: source.id, sharedWithUserId: editor.id, permission: 'edit', showDetails: true });
+
+	const flight = makeSegment(kit, source.id, {
+		type: 'flight',
+		title: 'JL1',
+		startAt: '2027-06-01T15:00:00.000Z',
+		startTz: 'Asia/Tokyo',
+		endAt: '2027-06-01T23:00:00.000Z',
+		endTz: 'America/Los_Angeles',
+		venue: 'Gate B12',
+		meetingPoint: 'Check-in desk',
+		meetingAt: '2027-06-01T12:30:00.000Z',
+		status: 'completed',
+		paymentStatus: 'fully_paid',
+		confirmationNumber: 'OLDCONF',
+		cardId: ownCard.id,
+		detailsJson: JSON.stringify({
+			seat: '12A',
+			departAirport: 'NRT',
+			recordLocator: 'ABC123',
+			pnr: 'PNR9',
+			confirmationNumber: 'HIDE',
+			bookingInfo: { site: 'airline.example', reference: 'REF1' }
+		})
+	});
+	kit.updateTable(segments).set({ day_sort_order: 4n }).where(eq(segments.id, BigInt(flight.id))).executeSync();
+
+	const hotel = makeSegment(kit, source.id, {
+		type: 'hotel',
+		title: 'Inn',
+		startAt: '2027-06-01T18:00:00.000Z',
+		startTz: 'Europe/Paris',
+		endAt: '2027-06-10T02:00:00.000Z',
+		status: 'checked_in',
+		paymentStatus: 'deposit_paid',
+		confirmationNumber: 'HOTEL1',
+		cardId: foreignCard.id,
+		detailsJson: JSON.stringify({
+			notes: 'quiet room',
+			booking_ref: 'H-9',
+			bookingInfo: { reference: 'ONLY' }
+		})
+	});
+
+	const tripCountBefore = kit.selectFrom(trips).executeSync().length;
+	let err: any;
+	try {
+		duplicateTrip(editor.id, source.id);
+	} catch (e) {
+		err = e;
+	}
+	expect(err?.status).toBe(404);
+	expect(kit.selectFrom(trips).executeSync().length).toBe(tripCountBefore);
+
+	const copy = duplicateTrip(owner.id, source.id);
+	expect(copy.id).not.toBe(source.id);
+	expect(copy.notes).toBe('OWNER NOTES');
+	expect(copy.baseCurrency).toBe('JPY');
+	expect(copy.calendarToken).toBeTruthy();
+	expect(copy.calendarToken).not.toBe(source.calendarToken);
+
+	const copySegs = kit.selectFrom(segments).where(eq(segments.trip_id, BigInt(copy.id))).executeSync();
+	expect(copySegs).toHaveLength(2);
+	const flightCopy = copySegs.find((row) => row.title === 'JL1')!;
+	const hotelCopy = copySegs.find((row) => row.title === 'Inn')!;
+
+	expect(flightCopy.end_tz).toBe('America/Los_Angeles');
+	expect(flightCopy.venue).toBe('Gate B12');
+	expect(flightCopy.meeting_point).toBe('Check-in desk');
+	expect(flightCopy.meeting_at).toBe('2027-06-01T12:30:00.000Z');
+	expect(Number(flightCopy.day_sort_order)).toBe(4);
+	expect(flightCopy.status).toBe('planned');
+	expect(flightCopy.payment_status).toBe('quoted');
+	expect(flightCopy.confirmation_number).toBeNull();
+	expect(Number(flightCopy.card_id)).toBe(ownCard.id);
+	const flightDetails = JSON.parse(String(flightCopy.details_json));
+	expect(flightDetails).toEqual({
+		seat: '12A',
+		departAirport: 'NRT',
+		bookingInfo: { site: 'airline.example' }
+	});
+
+	expect(hotelCopy.end_tz).toBe('Europe/Paris');
+	expect(hotelCopy.day_sort_order).toBeNull();
+	expect(hotelCopy.status).toBe('planned');
+	expect(hotelCopy.payment_status).toBe('quoted');
+	expect(hotelCopy.confirmation_number).toBeNull();
+	expect(hotelCopy.card_id).toBeNull();
+	expect(JSON.parse(String(hotelCopy.details_json))).toEqual({ notes: 'quiet room' });
+	expect(hotel.id).not.toBe(hotelCopy.id);
+
+	const pending = kit
+		.selectFrom(reminders)
+		.executeSync()
+		.filter(
+			(row) =>
+				row.kind === 'flight_checkin' &&
+				row.status === 'pending' &&
+				row.ref_type === 'segment' &&
+				Number(row.ref_id) === Number(flightCopy.id)
+		);
+	expect(pending).toHaveLength(1);
+
+	const audits = kit
+		.selectFrom(auditLogs)
+		.where(eq(auditLogs.action, 'trip_duplicate'))
+		.executeSync()
+		.filter((row) => Number(row.entity_id) === copy.id);
+	expect(audits).toHaveLength(1);
+	expect(audits[0]!.entity_type).toBe('trip');
+	expect(Number(audits[0]!.user_id)).toBe(owner.id);
+	const meta =
+		typeof audits[0]!.meta_json === 'string' ? JSON.parse(audits[0]!.meta_json) : audits[0]!.meta_json;
+	expect(meta).toEqual({ sourceTripId: source.id, segmentCount: 2 });
 });
 
 test('trip list matches a tag that contains reserved characters, ignoring case', () => {

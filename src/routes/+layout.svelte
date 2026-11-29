@@ -35,6 +35,8 @@
 	let userMenuDetails = $state<HTMLDetailsElement | null>(null);
 	let hamburgerButton = $state<HTMLButtonElement | null>(null);
 	let sidebarEl = $state<HTMLElement | null>(null);
+	// Default true so desktop SSR is not marked inert; onMount corrects it in the browser.
+	let isDesktop = $state(true);
 	let searchInput = $state<HTMLInputElement | null>(null);
 	let searchValue = $state('');
 	let searchTimer = $state<ReturnType<typeof setTimeout> | null>(null);
@@ -130,6 +132,12 @@
 		const disconnectFieldA11y = installFieldErrorA11y();
 		const disconnectDisclosureMenus = installDisclosureMenus();
 		if (!browser) return;
+		const mq = window.matchMedia('(min-width: 1024px)');
+		isDesktop = mq.matches;
+		function onDesktopChange(event: MediaQueryListEvent) {
+			isDesktop = event.matches;
+		}
+		mq.addEventListener('change', onDesktopChange);
 		function handleDocumentClick(event: MouseEvent) {
 			if (!userMenuDetails) return;
 			if (userMenuDetails.open && !userMenuDetails.contains(event.target as Node)) {
@@ -140,6 +148,7 @@
 		expanded = readStoredSections();
 		expandedItems = readStoredItems();
 		return () => {
+			mq.removeEventListener('change', onDesktopChange);
 			document.removeEventListener('click', handleDocumentClick);
 			disconnectFieldA11y();
 			disconnectPickerInputs();
@@ -241,7 +250,7 @@
 			open = false;
 			return;
 		}
-		if (event.key !== '/') return;
+		if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return;
 		const target = event.target as HTMLElement | null;
 		if (!target || !searchInput) return;
 		if (isEditableElement(target)) return;
@@ -461,7 +470,12 @@
 {/snippet}
 
 <svelte:head>
-	<meta name="theme-color" content={data.themeColor} />
+	{#if data.themeId === 'system'}
+		<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f5f5" />
+		<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0a0e1a" />
+	{:else}
+		<meta name="theme-color" content={data.themeColor} />
+	{/if}
 	<!-- The only <title> in the app: `Page name · instanceName` (see $lib/pageTitles). Pages must
 	     not render their own: Svelte sets document.title without restoring it on unmount, and a
 	     second, reactive title here would overwrite a page's whenever the instance name changes. -->
@@ -497,6 +511,7 @@
 		<!-- Sidebar -->
 		<aside
 			bind:this={sidebarEl}
+			inert={!isDesktop && !open}
 			onkeydown={handleSidebarKeydown}
 			role={open ? 'dialog' : 'complementary'}
 			aria-modal={open ? 'true' : undefined}

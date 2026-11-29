@@ -1,5 +1,7 @@
 <script lang="ts">
 	import Icon from './Icon.svelte';
+	import { formatDate as formatIsoDate } from '$lib/dateFormat';
+	import { useDateFormat } from '$lib/dateFormatContext.svelte';
 	import { parseTags } from '$lib/tags';
 	import { formatDestination } from '$lib/tripDestination';
 	import { tripStatusBadge } from '$lib/tripStatus';
@@ -32,6 +34,15 @@
 		selected?: boolean;
 		onToggleSelect?: (id: number, checked: boolean) => void;
 	} = $props();
+
+	const { formatDate } = (() => {
+		try {
+			return useDateFormat();
+		} catch {
+			// Server `getContext` throws when this component is mounted without SSR context.
+			return { formatDate: (iso: string | null | undefined) => formatIsoDate(iso) };
+		}
+	})();
 
 	const destinationLabel = $derived(
 		formatDestination(trip.destinationCityName, trip.destinationCountryCode)
@@ -96,9 +107,9 @@
 		{/if}
 		{#if trip.startDate || trip.endDate}
 			<p class="mt-auto inline-flex items-center gap-1.5 font-mono text-xs text-[var(--theme-muted)]">
-				<span class="leading-none">{trip.startDate || '—'}</span>
+				<span class="leading-none">{trip.startDate ? formatDate(trip.startDate) : '—'}</span>
 				<Icon name="arrow-right" class="h-[0.9375rem] w-[0.9375rem] shrink-0" />
-				<span class="leading-none">{trip.endDate || '—'}</span>
+				<span class="leading-none">{trip.endDate ? formatDate(trip.endDate) : '—'}</span>
 			</p>
 		{/if}
 	</div>

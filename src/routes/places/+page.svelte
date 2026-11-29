@@ -11,7 +11,9 @@
 	import PlacesMap from '$lib/components/PlacesMap.svelte';
 	import Gallery from '$lib/components/Gallery.svelte';
 	import { COUNTRIES } from '$lib/countries';
-	import type { PageData, ActionData } from './$types';
+	import { enhance } from '$app/forms';
+	import { untrack } from 'svelte';
+	import type { PageData, ActionData, SubmitFunction } from './$types';
 
 	let { data, form }: { data: PageData; form?: ActionData } = $props();
 
@@ -38,6 +40,8 @@
 		description: string;
 		status: 'planned' | 'visited';
 		favorite: boolean;
+		hasLinkedCity: boolean;
+		clearCity: boolean;
 	}
 
 	function emptyForm(): PlaceFormState {
@@ -56,12 +60,102 @@
 			price: '',
 			description: '',
 			status: 'planned',
-			favorite: false
+			favorite: false,
+			hasLinkedCity: false,
+			clearCity: false
 		};
 	}
 
-	let dialogOpen = $state(false);
-	let formState = $state<PlaceFormState>(emptyForm());
+	function isSavePlaceAction(current: unknown): current is {
+		action: 'savePlace';
+		error?: string;
+		errors?: Record<string, string>;
+		values?: Record<string, unknown>;
+	} {
+		if (!current || typeof current !== 'object') return false;
+		const record = current as { action?: unknown; errors?: unknown; error?: unknown };
+		return record.action === 'savePlace' && Boolean(record.errors || record.error);
+	}
+
+	function isSavePlaceFailure(current: unknown): current is {
+		action: 'savePlace';
+		error?: string;
+		errors?: Record<string, string>;
+		values?: Record<string, unknown>;
+	} {
+		return isSavePlaceAction(current) && Boolean(current.errors);
+	}
+
+	function postedId(raw: unknown): number | null {
+		if (typeof raw === 'number' && Number.isInteger(raw) && raw > 0) return raw;
+		if (typeof raw === 'string' && raw.trim()) {
+			const n = Number(raw);
+			if (Number.isInteger(n) && n > 0) return n;
+		}
+		return null;
+	}
+
+	function postedCoord(raw: unknown): number | null {
+		if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+		if (typeof raw === 'string' && raw.trim()) {
+			const n = Number(raw);
+			if (Number.isFinite(n)) return n;
+		}
+		return null;
+	}
+
+	function asText(raw: unknown): string {
+		if (typeof raw === 'string') return raw;
+		return raw == null ? '' : String(raw);
+	}
+
+	function stateFromSaveFailure(
+		current: { values?: Record<string, unknown> },
+		places: PageData['places']
+	): PlaceFormState {
+		const values = current.values ?? {};
+		const id = postedId(values.id);
+		return {
+			id,
+			name: asText(values.name),
+			categoryId: asText(values.categoryId),
+			address: asText(values.address),
+			countryCode: asText(values.countryCode),
+			cityName: asText(values.cityName),
+			cityLat: postedCoord(values.cityLat),
+			cityLng: postedCoord(values.cityLng),
+			lat: asText(values.lat),
+			lng: asText(values.lng),
+			durationMin: asText(values.durationMin),
+			price: asText(values.price),
+			description: asText(values.description),
+			status: values.status === 'visited' ? 'visited' : 'planned',
+			favorite: values.favorite === 'on' || values.favorite === 'true' || values.favorite === '1' || values.favorite === true,
+			hasLinkedCity: id != null && places.find((p) => p.id === id)?.cityId != null,
+			clearCity: values.clearCity === '1' || values.clearCity === 'on' || values.clearCity === 'true' || values.clearCity === true
+		};
+	}
+
+	let dialogOpen = $state(untrack(() => isSavePlaceAction(form)));
+	let formState = $state<PlaceFormState>(
+		untrack(() => {
+			const current = form;
+			return isSavePlaceAction(current) && current.values
+				? stateFromSaveFailure(current, data.places)
+				: emptyForm();
+		})
+	);
+	let modalErrorDismissed = $state(false);
+
+	$effect(() => {
+		const current = form;
+		if (!isSavePlaceAction(current)) return;
+		modalErrorDismissed = false;
+		dialogOpen = true;
+		if (current.values) {
+			formState = stateFromSaveFailure(current, untrack(() => data.places));
+		}
+	});
 	let galleryOpenFor = $state<number | null>(null);
 	let linksOpenFor = $state<number | null>(null);
 	let editingLink = $state<{
@@ -111,6 +205,7 @@
 	}
 
 	function openCreate() {
+		modalErrorDismissed = true;
 		formState = emptyForm();
 		searchResults = [];
 		searchError = '';
@@ -120,22 +215,26 @@
 	}
 
 	function openEdit(place: PageData['places'][number]) {
+		modalErrorDismissed = true;
+		const city = place.cityId != null ? data.citiesById?.[place.cityId] : undefined;
 		formState = {
 			id: place.id,
 			name: place.name,
 			categoryId: place.categoryId != null ? String(place.categoryId) : '',
 			address: place.address ?? '',
-			countryCode: '',
-			cityName: '',
-			cityLat: null,
-			cityLng: null,
+			countryCode: city?.countryCode ?? '',
+			cityName: city?.name ?? '',
+			cityLat: city?.lat ?? null,
+			cityLng: city?.lng ?? null,
 			lat: place.lat != null ? String(place.lat) : '',
 			lng: place.lng != null ? String(place.lng) : '',
 			durationMin: place.durationMin != null ? String(place.durationMin) : '',
 			price: place.priceCents != null ? (place.priceCents / 100).toString() : '',
 			description: place.description ?? '',
 			status: place.status,
-			favorite: place.favorite
+			favorite: place.favorite,
+			hasLinkedCity: place.cityId != null,
+			clearCity: false
 		};
 		searchResults = [];
 		searchError = '';
@@ -193,6 +292,51 @@
 		const qs = params.toString();
 		return qs ? `/places?${qs}` : '/places';
 	}
+
+	const currentReturnTo = $derived(filterHref({}));
+	const fieldErrors = $derived(
+		!modalErrorDismissed && isSavePlaceFailure(form) ? (form.errors ?? {}) : {}
+	);
+	const savePlaceError = $derived(
+		!modalErrorDismissed && isSavePlaceAction(form) ? (form.error ?? '') : ''
+	);
+
+	const enhanceSavePlace: SubmitFunction = () => {
+		return async ({ result, update }) => {
+			if (result.type === 'redirect' || result.type === 'success') {
+				dialogOpen = false;
+				await update();
+				return;
+			}
+			if (result.type === 'failure') {
+				dialogOpen = true;
+				await update({ reset: false });
+				return;
+			}
+			await update();
+		};
+	};
+
+	const enhancePreserve: SubmitFunction = () => {
+		return async ({ result, update }) => {
+			if (result.type === 'redirect' || result.type === 'success') {
+				await update();
+				return;
+			}
+			await update({ reset: false });
+		};
+	};
+
+	const enhanceSaveLink: SubmitFunction = () => {
+		return async ({ result, update }) => {
+			if (result.type === 'redirect' || result.type === 'success') {
+				editingLink = null;
+				await update();
+				return;
+			}
+			await update({ reset: false });
+		};
+	};
 
 	const hasActiveFilters = $derived(
 		Boolean(
@@ -269,7 +413,7 @@
 {/if}
 
 <section class="card mt-6 p-4 sm:p-5">
-	{#if form?.error}
+	{#if form?.error && !isSavePlaceAction(form)}
 		<div class="notice notice-error mb-4">{form.error}</div>
 	{/if}
 	{#if data.places.length === 0}
@@ -346,8 +490,9 @@
 							>
 								<Icon name="download" class="h-4 w-4" />
 							</a>
-							<form method="POST" action="?/removeGpx">
+							<form method="POST" action="?/removeGpx" use:enhance={enhancePreserve}>
 								<input type="hidden" name="id" value={place.id} />
+								<input type="hidden" name="returnTo" value={currentReturnTo} />
 								<ConfirmButton
 									class="btn btn-ghost btn-sm"
 									title="Remove GPX track"
@@ -359,8 +504,9 @@
 								</ConfirmButton>
 							</form>
 						{:else}
-							<form method="POST" action="?/uploadGpx" enctype="multipart/form-data">
+							<form method="POST" action="?/uploadGpx" enctype="multipart/form-data" use:enhance={enhancePreserve}>
 								<input type="hidden" name="id" value={place.id} />
+								<input type="hidden" name="returnTo" value={currentReturnTo} />
 								<label class="btn btn-ghost btn-sm cursor-pointer focus-within:ring-2 focus-within:ring-(--theme-brand) focus-within:ring-offset-2 focus-within:ring-offset-canvas" title="Attach GPX track">
 									<Icon name="upload" class="h-4 w-4" />
 									<span class="sr-only">Attach GPX track</span>
@@ -374,14 +520,16 @@
 								</label>
 							</form>
 						{/if}
-						<form method="POST" action="?/toggleFavorite">
+						<form method="POST" action="?/toggleFavorite" use:enhance={enhancePreserve}>
 							<input type="hidden" name="id" value={place.id} />
+							<input type="hidden" name="returnTo" value={currentReturnTo} />
 							<button type="submit" class="btn btn-ghost btn-sm" aria-label={`Favorite ${place.name}`} aria-pressed={place.favorite} title={place.favorite ? 'Remove from favorites' : 'Add to favorites'}>
 								<Icon name="star" class="h-4 w-4" />
 							</button>
 						</form>
-						<form method="POST" action="?/toggleVisited">
+						<form method="POST" action="?/toggleVisited" use:enhance={enhancePreserve}>
 							<input type="hidden" name="id" value={place.id} />
+							<input type="hidden" name="returnTo" value={currentReturnTo} />
 							<button type="submit" class="btn btn-ghost btn-sm" aria-label={`Visited ${place.name}`} aria-pressed={place.status === 'visited'} title={place.status === 'visited' ? 'Mark as planned' : 'Mark as visited'}>
 								<Icon name="check" class="h-4 w-4" />
 							</button>
@@ -389,8 +537,9 @@
 						<button type="button" class="btn btn-ghost btn-sm" onclick={() => openEdit(place)} aria-label={`Edit ${place.name}`} title="Edit">
 							<Icon name="edit" class="h-4 w-4" />
 						</button>
-						<form method="POST" action="?/deletePlace">
+						<form method="POST" action="?/deletePlace" use:enhance={enhancePreserve}>
 							<input type="hidden" name="id" value={place.id} />
+							<input type="hidden" name="returnTo" value={currentReturnTo} />
 							<ConfirmButton
 								class="btn btn-ghost btn-sm"
 								title="Delete place"
@@ -411,7 +560,7 @@
 								removeAction="?/removeGalleryImage"
 								moveAction="?/moveGalleryImage"
 								captionAction="?/setGalleryCaption"
-								hiddenFields={{ id: place.id }}
+								hiddenFields={{ id: place.id, returnTo: currentReturnTo }}
 								emptyMessage="No photos yet. Add the first one below."
 							/>
 						</div>
@@ -439,9 +588,10 @@
 															>
 																<Icon name="edit" class="h-3 w-3" />
 															</button>
-															<form method="POST" action="?/deleteLink">
+															<form method="POST" action="?/deleteLink" use:enhance={enhancePreserve}>
 																<input type="hidden" name="id" value={place.id} />
 																<input type="hidden" name="linkId" value={link.id} />
+																<input type="hidden" name="returnTo" value={currentReturnTo} />
 																<ConfirmButton
 																	class="btn btn-ghost btn-sm"
 																	title="Delete link"
@@ -463,8 +613,9 @@
 								<p class="mb-3 text-sm opacity-60">No links yet.</p>
 							{/if}
 							{#key editing?.linkId}
-								<form method="POST" action="?/saveLink" class="flex flex-wrap items-end gap-2">
+								<form method="POST" action="?/saveLink" class="flex flex-wrap items-end gap-2" use:enhance={enhanceSaveLink}>
 									<input type="hidden" name="id" value={place.id} />
+									<input type="hidden" name="returnTo" value={currentReturnTo} />
 									{#if editing}<input type="hidden" name="linkId" value={editing.linkId} />{/if}
 									<div class="field">
 										<label class="label" for={`link-label-${place.id}`}>Label</label>
@@ -524,8 +675,9 @@
 			<li class="badge badge-compact badge-slate flex items-center gap-1.5">
 				<span class="inline-block h-2 w-2 rounded-full" style:background-color={c.color}></span>
 				{c.name}
-				<form method="POST" action="?/deleteCategory" class="inline-flex">
+				<form method="POST" action="?/deleteCategory" class="inline-flex" use:enhance={enhancePreserve}>
 					<input type="hidden" name="id" value={c.id} />
+					<input type="hidden" name="returnTo" value={currentReturnTo} />
 					<ConfirmButton
 						class="btn btn-ghost btn-sm"
 						title="Delete category"
@@ -539,7 +691,8 @@
 			</li>
 		{/each}
 	</ul>
-	<form method="POST" action="?/createCategory" class="flex flex-wrap items-end gap-3">
+	<form method="POST" action="?/createCategory" class="flex flex-wrap items-end gap-3" use:enhance={enhancePreserve}>
+		<input type="hidden" name="returnTo" value={currentReturnTo} />
 		<div class="field">
 			<label class="label" for="category-name">New category</label>
 			<input id="category-name" name="name" class="input" maxlength="100" required placeholder="Category name" />
@@ -554,8 +707,12 @@
 
 <Modal bind:open={dialogOpen} title={formState.id ? 'Edit place' : 'Add place'}>
 	{#key formState.id}
-		<form method="POST" action="?/savePlace" class="grid gap-4 sm:grid-cols-2">
+		<form method="POST" action="?/savePlace" class="grid gap-4 sm:grid-cols-2" use:enhance={enhanceSavePlace}>
+			<input type="hidden" name="returnTo" value={currentReturnTo} />
 			{#if formState.id}<input type="hidden" name="id" value={formState.id} />{/if}
+			{#if savePlaceError}
+				<div class="notice notice-error sm:col-span-2">{savePlaceError}</div>
+			{/if}
 
 			<div class="field sm:col-span-2">
 				<label class="label" for="place-search">Find on OpenStreetMap (optional prefill)</label>
@@ -597,25 +754,32 @@
 				{/if}
 			</div>
 
-			<TextField name="name" label="Name" placeholder="Eiffel Tower" required value={formState.name} errors={form?.errors ?? {}} class="sm:col-span-2" />
+			<TextField name="name" label="Name" placeholder="Eiffel Tower" required value={formState.name} errors={fieldErrors} class="sm:col-span-2" />
 
-			<SelectField name="categoryId" label="Category" value={formState.categoryId} errors={form?.errors ?? {}}>
+			<SelectField name="categoryId" label="Category" value={formState.categoryId} errors={fieldErrors}>
 				<option value="">Uncategorized</option>
 				{#each data.categories as c (c.id)}
 					<option value={c.id}>{c.name}</option>
 				{/each}
 			</SelectField>
 
-			<SelectField name="status" label="Status" value={formState.status} errors={form?.errors ?? {}}>
+			<SelectField name="status" label="Status" value={formState.status} errors={fieldErrors}>
 				<option value="planned">Planned</option>
 				<option value="visited">Visited</option>
 			</SelectField>
 
-			<TextField name="address" label="Address" placeholder="Street, area, or landmark" value={formState.address} maxlength="300" errors={form?.errors ?? {}} class="sm:col-span-2" />
+			<TextField name="address" label="Address" placeholder="Street, area, or landmark" value={formState.address} maxlength="300" errors={fieldErrors} class="sm:col-span-2" />
+
+			{#if formState.id != null && formState.hasLinkedCity}
+				<label class="flex items-center gap-2 text-sm sm:col-span-2">
+					<input type="checkbox" name="clearCity" value="1" bind:checked={formState.clearCity} />
+					Clear linked city
+				</label>
+			{/if}
 
 			<div class="field">
 				<label class="label" for="place-country">Country (for city lookup)</label>
-				<select id="place-country" name="countryCode" class="input" bind:value={formState.countryCode}>
+				<select id="place-country" name="countryCode" class="input" bind:value={formState.countryCode} disabled={formState.clearCity}>
 					<option value="">None</option>
 					{#each COUNTRIES as c (c.code)}
 						<option value={c.code}>{c.name}</option>
@@ -631,16 +795,17 @@
 				lng={formState.cityLng}
 				latName="cityLat"
 				lngName="cityLng"
-				errors={form?.errors ?? {}}
+				disabled={formState.clearCity}
+				errors={fieldErrors}
 			/>
 
-			<TextField name="lat" label="Latitude" placeholder="48.8583" value={formState.lat} errors={form?.errors ?? {}} />
-			<TextField name="lng" label="Longitude" placeholder="2.2945" value={formState.lng} errors={form?.errors ?? {}} />
+			<TextField name="lat" label="Latitude" placeholder="48.8583" value={formState.lat} errors={fieldErrors} />
+			<TextField name="lng" label="Longitude" placeholder="2.2945" value={formState.lng} errors={fieldErrors} />
 
-			<TextField name="durationMin" label="Typical visit (minutes)" placeholder="90" value={formState.durationMin} errors={form?.errors ?? {}} />
-			<TextField name="price" label="Price (e.g. 12.50)" placeholder="0.00" value={formState.price} errors={form?.errors ?? {}} />
+			<TextField name="durationMin" label="Typical visit (minutes)" placeholder="90" value={formState.durationMin} errors={fieldErrors} />
+			<TextField name="price" label="Price (e.g. 12.50)" placeholder="0.00" value={formState.price} errors={fieldErrors} />
 
-			<TextAreaField name="description" label="Notes" rows={3} placeholder="Opening hours, tips, booking links…" hint="Markdown supported" value={formState.description} errors={form?.errors ?? {}} class="sm:col-span-2" />
+			<TextAreaField name="description" label="Notes" rows={3} placeholder="Opening hours, tips, booking links…" hint="Markdown supported" value={formState.description} errors={fieldErrors} class="sm:col-span-2" />
 
 			<label class="flex items-center gap-2 text-sm sm:col-span-2">
 				<input type="checkbox" name="favorite" checked={formState.favorite} />

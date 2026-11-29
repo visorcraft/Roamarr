@@ -26,9 +26,11 @@ beforeEach(() => {
 	ctx.kit.deleteFrom(attachments).executeSync();
 	ctx.kit.deleteFrom(placeLinks).executeSync();
 	ctx.kit.deleteFrom(places).executeSync();
+	ctx.kit.deleteFrom(geonamesCities).executeSync();
 	ctx.kit.deleteFrom(placeCategories).executeSync();
 	ctx.kit.deleteFrom(auditLogs).executeSync();
 	ctx.kit.deleteFrom(users).executeSync();
+	updateSettings({ mapsEnabled: false });
 	resetRateLimit();
 });
 
@@ -45,9 +47,10 @@ afterAll(() => {
 	ctx.close();
 });
 
-import { load, actions } from './+page.server';
-import { places, placeCategories, placeLinks, galleryImages, attachments, auditLogs, users } from '$lib/server/db/mongrelSchema';
+import { load, actions, safePlacesRedirect } from './+page.server';
+import { places, placeCategories, placeLinks, galleryImages, attachments, auditLogs, users, geonamesCities } from '$lib/server/db/mongrelSchema';
 import { eq as kitEq } from '@visorcraft/mongreldb-kit';
+import { updateSettings } from '$lib/server/settings';
 import { makeUserLocals } from '../../../tests/eventHelpers';
 import { makeUser } from '../../../tests/helpers';
 
@@ -633,4 +636,250 @@ test('gallery image mutations require ownership and a matching place', async () 
 	);
 	expect(ctx.kit.selectFrom(galleryImages).executeSync()).toHaveLength(0);
 	expect(ctx.kit.selectFrom(attachments).executeSync()).toHaveLength(0);
+});
+
+function seedCity(
+	geonameId: number,
+	name: string,
+	countryCode: string,
+	lat: number,
+	lng: number,
+	population?: number
+) {
+	ctx.kit
+		.insertInto(geonamesCities)
+		.values({
+			geoname_id: BigInt(geonameId),
+			name,
+			ascii_name: name,
+			country_code: countryCode,
+			lat,
+			lng,
+			...(population == null ? {} : { population: BigInt(population) })
+		})
+		.executeSync();
+}
+
+function seedOwnedPlace(userId: number, values: Record<string, unknown>) {
+	return ctx.kit
+		.insertInto(places)
+		.values({ user_id: BigInt(userId), ...values } as any)
+		.executeSync();
+}
+
+function cityIdOf(row: { city_id: bigint | number | null }): number | null {
+	return row.city_id == null ? null : Number(row.city_id);
+}
+
+const FILTERED_PLACES = '/places?category=4&status=visited&favorite=1&q=tower';
+
+test('load hydrates citiesById for places with a cityId', () => {
+	const user = makeUserLocals(ctx.kit);
+	seedCity(2988507, 'Paris', 'FR', 48.8534, 2.3488);
+	seedOwnedPlace(user.user.id, { name: 'Tower', city_id: 2988507n });
+	seedOwnedPlace(user.user.id, { name: 'Tower again', city_id: 2988507n });
+	seedOwnedPlace(user.user.id, { name: 'No city' });
+	seedOwnedPlace(user.user.id, { name: 'Missing city', city_id: 999n });
+
+	const data = load(event(user.user)) as { citiesById: Record<number, { countryCode: string; name: string; lat: number; lng: number }> };
+	expect(data.citiesById[2988507]).toEqual({
+		countryCode: 'FR',
+		name: 'Paris',
+		lat: 48.8534,
+		lng: 2.3488
+	});
+	expect(data.citiesById[999]).toBeUndefined();
+	expect(Object.keys(data.citiesById)).toEqual(['2988507']);
+});
+
+test('savePlace update preserves cityId when city fields are blank or omitted', async () => {
+	const user = makeUserLocals(ctx.kit);
+	seedCity(2988507, 'Paris', 'FR', 48.8534, 2.3488);
+	const row = seedOwnedPlace(user.user.id, { name: 'Tower', city_id: 2988507n, lat: 48.85, lng: 2.35 });
+	const id = String(Number(row.id));
+
+	const omitted = new FormData();
+	omitted.set('id', id);
+	omitted.set('name', 'Tower renamed');
+	omitted.set('lat', '48.85');
+	omitted.set('lng', '2.35');
+	await expect(actions.savePlace(event(user.user, omitted))).rejects.toMatchObject({ status: 303, location: '/places' });
+	expect(cityIdOf(ctx.kit.selectFrom(places).executeSync()[0]!)).toBe(2988507);
+
+	const blank = new FormData();
+	blank.set('id', id);
+	blank.set('name', 'Tower still linked');
+	blank.set('countryCode', '');
+	blank.set('cityName', '');
+	blank.set('cityLat', '');
+	blank.set('cityLng', '');
+	blank.set('lat', '48.85');
+	blank.set('lng', '2.35');
+	await expect(actions.savePlace(event(user.user, blank))).rejects.toMatchObject({ status: 303 });
+	const after = ctx.kit.selectFrom(places).executeSync()[0]!;
+	expect(after.name).toBe('Tower still linked');
+	expect(cityIdOf(after)).toBe(2988507);
+});
+
+test('savePlace update keeps the linked city when hydrated fields are unchanged, even with a larger namesake and maps disabled', async () => {
+	const user = makeUserLocals(ctx.kit);
+	seedCity(1, 'Dallas', 'US', 33.92, -84.84, 14000);
+	seedCity(2, 'Dallas', 'US', 32.78, -96.8, 1300000);
+	const row = seedOwnedPlace(user.user.id, { name: 'Plaza', city_id: 1n, lat: 33.92, lng: -84.84 });
+
+	const f = new FormData();
+	f.set('id', String(Number(row.id)));
+	f.set('name', 'Plaza');
+	f.set('countryCode', 'US');
+	f.set('cityName', 'Dallas');
+	f.set('cityLat', '33.92');
+	f.set('cityLng', '-84.84');
+	f.set('lat', '33.92');
+	f.set('lng', '-84.84');
+	await expect(actions.savePlace(event(user.user, f))).rejects.toMatchObject({ status: 303 });
+	expect(cityIdOf(ctx.kit.selectFrom(places).executeSync()[0]!)).toBe(1);
+});
+
+test('savePlace update keeps cityId when maps are disabled and the submitted city cannot be resolved', async () => {
+	const user = makeUserLocals(ctx.kit);
+	seedCity(2988507, 'Paris', 'FR', 48.8534, 2.3488);
+	const row = seedOwnedPlace(user.user.id, { name: 'Tower', city_id: 2988507n, lat: 48.85, lng: 2.35 });
+	const f = new FormData();
+	f.set('id', String(Number(row.id)));
+	f.set('name', 'Tower');
+	f.set('countryCode', 'FR');
+	f.set('cityName', 'Not A Real City');
+	f.set('lat', '48.85');
+	f.set('lng', '2.35');
+	await expect(actions.savePlace(event(user.user, f))).rejects.toMatchObject({ status: 303 });
+	expect(cityIdOf(ctx.kit.selectFrom(places).executeSync()[0]!)).toBe(2988507);
+});
+
+test.each(['1', 'on', 'true'])('savePlace update clears cityId only when clearCity=%s', async (clearCity) => {
+	const user = makeUserLocals(ctx.kit);
+	seedCity(2988507, 'Paris', 'FR', 48.8534, 2.3488);
+	const row = seedOwnedPlace(user.user.id, { name: 'Tower', city_id: 2988507n, lat: 48.85, lng: 2.35 });
+	const f = new FormData();
+	f.set('id', String(Number(row.id)));
+	f.set('name', 'Tower');
+	f.set('countryCode', 'FR');
+	f.set('cityName', 'Paris');
+	f.set('cityLat', '48.8534');
+	f.set('cityLng', '2.3488');
+	f.set('clearCity', clearCity);
+	f.set('lat', '48.85');
+	f.set('lng', '2.35');
+	await expect(actions.savePlace(event(user.user, f))).rejects.toMatchObject({ status: 303 });
+	expect(cityIdOf(ctx.kit.selectFrom(places).executeSync()[0]!)).toBeNull();
+});
+
+test('savePlace update changes cityId when a different valid city is submitted', async () => {
+	const user = makeUserLocals(ctx.kit);
+	seedCity(2988507, 'Paris', 'FR', 48.8534, 2.3488);
+	seedCity(2996944, 'Lyon', 'FR', 45.7485, 4.8467);
+	const row = seedOwnedPlace(user.user.id, { name: 'Tower', city_id: 2988507n, lat: 48.85, lng: 2.35 });
+	const f = new FormData();
+	f.set('id', String(Number(row.id)));
+	f.set('name', 'Tower');
+	f.set('countryCode', 'FR');
+	f.set('cityName', 'Lyon');
+	f.set('cityLat', '45.7485');
+	f.set('cityLng', '4.8467');
+	f.set('lat', '45.7485');
+	f.set('lng', '4.8467');
+	await expect(actions.savePlace(event(user.user, f))).rejects.toMatchObject({ status: 303 });
+	expect(cityIdOf(ctx.kit.selectFrom(places).executeSync()[0]!)).toBe(2996944);
+});
+
+test('savePlace fail(400) returns action, errors, and submitted values for a mismatched latitude', async () => {
+	const user = makeUserLocals(ctx.kit);
+	const row = seedOwnedPlace(user.user.id, { name: 'Tower', lat: 48.85, lng: 2.35 });
+	const f = new FormData();
+	f.set('id', String(Number(row.id)));
+	f.set('name', 'Edited Tower');
+	f.set('lat', '48.1');
+	f.set('address', 'Champ de Mars');
+	f.set('status', 'planned');
+	const result = (await actions.savePlace(event(user.user, f))) as {
+		status: number;
+		data: { action: string; error: string; errors: Record<string, string>; values: Record<string, string> };
+	};
+	expect(result.status).toBe(400);
+	expect(result.data.action).toBe('savePlace');
+	expect(result.data.errors.lng).toBe('Latitude and longitude must be set together');
+	expect(result.data.values).toMatchObject({
+		id: String(Number(row.id)),
+		name: 'Edited Tower',
+		lat: '48.1',
+		lng: '',
+		address: 'Champ de Mars',
+		status: 'planned'
+	});
+	expect(ctx.kit.selectFrom(places).executeSync()[0]!.name).toBe('Tower');
+});
+
+test('safePlacesRedirect keeps places queries and rejects off-site targets', () => {
+	expect(safePlacesRedirect(FILTERED_PLACES)).toBe(FILTERED_PLACES);
+	expect(safePlacesRedirect(`${FILTERED_PLACES}#map`)).toBe(`${FILTERED_PLACES}#map`);
+	expect(safePlacesRedirect(null)).toBe('/places');
+	expect(safePlacesRedirect(undefined)).toBe('/places');
+	for (const bad of [
+		'https://evil.com',
+		'//evil.com',
+		'/\\evil.com',
+		'/places/../admin',
+		'/places/%2e%2e/places',
+		'/trips/1',
+		'/places/import',
+		'',
+		'/places?q=a b'
+	]) {
+		expect(safePlacesRedirect(bad)).toBe('/places');
+	}
+});
+
+test('place actions redirect to a safe /places returnTo and deleteCategory drops its filter', async () => {
+	const user = makeUserLocals(ctx.kit);
+	const row = seedOwnedPlace(user.user.id, { name: 'Tower' });
+	const placeId = String(Number(row.id));
+
+	for (const action of [actions.toggleFavorite, actions.toggleVisited] as const) {
+		const f = new FormData();
+		f.set('id', placeId);
+		f.set('returnTo', FILTERED_PLACES);
+		await expect(action(event(user.user, f))).rejects.toMatchObject({ status: 303, location: FILTERED_PLACES });
+	}
+
+	const save = new FormData();
+	save.set('name', 'Created');
+	save.set('lat', '48.1');
+	save.set('lng', '2.3');
+	save.set('returnTo', FILTERED_PLACES);
+	await expect(actions.savePlace(event(user.user, save))).rejects.toMatchObject({
+		status: 303,
+		location: FILTERED_PLACES
+	});
+
+	for (const bad of ['https://evil.com', '//evil.com', '/\\evil.com', '/places/../admin', '/trips/1', '/places/import']) {
+		const f = new FormData();
+		f.set('id', placeId);
+		f.set('returnTo', bad);
+		await expect(actions.toggleFavorite(event(user.user, f))).rejects.toMatchObject({
+			status: 303,
+			location: '/places'
+		});
+	}
+
+	const category = ctx.kit
+		.insertInto(placeCategories)
+		.values({ user_id: BigInt(user.user.id), name: 'Museums', color: '#ff0000' })
+		.executeSync();
+	const categoryId = String(Number(category.id));
+	const remove = new FormData();
+	remove.set('id', categoryId);
+	remove.set('returnTo', `/places?category=${categoryId}&status=visited&favorite=1&q=tower`);
+	await expect(actions.deleteCategory(event(user.user, remove))).rejects.toMatchObject({
+		status: 303,
+		location: '/places?status=visited&favorite=1&q=tower'
+	});
 });

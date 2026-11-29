@@ -3,6 +3,7 @@ import { test, expect, vi } from 'vitest';
 import Page from './+page.svelte';
 
 vi.mock('$app/state', () => ({ page: { url: new URL('http://x/') } }));
+vi.mock('$app/forms', () => ({ enhance: () => {} }));
 
 function fixture(filters: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) {
 	return {
@@ -176,4 +177,130 @@ test('delete category button carries an accessible name', () => {
 		} as any
 	});
 	expect(body).toMatch(/<button(?=[^>]*aria-label="Delete category Museums")[^>]*>/);
+});
+
+function formMarkup(body: string, action: string): string {
+	const needle = `action="${action}"`;
+	const start = body.indexOf(needle);
+	expect(start, action).toBeGreaterThanOrEqual(0);
+	const formStart = body.lastIndexOf('<form', start);
+	const formEnd = body.indexOf('</form>', start);
+	return body.slice(formStart, formEnd);
+}
+
+test('active filters populate hidden returnTo inputs on place forms and the save modal', () => {
+	const { body } = render(Page, {
+		props: {
+			data: fixture(
+				{ q: 'tower', status: 'visited', favorite: true, categoryId: 7 },
+				{
+					places: [placeFixture()],
+					categories: [{ id: 7, name: 'Museums', color: '#ff0000' }]
+				}
+			)
+		} as any
+	});
+	const returnTo = 'name="returnTo" value="/places?category=7&amp;status=visited&amp;favorite=1&amp;q=tower"';
+	for (const action of ['?/toggleFavorite', '?/toggleVisited', '?/deletePlace', '?/uploadGpx', '?/savePlace', '?/createCategory', '?/deleteCategory']) {
+		expect(formMarkup(body, action)).toContain(returnTo);
+	}
+});
+
+test('a savePlace validation failure reopens the edit modal with submitted values', () => {
+	const { body } = render(Page, {
+		props: {
+			data: fixture({}, {
+				places: [placeFixture({ id: 1, cityId: 42, name: 'Eiffel Tower' })],
+				citiesById: { 42: { countryCode: 'FR', name: 'Paris', lat: 48.85, lng: 2.35 } }
+			}),
+			form: {
+				action: 'savePlace',
+				error: 'Please fix the highlighted fields.',
+				errors: { lat: 'Latitude and longitude must be set together' },
+				values: {
+					id: 1,
+					name: 'Edited Tower',
+					categoryId: '',
+					address: 'Champ de Mars',
+					countryCode: 'FR',
+					cityName: 'Paris',
+					cityLat: '48.85',
+					cityLng: '2.35',
+					clearCity: '',
+					lat: '999',
+					lng: '',
+					durationMin: '90',
+					price: '12.50',
+					description: 'Evening visit',
+					status: 'planned',
+					favorite: 'on'
+				}
+			}
+		} as any
+	});
+	expect(body).toContain('Edit place');
+	expect(body).toContain('Please fix the highlighted fields.');
+	expect(body).toContain('Latitude and longitude must be set together');
+	expect(body).toContain('value="Edited Tower"');
+	expect(body).toContain('value="999"');
+	expect(body).toContain('value="Champ de Mars"');
+	expect(body).toContain('Clear linked city');
+	expect(body).toMatch(/<input[^>]*name="clearCity"[^>]*value="1"/);
+	const outside = body.split('<dialog')[0] ?? '';
+	expect(outside).not.toContain('Please fix the highlighted fields.');
+	expect(outside).not.toContain('Latitude and longitude must be set together');
+});
+
+test('a createCategory failure does not paint its field errors inside the place modal', () => {
+	const { body } = render(Page, {
+		props: {
+			data: fixture({}, { places: [placeFixture()] }),
+			form: {
+				error: 'Please fix the highlighted fields.',
+				errors: { name: 'Category name is taken' }
+			}
+		} as any
+	});
+	const outside = body.split('<dialog')[0] ?? '';
+	const dialog = body.slice(body.indexOf('<dialog'));
+	expect(outside).toContain('Please fix the highlighted fields.');
+	expect(dialog).not.toContain('Category name is taken');
+	expect(dialog).not.toContain('Please fix the highlighted fields.');
+});
+
+test('a saveLink failure does not paint its field errors inside the place modal', () => {
+	const { body } = render(Page, {
+		props: {
+			data: fixture({}, { places: [placeFixture()] }),
+			form: {
+				error: 'Please fix the highlighted fields.',
+				errors: { url: 'Enter a valid http(s) URL', label: 'Label is required' }
+			}
+		} as any
+	});
+	const dialog = body.slice(body.indexOf('<dialog'));
+	expect(dialog).not.toContain('Enter a valid http(s) URL');
+	expect(dialog).not.toContain('Label is required');
+	expect(body.split('<dialog')[0] ?? '').toContain('Please fix the highlighted fields.');
+});
+
+test('a savePlace rate-limit failure shows the notice inside the modal and not in the page banner', () => {
+	const { body } = render(Page, {
+		props: {
+			data: fixture({}, {
+				places: [placeFixture({ id: 1, name: 'Eiffel Tower' })]
+			}),
+			form: {
+				action: 'savePlace',
+				error: 'Too many attempts. Try again later.',
+				retryAfter: 30
+			}
+		} as any
+	});
+	const outside = body.split('<dialog')[0] ?? '';
+	const dialog = body.slice(body.indexOf('<dialog'));
+	expect(dialog).toContain('Too many attempts. Try again later.');
+	expect(dialog).toContain('Add place');
+	expect(dialog).not.toContain('Edit place');
+	expect(outside).not.toContain('Too many attempts. Try again later.');
 });

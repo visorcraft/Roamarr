@@ -1,17 +1,26 @@
+import { readFileSync } from 'node:fs';
 import { test, expect, vi, beforeEach } from 'vitest';
+import { render } from 'svelte/server';
 
 const ctx = vi.hoisted(() => ({
 	kit: null as unknown as import('@visorcraft/mongreldb-kit').KitDatabase
 }));
 const sent = vi.hoisted(() => [] as Array<Record<string, unknown>>);
+const mailControl = vi.hoisted(() => ({ throwOnSend: false }));
 vi.mock('./db', async () => {
 	const { freshDb } = await import('../../../tests/helpers');
 	Object.assign(ctx, freshDb());
 	return ctx;
 });
+vi.mock('$app/forms', () => ({ enhance: () => {} }));
 vi.mock('nodemailer', () => ({
 	default: {
-		createTransport: () => ({ sendMail: async (m: Record<string, unknown>) => sent.push(m) })
+		createTransport: () => ({
+			sendMail: async (m: Record<string, unknown>) => {
+				if (mailControl.throwOnSend) throw new Error('smtp down');
+				sent.push(m);
+			}
+		})
 	}
 }));
 
@@ -33,8 +42,16 @@ import { updateSettings } from './settings';
 import { createTrip } from './repositories/tripsRepo';
 import { makeKitUser } from '../../../tests/kitHelpers';
 import { makeShare } from '../../../tests/helpers';
+import { shareItineraryWithContactAction } from './tripMetaActions';
+import { actions as contactsActions } from '../../routes/profile/contacts/+page.server';
+import ContactsPage from '../../routes/profile/contacts/+page.svelte';
+import { resetRateLimit, DEFAULT_MAX_ATTEMPTS } from './rateLimit';
+import type { Transaction } from '@visorcraft/mongreldb/native.js';
 
 beforeEach(() => {
+	mailControl.throwOnSend = false;
+	resetEmergencyShareRateLimit();
+	resetRateLimit();
 	ctx.kit.deleteFrom(tripShares).executeSync();
 	ctx.kit.deleteFrom(auditLogs).executeSync();
 	ctx.kit.deleteFrom(emergencyContacts).executeSync();
@@ -319,4 +336,371 @@ test('share rate-limit store is capped by evicting the nearest-expiry bucket whe
 	expect(shareRateLimitSize()).toBe(MAX_SHARE_WINDOW_ENTRIES);
 	expect(checkShareRateLimit(9_999_999, 9, 9)).toBe(true);
 	expect(shareRateLimitSize()).toBeLessThanOrEqual(MAX_SHARE_WINDOW_ENTRIES);
+});
+
+function tripRow(tripId: number) {
+	return ctx.kit.selectFrom(trips).where(eq(trips.id, BigInt(tripId))).executeSync()[0]!;
+}
+
+function shareAudit(userId: number) {
+	return ctx.kit
+		.selectFrom(auditLogs)
+		.where(eq(auditLogs.user_id, BigInt(userId)))
+		.executeSync()
+		.find((l) => l.action === 'emergency_share');
+}
+
+test('shareItineraryWithContact does not mint a token or burn a rate-limit slot when SMTP is unconfigured', async () => {
+	sent.length = 0;
+	const u = makeKitUser({ email: 'ec-nosmtp@x.c' });
+	updateSettings({ smtpHost: null });
+	const contact = addEmergencyContact(Number(u.id), { name: 'Emergency', email: 'em@x.c' });
+	const trip = createTrip(Number(u.id), { name: 'Private Trip' });
+
+	const result = await shareItineraryWithContact(Number(u.id), trip.id, contact.id, 'https://roamarr.test');
+
+	expect(result.sent).toBe(false);
+	expect(result.link).toBeNull();
+	expect(sent).toHaveLength(0);
+	const stored = tripRow(trip.id);
+	expect(stored.public_token).toBeNull();
+	expect(stored.public_show_details).toBe(false);
+	expect(shareRateLimitSize()).toBe(0);
+	expect(JSON.parse(String(shareAudit(Number(u.id))!.meta_json)).sent).toBe(false);
+
+	updateSettings({ smtpHost: 'smtp.x', smtpPort: 587, smtpFrom: 'roamarr@x.c' });
+	for (let i = 0; i < 3; i++) {
+		const ok = await shareItineraryWithContact(Number(u.id), trip.id, contact.id, 'https://roamarr.test');
+		expect(ok.sent).toBe(true);
+	}
+	expect(sent).toHaveLength(3);
+	expect(tripRow(trip.id).public_token).toBeTruthy();
+	expect(tripRow(trip.id).public_show_details).toBe(false);
+});
+
+test('shareItineraryWithContact does not mint a token or burn a rate-limit slot when sendMail throws', async () => {
+	sent.length = 0;
+	mailControl.throwOnSend = true;
+	const u = makeKitUser({ email: 'ec-throw@x.c' });
+	updateSettings({ smtpHost: 'smtp.x', smtpPort: 587, smtpFrom: 'roamarr@x.c' });
+	const contact = addEmergencyContact(Number(u.id), { name: 'Emergency', email: 'em@x.c' });
+	const trip = createTrip(Number(u.id), { name: 'Private Trip' });
+
+	await expect(
+		shareItineraryWithContact(Number(u.id), trip.id, contact.id, 'https://roamarr.test')
+	).rejects.toThrow(/smtp down/);
+
+	const stored = tripRow(trip.id);
+	expect(stored.public_token).toBeNull();
+	expect(stored.public_show_details).toBe(false);
+	expect(shareRateLimitSize()).toBe(0);
+	expect(JSON.parse(String(shareAudit(Number(u.id))!.meta_json)).sent).toBe(false);
+
+	mailControl.throwOnSend = false;
+	for (let i = 0; i < 3; i++) {
+		const ok = await shareItineraryWithContact(Number(u.id), trip.id, contact.id, 'https://roamarr.test');
+		expect(ok.sent).toBe(true);
+	}
+	expect(sent).toHaveLength(3);
+	expect(tripRow(trip.id).public_show_details).toBe(false);
+});
+
+test('failed shares keep an existing public token and show-details flag', async () => {
+	const u = makeKitUser({ email: 'ec-keep@x.c' });
+	const contact = addEmergencyContact(Number(u.id), { name: 'Emergency', email: 'em@x.c' });
+	const trip = createTrip(Number(u.id), {
+		name: 'Already Shared',
+		publicToken: 'keep-me',
+		publicShowDetails: true
+	});
+
+	updateSettings({ smtpHost: null });
+	const unconfigured = await shareItineraryWithContact(
+		Number(u.id),
+		trip.id,
+		contact.id,
+		'https://roamarr.test'
+	);
+	expect(unconfigured.sent).toBe(false);
+	expect(unconfigured.link).toBe('https://roamarr.test/share/keep-me');
+	expect(tripRow(trip.id).public_token).toBe('keep-me');
+	expect(tripRow(trip.id).public_show_details).toBe(true);
+
+	updateSettings({ smtpHost: 'smtp.x', smtpPort: 587, smtpFrom: 'roamarr@x.c' });
+	mailControl.throwOnSend = true;
+	await expect(
+		shareItineraryWithContact(Number(u.id), trip.id, contact.id, 'https://roamarr.test')
+	).rejects.toThrow(/smtp down/);
+	expect(tripRow(trip.id).public_token).toBe('keep-me');
+	expect(tripRow(trip.id).public_show_details).toBe(true);
+});
+
+test('shareItineraryWithContactAction flashes sent and unconfigured outcomes', async () => {
+	const u = makeKitUser({ email: 'ec-flash@x.c' });
+	const contact = addEmergencyContact(Number(u.id), { name: 'Jordan Doe', email: 'em@x.c' });
+	const trip = createTrip(Number(u.id), { name: 'Flash Trip' });
+	const cookies = { set: vi.fn(), get: vi.fn() };
+	const event = {
+		locals: { user: { id: Number(u.id) } },
+		params: { id: String(trip.id) },
+		cookies,
+		url: new URL(`https://roamarr.test/trips/${trip.id}`),
+		request: new Request(`https://roamarr.test/trips/${trip.id}`, {
+			method: 'POST',
+			body: new URLSearchParams({ contactId: String(contact.id) })
+		})
+	};
+
+	updateSettings({ smtpHost: 'smtp.x', smtpPort: 587, smtpFrom: 'roamarr@x.c' });
+	await expect(shareItineraryWithContactAction(event as any)).rejects.toMatchObject({
+		status: 303,
+		location: `/trips/${trip.id}`
+	});
+	expect(cookies.set).toHaveBeenCalledWith(
+		'flash',
+		'Itinerary emailed to Jordan Doe.',
+		expect.any(Object)
+	);
+	expect(tripRow(trip.id).public_token).toBeTruthy();
+
+	const privateTrip = createTrip(Number(u.id), { name: 'Unsent Trip' });
+	updateSettings({ smtpHost: null });
+	cookies.set.mockClear();
+	const unsent = {
+		...event,
+		params: { id: String(privateTrip.id) },
+		url: new URL(`https://roamarr.test/trips/${privateTrip.id}`),
+		request: new Request(`https://roamarr.test/trips/${privateTrip.id}`, {
+			method: 'POST',
+			body: new URLSearchParams({ contactId: String(contact.id) })
+		})
+	};
+	await expect(shareItineraryWithContactAction(unsent as any)).rejects.toMatchObject({
+		status: 303,
+		location: `/trips/${privateTrip.id}`
+	});
+	expect(cookies.set).toHaveBeenCalledWith(
+		'flash',
+		'Email could not be sent because SMTP is not configured.',
+		expect.any(Object)
+	);
+	expect(tripRow(privateTrip.id).public_token).toBeNull();
+	expect(tripRow(privateTrip.id).public_show_details).toBe(false);
+});
+
+function failOnSecondContactPut() {
+	const begin = ctx.kit.begin.bind(ctx.kit);
+	return vi.spyOn(ctx.kit, 'begin').mockImplementation(() => {
+		const txn = begin();
+		const put = txn.put.bind(txn);
+		let puts = 0;
+		txn.put = ((table: string, cells: Parameters<Transaction['put']>[1]) => {
+			if (table === 'emergency_contacts') {
+				puts += 1;
+				if (puts === 2) throw new Error('put failed');
+			}
+			return put(table, cells);
+		}) as Transaction['put'];
+		return txn;
+	});
+}
+
+test('primary contact changes roll back when the transaction put fails', () => {
+	const u = makeKitUser({ email: 'ec-atomic@x.c' });
+	const userId = Number(u.id);
+	const first = addEmergencyContact(userId, { name: 'A', isPrimary: true });
+	const second = addEmergencyContact(userId, { name: 'B', isPrimary: false });
+
+	const createSpy = failOnSecondContactPut();
+	try {
+		expect(() => addEmergencyContact(userId, { name: 'C', isPrimary: true })).toThrow(/put failed/);
+	} finally {
+		createSpy.mockRestore();
+	}
+	expect(listEmergencyContacts(userId).map((c) => c.name)).toEqual(['A', 'B']);
+	expect(
+		ctx.kit.selectFrom(emergencyContacts).where(eq(emergencyContacts.id, BigInt(first.id))).executeSync()[0]!
+			.is_primary
+	).toBe(true);
+
+	const updateSpy = failOnSecondContactPut();
+	try {
+		expect(() => updateEmergencyContact(userId, second.id, { name: 'B-updated', isPrimary: true })).toThrow(
+			/put failed/
+		);
+	} finally {
+		updateSpy.mockRestore();
+	}
+	const storedA = ctx.kit
+		.selectFrom(emergencyContacts)
+		.where(eq(emergencyContacts.id, BigInt(first.id)))
+		.executeSync()[0]!;
+	const storedB = ctx.kit
+		.selectFrom(emergencyContacts)
+		.where(eq(emergencyContacts.id, BigInt(second.id)))
+		.executeSync()[0]!;
+	expect(storedA.is_primary).toBe(true);
+	expect(storedB.is_primary).toBe(false);
+	expect(storedB.name).toBe('B');
+});
+
+async function postContact(
+	action: 'addEmergencyContact' | 'updateEmergencyContact' | 'deleteEmergencyContact',
+	userId: number,
+	fields: Record<string, string>
+) {
+	const request = new Request('http://x/profile/contacts', {
+		method: 'POST',
+		body: new URLSearchParams(fields)
+	});
+	return contactsActions[action]({
+		request,
+		locals: { user: { id: userId } },
+		cookies: { set: vi.fn(), get: vi.fn() }
+	} as any);
+}
+
+test('profile contact actions reject invalid fields and accept short test emails', async () => {
+	const u = makeKitUser({ email: 'ec-valid-form@x.c' });
+	const userId = Number(u.id);
+
+	await expect(postContact('addEmergencyContact', userId, { name: 'Sam', email: 'sam@x.c' })).rejects.toMatchObject({
+		status: 303,
+		location: '/profile/contacts'
+	});
+
+	const invalidEmail = await postContact('addEmergencyContact', userId, { name: 'Sam', email: 'not-an-email' });
+	expect(invalidEmail?.status).toBe(400);
+	expect(invalidEmail?.data).toMatchObject({
+		error: 'Please fix the highlighted fields.',
+		formAction: 'add',
+		errors: { email: 'email must be a valid email address' }
+	});
+
+	const oversized = await postContact('addEmergencyContact', userId, {
+		name: 'n'.repeat(201),
+		relationship: 'r'.repeat(101),
+		phone: 'p'.repeat(51),
+		email: `${'e'.repeat(251)}@x.c`
+	});
+	expect(oversized?.status).toBe(400);
+	expect(oversized?.data?.errors).toMatchObject({
+		name: 'name must be at most 200 characters',
+		relationship: 'relationship must be at most 100 characters',
+		phone: 'phone must be at most 50 characters',
+		email: 'email must be at most 254 characters'
+	});
+
+	const fractional = await postContact('updateEmergencyContact', userId, { id: '1.5', name: 'Sam' });
+	expect(fractional?.status).toBe(400);
+	expect(fractional?.data?.errors?.id).toBe('id must be a positive integer');
+
+	const badDelete = await postContact('deleteEmergencyContact', userId, { id: '0' });
+	expect(badDelete?.status).toBe(400);
+	expect(badDelete?.data?.errors?.id).toBe('id must be a positive integer');
+	expect(badDelete?.data?.formAction).toBe('delete');
+});
+
+test('profile contact update and delete rethrow not-found HttpErrors', async () => {
+	const owner = makeKitUser({ email: 'ec-http-a@x.c' });
+	const other = makeKitUser({ email: 'ec-http-b@x.c' });
+	const contact = addEmergencyContact(Number(owner.id), { name: 'Owned', email: 'owned@x.c' });
+
+	await expect(
+		postContact('updateEmergencyContact', Number(other.id), { id: String(contact.id), name: 'Hacked' })
+	).rejects.toMatchObject({ status: 404 });
+	await expect(
+		postContact('deleteEmergencyContact', Number(other.id), { id: String(contact.id) })
+	).rejects.toMatchObject({ status: 404 });
+	expect(
+		ctx.kit.selectFrom(emergencyContacts).where(eq(emergencyContacts.id, BigInt(contact.id))).executeSync()[0]!.name
+	).toBe('Owned');
+});
+
+test('profile contact actions rate limit each route per IP', async () => {
+	const u = makeKitUser({ email: 'ec-ip@x.c' });
+	const userId = Number(u.id);
+	const contact = addEmergencyContact(userId, { name: 'Existing', email: 'ex@x.c' });
+
+	for (let i = 0; i < DEFAULT_MAX_ATTEMPTS; i++) {
+		await expect(
+			postContact('addEmergencyContact', userId, { name: `N${i}`, email: 'sam@x.c' })
+		).rejects.toMatchObject({ status: 303 });
+	}
+	const addBlocked = await postContact('addEmergencyContact', userId, { name: 'Overflow', email: 'sam@x.c' });
+	expect(addBlocked?.status).toBe(429);
+	expect(addBlocked?.data?.error).toBe('Too many attempts. Try again later.');
+
+	for (let i = 0; i < DEFAULT_MAX_ATTEMPTS; i++) {
+		await expect(
+			postContact('updateEmergencyContact', userId, { id: String(contact.id), name: `U${i}` })
+		).rejects.toMatchObject({ status: 303 });
+	}
+	const updateBlocked = await postContact('updateEmergencyContact', userId, {
+		id: String(contact.id),
+		name: 'Overflow'
+	});
+	expect(updateBlocked?.status).toBe(429);
+
+	for (let i = 0; i < DEFAULT_MAX_ATTEMPTS; i++) {
+		try {
+			const result = await postContact('deleteEmergencyContact', userId, { id: String(contact.id) });
+			expect(result?.status).not.toBe(429);
+		} catch (e: any) {
+			expect(e.status).not.toBe(429);
+		}
+	}
+	const deleteBlocked = await postContact('deleteEmergencyContact', userId, { id: String(contact.id) });
+	expect(deleteBlocked?.status).toBe(429);
+	expect(deleteBlocked?.data?.error).toBe('Too many attempts. Try again later.');
+});
+
+test('contacts page renders field-level errors', () => {
+	const { body } = render(ContactsPage, {
+		props: {
+			data: { emergencyContacts: [] },
+			form: {
+				error: 'Please fix the highlighted fields.',
+				formAction: 'add',
+				errors: {
+					name: 'name is required',
+					relationship: 'relationship must be at most 100 characters',
+					phone: 'phone must be at most 50 characters',
+					email: 'email must be a valid email address'
+				}
+			}
+		}
+	} as any);
+	expect(body).toContain('class="field-error"');
+	expect(body).toContain('name is required');
+	expect(body).toContain('relationship must be at most 100 characters');
+	expect(body).toContain('phone must be at most 50 characters');
+	expect(body).toContain('email must be a valid email address');
+
+	const src = readFileSync(new URL('../../routes/profile/contacts/+page.svelte', import.meta.url), 'utf8');
+	expect(src).toContain("form?.formAction === 'update'");
+	expect(src).toContain("form?.formAction !== 'update'");
+	expect(src).toContain('class="mt-6 grid gap-3 border-t border-line pt-5 sm:grid-cols-2"');
+});
+
+test('trip people tab source has an owner-only emergency contacts share section', () => {
+	const src = readFileSync(new URL('../../routes/trips/[id]/+page.svelte', import.meta.url), 'utf8');
+	const people = src.slice(src.indexOf("activeTab === 'people'"));
+	const section = people.slice(0, people.indexOf("activeTab === 'notes'"));
+	const peopleTitle = section.indexOf('trip-modern-panel-title">People');
+	const peopleClose = section.indexOf('</section>', peopleTitle);
+	const emergency = section.indexOf('Emergency Contacts');
+	expect(peopleClose).toBeGreaterThan(peopleTitle);
+	expect(emergency).toBeGreaterThan(peopleClose);
+	expect(section).toContain('{#if data.owner === true}');
+	expect(section).toContain('class="trip-modern-panel mt-4"');
+	expect(section).toContain('href="/profile/contacts"');
+	expect(section).toContain('action="?/shareItineraryWithContact"');
+	expect(section).toContain('name="contactId"');
+	expect(section).toContain('Email itinerary');
+	expect(section).toContain('disabled={!contact.email?.trim()}');
+	expect(section).toContain('Add an email address to email this itinerary');
+	expect(section).toContain('badge badge-brand badge-compact');
+	expect(section).toContain('No emergency contacts saved yet.');
+	expect(section).not.toContain('<svg');
 });

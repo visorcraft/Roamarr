@@ -47,18 +47,30 @@
 							<div class="field">
 								<label class="label" for={`ec-name-${contact.id}`}>Name</label>
 								<input id={`ec-name-${contact.id}`} name="name" value={contact.name} class="input" required />
+								{#if form?.formAction === 'update' && (form?.contactId == null || form.contactId === contact.id) && form?.errors?.name}
+									<p class="field-error">{form.errors.name}</p>
+								{/if}
 							</div>
 							<div class="field">
 								<label class="label" for={`ec-rel-${contact.id}`}>Relationship</label>
 								<input id={`ec-rel-${contact.id}`} name="relationship" value={contact.relationship ?? ''} class="input" />
+								{#if form?.formAction === 'update' && (form?.contactId == null || form.contactId === contact.id) && form?.errors?.relationship}
+									<p class="field-error">{form.errors.relationship}</p>
+								{/if}
 							</div>
 							<div class="field">
 								<label class="label" for={`ec-phone-${contact.id}`}>Phone</label>
 								<input id={`ec-phone-${contact.id}`} name="phone" type="tel" value={contact.phone ?? ''} class="input" />
+								{#if form?.formAction === 'update' && (form?.contactId == null || form.contactId === contact.id) && form?.errors?.phone}
+									<p class="field-error">{form.errors.phone}</p>
+								{/if}
 							</div>
 							<div class="field">
 								<label class="label" for={`ec-email-${contact.id}`}>Email</label>
 								<input id={`ec-email-${contact.id}`} name="email" type="email" value={contact.email ?? ''} class="input" />
+								{#if form?.formAction === 'update' && (form?.contactId == null || form.contactId === contact.id) && form?.errors?.email}
+									<p class="field-error">{form.errors.email}</p>
+								{/if}
 							</div>
 							<div class="field sm:col-span-2">
 								<label class="checkbox-label">
@@ -147,18 +159,22 @@
 		<div class="field">
 			<label class="label" for="ec-name">Name</label>
 			<input id="ec-name" name="name" class="input" required />
+			{#if form?.formAction !== 'update' && form?.errors?.name}<p class="field-error">{form.errors.name}</p>{/if}
 		</div>
 		<div class="field">
 			<label class="label" for="ec-relationship">Relationship</label>
 			<input id="ec-relationship" name="relationship" class="input" />
+			{#if form?.formAction !== 'update' && form?.errors?.relationship}<p class="field-error">{form.errors.relationship}</p>{/if}
 		</div>
 		<div class="field">
 			<label class="label" for="ec-phone">Phone</label>
 			<input id="ec-phone" name="phone" type="tel" class="input" />
+			{#if form?.formAction !== 'update' && form?.errors?.phone}<p class="field-error">{form.errors.phone}</p>{/if}
 		</div>
 		<div class="field">
 			<label class="label" for="ec-email">Email</label>
 			<input id="ec-email" name="email" type="email" class="input" />
+			{#if form?.formAction !== 'update' && form?.errors?.email}<p class="field-error">{form.errors.email}</p>{/if}
 		</div>
 		<div class="field sm:col-span-2">
 			<label class="checkbox-label">

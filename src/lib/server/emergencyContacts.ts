@@ -109,6 +109,14 @@ export function checkShareRateLimit(userId: number, tripId: number, contactId: n
 	return entry.count <= SHARE_MAX_ATTEMPTS;
 }
 
+function refundShareRateLimit(userId: number, tripId: number, contactId: number) {
+	const key = `${userId}:${tripId}:${contactId}`;
+	const entry = shareWindow.get(key);
+	if (!entry) return;
+	entry.count -= 1;
+	if (entry.count <= 0) shareWindow.delete(key);
+}
+
 export function resetEmergencyShareRateLimit(userId?: number, tripId?: number, contactId?: number) {
 	if (userId == null && tripId == null && contactId == null) {
 		shareWindow.clear();
@@ -142,28 +150,40 @@ export async function shareItineraryWithContact(
 		throw error(429, 'Please wait before sharing this itinerary again');
 	}
 
-	let token = trip.publicToken;
-	if (!token) {
-		token = randomBytes(24).toString('base64url');
+	const existingToken = trip.publicToken;
+	const token = existingToken ?? randomBytes(24).toString('base64url');
+	const link = `${origin}/share/${encodeURIComponent(token)}`;
+	const email = contact.email.trim();
+	const message = {
+		title: `Itinerary shared: ${trip.name}`,
+		body: `You have been sent an itinerary for "${trip.name}". Open the link below to view the trip details.`,
+		link
+	};
+
+	let sent: boolean;
+	try {
+		sent = await sendMail(email, message, userId);
+	} catch (err) {
+		refundShareRateLimit(userId, tripId, contactId);
+		logAudit(userId, 'emergency_share', 'trip', tripId, { contactId, email, sent: false });
+		throw err;
+	}
+
+	if (!sent) {
+		refundShareRateLimit(userId, tripId, contactId);
+		logAudit(userId, 'emergency_share', 'trip', tripId, { contactId, email, sent: false });
+		return { contact, trip, link: existingToken ? link : null, sent: false as const };
+	}
+
+	if (!existingToken) {
 		tripsRepo.updateTrip(tripId, { publicToken: token });
 	}
 
-	const link = `${origin}/share/${encodeURIComponent(token)}`;
-	const sent = await sendMail(
-		contact.email.trim(),
-		{
-			title: `Itinerary shared: ${trip.name}`,
-			body: `You have been sent an itinerary for "${trip.name}". Open the link below to view the trip details.`,
-			link
-		},
-		userId
-	);
-
-	logAudit(userId, 'emergency_share', 'trip', tripId, {
-		contactId,
-		email: contact.email.trim(),
-		sent
-	});
-
-	return { contact, trip, link, sent };
+	logAudit(userId, 'emergency_share', 'trip', tripId, { contactId, email, sent: true });
+	return {
+		contact,
+		trip: existingToken ? trip : { ...trip, publicToken: token },
+		link,
+		sent: true as const
+	};
 }

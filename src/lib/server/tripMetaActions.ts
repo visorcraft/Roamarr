@@ -190,7 +190,13 @@ export async function shareItineraryWithContactAction(event: RequestEvent) {
 	const { user, tripId, formData } = await withTripAction(event);
 	const contactIdResult = positiveIdFromForm(formData.get('contactId'), 'contactId');
 	if (!contactIdResult.ok) throw error(400, contactIdResult.error);
-	await shareItineraryWithContact(user.id, tripId, contactIdResult.value, event.url.origin);
+	const result = await shareItineraryWithContact(user.id, tripId, contactIdResult.value, event.url.origin);
+	setFlash(
+		event.cookies,
+		result.sent
+			? `Itinerary emailed to ${result.contact.name}.`
+			: 'Email could not be sent because SMTP is not configured.'
+	);
 	throw redirect(303, `/trips/${tripId}`);
 }
 

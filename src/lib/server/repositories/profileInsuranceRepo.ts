@@ -1,11 +1,25 @@
-import { eq, and, ne, desc } from '@visorcraft/mongreldb-kit';
+import type { Transaction } from '@visorcraft/mongreldb/native.js';
+import {
+	eq,
+	and,
+	ne,
+	desc,
+	runSyncTxn,
+	validateRow,
+	toCells,
+	enforceForeignKeys,
+	stageUniqueGuards,
+	stagePkGuard,
+	deleteUniqueGuards
+} from '@visorcraft/mongreldb-kit';
 import { error } from '@sveltejs/kit';
 import { kit } from '../db';
 import { insurancePolicies, emergencyContacts } from '../db/mongrelSchema';
 import { logAudit } from '../audit';
 import { compareRows } from '../sortUtils';
+import { nowIso } from '../tz';
 import type { Row, Insert, Update } from '@visorcraft/mongreldb-kit';
-import { toBigInt, idFromBigInt, optionalBigInt, optionalNumber, optionalFkNumber, nullableText, kitReinsertWithId } from './kitHelpers';
+import { toBigInt, idFromBigInt, optionalBigInt, optionalNumber, optionalFkNumber, nullableText, kitReinsertWithId, getConstraintKit } from './kitHelpers';
 
 // ============================================================================
 // Insurance policies
@@ -301,7 +315,7 @@ function toKitEmergencyContactInput(
 
 
 
-function clearOtherPrimaryEmergencyContact(userId: number, exceptId?: number) {
+function clearOtherPrimaryInTxn(txn: Transaction, userId: number, exceptId?: number) {
 	const conditions = [
 		eq(emergencyContacts.user_id, toBigInt(userId)),
 		eq(emergencyContacts.is_primary, true)
@@ -309,12 +323,18 @@ function clearOtherPrimaryEmergencyContact(userId: number, exceptId?: number) {
 	if (exceptId != null) {
 		conditions.push(ne(emergencyContacts.id, toBigInt(exceptId)));
 	}
-	kit
-		.updateTable(emergencyContacts)
-		.set({ is_primary: false })
+	const rows = kit
+		.selectFrom(emergencyContacts)
 		.where(and(...conditions))
 		.executeSync();
-
+	for (const row of rows) {
+		const rowJs = kit.nativeDb.table(emergencyContacts.name).getByPkInt64(row.id as bigint);
+		if (!rowJs) throw new Error('Emergency contact row missing during primary clear');
+		const updatedRow = { ...row, is_primary: false };
+		validateRow(emergencyContacts, updatedRow);
+		txn.delete(emergencyContacts.name, rowJs.rowId);
+		txn.put(emergencyContacts.name, toCells(emergencyContacts, updatedRow));
+	}
 }
 
 export function listEmergencyContacts(userId: number): EmergencyContact[] {
@@ -350,14 +370,27 @@ export function createEmergencyContact(
 	const name = input.name.trim();
 	if (!name) throw error(400, 'Name is required');
 	const isPrimary = input.isPrimary ?? false;
-	if (isPrimary) clearOtherPrimaryEmergencyContact(userId);
-	const row = kit
-		.insertInto(emergencyContacts)
-		.values({
-			user_id: toBigInt(userId),
-			...toKitEmergencyContactInput({ ...input, name })
-		} as Insert<typeof emergencyContacts>)
-		.executeSync();
+	const id = kit.reserveAutoIncSync(emergencyContacts.name)!;
+	const fields = toKitEmergencyContactInput({ ...input, name, isPrimary });
+	const row: Row<typeof emergencyContacts> = {
+		id,
+		user_id: toBigInt(userId),
+		name,
+		relationship: fields.relationship ?? null,
+		phone: fields.phone ?? null,
+		email: fields.email ?? null,
+		is_primary: isPrimary,
+		created_at: nowIso()
+	};
+	const ck = getConstraintKit();
+	runSyncTxn(kit, (txn) => {
+		if (isPrimary) clearOtherPrimaryInTxn(txn, userId);
+		validateRow(emergencyContacts, row);
+		enforceForeignKeys(ck, txn, emergencyContacts, row);
+		stageUniqueGuards(ck, txn, emergencyContacts, row, id);
+		stagePkGuard(ck, txn, emergencyContacts, id, true);
+		txn.put(emergencyContacts.name, toCells(emergencyContacts, row));
+	});
 	logAudit(userId, 'emergency_contact_create', 'emergency_contact', idFromBigInt(row.id), {
 		name,
 		isPrimary
@@ -369,26 +402,33 @@ export function updateEmergencyContact(
 	id: number,
 	userId: number,
 	input: EmergencyContactInput
-): EmergencyContact | null {
-	const existing = getEmergencyContactById(id, userId);
-	if (!existing) throw error(404, 'Not found');
+): EmergencyContact {
+	const existingRow = kit
+		.selectFrom(emergencyContacts)
+		.where(
+			and(eq(emergencyContacts.id, toBigInt(id)), eq(emergencyContacts.user_id, toBigInt(userId)))
+		)
+		.executeSync()[0];
+	if (!existingRow) throw error(404, 'Not found');
 	const name = input.name.trim();
 	if (!name) throw error(400, 'Name is required');
 	const isPrimary = input.isPrimary ?? false;
-	if (isPrimary) clearOtherPrimaryEmergencyContact(userId, id);
-	const rows = kit
-		.updateTable(emergencyContacts)
-		.set(toKitEmergencyContactInput({ ...input, name }))
-		.where(
-			and(
-				eq(emergencyContacts.id, toBigInt(id)),
-				eq(emergencyContacts.user_id, toBigInt(userId))
-			)
-		)
-		.executeSync();
-	const updated = rows[0] ? toEmergencyContact(rows[0]) : null;
+	const ck = getConstraintKit();
+	let nextRow: Row<typeof emergencyContacts> = existingRow;
+	runSyncTxn(kit, (txn) => {
+		const existingNative = kit.nativeDb.table(emergencyContacts.name).getByPkInt64(toBigInt(id));
+		if (!existingNative) throw error(404, 'Not found');
+		if (isPrimary) clearOtherPrimaryInTxn(txn, userId, id);
+		nextRow = { ...existingRow, ...toKitEmergencyContactInput({ ...input, name }) };
+		validateRow(emergencyContacts, nextRow);
+		enforceForeignKeys(ck, txn, emergencyContacts, nextRow);
+		deleteUniqueGuards(ck, txn, emergencyContacts, toBigInt(id));
+		txn.delete(emergencyContacts.name, existingNative.rowId);
+		txn.put(emergencyContacts.name, toCells(emergencyContacts, nextRow));
+		stageUniqueGuards(ck, txn, emergencyContacts, nextRow, toBigInt(id));
+	});
 	logAudit(userId, 'emergency_contact_update', 'emergency_contact', id, { name, isPrimary });
-	return updated;
+	return toEmergencyContact(nextRow);
 }
 
 export function deleteEmergencyContact(id: number, userId: number): bigint {

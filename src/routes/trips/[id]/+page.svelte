@@ -1019,6 +1019,50 @@
 					</form>
 				{/if}
 			</section>
+			{#if data.owner === true}
+				<section class="trip-modern-panel mt-4">
+					<div class="trip-modern-panel-head">
+						<div>
+							<h2 class="trip-modern-panel-title">Emergency Contacts</h2>
+							<p class="trip-modern-panel-muted text-sm">People to reach if something goes wrong on this trip.</p>
+						</div>
+						<a href="/profile/contacts" class="link text-sm">Manage contacts</a>
+					</div>
+					{#if data.emergencyContacts?.length}
+						<ul class="trip-modern-list">
+							{#each data.emergencyContacts as contact (contact.id)}
+								<li class="trip-modern-list-row">
+									<div class="min-w-0">
+										<p class="flex flex-wrap items-center gap-2">
+											<strong>{contact.name}</strong>
+											{#if contact.isPrimary}<span class="badge badge-brand badge-compact">Primary</span>{/if}
+										</p>
+										{#if contact.relationship}<p class="trip-modern-panel-muted text-sm">{contact.relationship}</p>{/if}
+										{#if contact.phone || contact.email}
+											<p class="trip-modern-panel-muted text-sm">
+												{#if contact.phone}{contact.phone}{/if}
+												{#if contact.phone && contact.email}<span class="mx-1">·</span>{/if}
+												{#if contact.email}{contact.email}{/if}
+											</p>
+										{/if}
+									</div>
+									<form method="POST" action="?/shareItineraryWithContact">
+										<input type="hidden" name="contactId" value={contact.id} />
+										<button
+											type="submit"
+											class="btn btn-secondary btn-sm shrink-0"
+											disabled={!contact.email?.trim()}
+											title={contact.email?.trim() ? undefined : 'Add an email address to email this itinerary'}
+										>Email itinerary</button>
+									</form>
+								</li>
+							{/each}
+						</ul>
+					{:else}
+						<p class="trip-modern-empty">No emergency contacts saved yet.</p>
+					{/if}
+				</section>
+			{/if}
 		{:else if activeTab === 'notes'}
 			<section class="trip-modern-panel">
 				<div class="trip-modern-panel-head"><h2 class="trip-modern-panel-title">Notes & activity</h2></div>

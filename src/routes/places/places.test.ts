@@ -47,7 +47,7 @@ afterAll(() => {
 	ctx.close();
 });
 
-import { load, actions, safePlacesRedirect } from './+page.server';
+import { load, actions, _safePlacesRedirect } from './+page.server';
 import { places, placeCategories, placeLinks, galleryImages, attachments, auditLogs, users, geonamesCities } from '$lib/server/db/mongrelSchema';
 import { eq as kitEq } from '@visorcraft/mongreldb-kit';
 import { updateSettings } from '$lib/server/settings';
@@ -961,11 +961,11 @@ test('savePlace fail(400) returns action, errors, and submitted values for a mis
 	expect(ctx.kit.selectFrom(places).executeSync()[0]!.name).toBe('Tower');
 });
 
-test('safePlacesRedirect keeps places queries and rejects off-site targets', () => {
-	expect(safePlacesRedirect(FILTERED_PLACES)).toBe(FILTERED_PLACES);
-	expect(safePlacesRedirect(`${FILTERED_PLACES}#map`)).toBe(`${FILTERED_PLACES}#map`);
-	expect(safePlacesRedirect(null)).toBe('/places');
-	expect(safePlacesRedirect(undefined)).toBe('/places');
+test('_safePlacesRedirect keeps places queries and rejects off-site targets', () => {
+	expect(_safePlacesRedirect(FILTERED_PLACES)).toBe(FILTERED_PLACES);
+	expect(_safePlacesRedirect(`${FILTERED_PLACES}#map`)).toBe(`${FILTERED_PLACES}#map`);
+	expect(_safePlacesRedirect(null)).toBe('/places');
+	expect(_safePlacesRedirect(undefined)).toBe('/places');
 	for (const bad of [
 		'https://evil.com',
 		'//evil.com',
@@ -977,7 +977,7 @@ test('safePlacesRedirect keeps places queries and rejects off-site targets', () 
 		'',
 		'/places?q=a b'
 	]) {
-		expect(safePlacesRedirect(bad)).toBe('/places');
+		expect(_safePlacesRedirect(bad)).toBe('/places');
 	}
 });
 

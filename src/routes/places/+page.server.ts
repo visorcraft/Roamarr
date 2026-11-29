@@ -55,7 +55,7 @@ const DOT_SEGMENT = /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i;
 type HydratedCity = { countryCode: string; name: string; lat: number; lng: number };
 
 /** Same-origin `/places` target. Anything else, including dot segments, becomes `/places`. */
-export function safePlacesRedirect(raw: FormDataEntryValue | null | undefined): string {
+export function _safePlacesRedirect(raw: FormDataEntryValue | null | undefined): string {
 	if (typeof raw !== 'string' || raw.length === 0 || /\s/.test(raw)) return '/places';
 	const next = safeNextPath(raw);
 	if (!next) return '/places';
@@ -73,7 +73,7 @@ export function safePlacesRedirect(raw: FormDataEntryValue | null | undefined): 
 }
 
 function placesReturnTarget(raw: FormDataEntryValue | null | undefined, dropCategoryId?: number): string {
-	const target = safePlacesRedirect(raw);
+	const target = _safePlacesRedirect(raw);
 	if (dropCategoryId == null) return target;
 	const url = new URL(target, PLACES_REDIRECT_ORIGIN);
 	if (url.searchParams.get('category') !== String(dropCategoryId)) return target;

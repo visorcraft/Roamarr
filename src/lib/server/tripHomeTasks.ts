@@ -27,7 +27,11 @@ export function addHomeTask(
 	v.date(input.dueDate, 'dueDate');
 	if (!v.ok()) throw error(400, v.failMessage());
 
-	const task = repoCreateHomeTask({ tripId, text: input.text, dueDate: input.dueDate ?? null });
+	const task = repoCreateHomeTask({
+		tripId,
+		text: input.text.trim(),
+		dueDate: input.dueDate?.trim() || null
+	});
 	logAudit(userId, auditAction, 'trip_home_task', task.id, { tripId });
 	return task;
 }
@@ -50,27 +54,36 @@ export function deleteHomeTask(userId: number, tripId: number, taskId: number) {
 	logAudit(userId, 'delete', 'trip_home_task', taskId, { tripId });
 }
 
+const PREP_TAB = (tripId: number) => `/trips/${tripId}?tab=prep#prep`;
+
 export async function addHomeTaskAction(event: RequestEvent) {
 	const { user, tripId, formData } = await withTripAction(event);
+	requireEditableTrip(user.id, tripId);
 	const text = String(formData.get('text') || '');
 	const dueDateRaw = formData.get('dueDate');
 	const dueDate = typeof dueDateRaw === 'string' && dueDateRaw ? dueDateRaw : null;
+	const v = new Validator();
+	v.requiredString(text, 'text', { max: 200 });
+	v.date(dueDate, 'dueDate');
+	if (!v.ok()) return fail(400, { error: v.failMessage(), errors: v.errors });
 	addHomeTask(user.id, tripId, { text, dueDate });
-	throw redirect(303, `/trips/${tripId}`);
+	throw redirect(303, PREP_TAB(tripId));
 }
 
 export async function toggleHomeTaskAction(event: RequestEvent) {
 	const { user, tripId, formData } = await withTripAction(event);
+	requireEditableTrip(user.id, tripId);
 	const taskIdResult = positiveIdFromForm(formData.get('taskId'), 'taskId');
 	if (!taskIdResult.ok) return fail(400, { error: taskIdResult.error });
 	toggleHomeTask(user.id, tripId, taskIdResult.value);
-	throw redirect(303, `/trips/${tripId}`);
+	throw redirect(303, PREP_TAB(tripId));
 }
 
 export async function deleteHomeTaskAction(event: RequestEvent) {
 	const { user, tripId, formData } = await withTripAction(event);
+	requireEditableTrip(user.id, tripId);
 	const taskIdResult = positiveIdFromForm(formData.get('taskId'), 'taskId');
 	if (!taskIdResult.ok) return fail(400, { error: taskIdResult.error });
 	deleteHomeTask(user.id, tripId, taskIdResult.value);
-	throw redirect(303, `/trips/${tripId}`);
+	throw redirect(303, PREP_TAB(tripId));
 }

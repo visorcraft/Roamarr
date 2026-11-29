@@ -9,7 +9,7 @@ import {
 	setAllChecklistItems
 } from '$lib/server/tripChecklists';
 import { addExpense, deleteExpense } from '$lib/server/tripExpenses';
-import { setAttendee } from '$lib/server/segmentAttendees';
+import { setAttendee, removeAttendee } from '$lib/server/segmentAttendees';
 import { addJournalEntry, updateJournalEntry, deleteJournalEntry } from '$lib/server/tripJournal';
 import { setDayNoteAction, deleteDayNoteAction } from '$lib/server/tripDayNotes';
 import { addDocumentLink, deleteDocumentLink } from '$lib/server/tripDocumentLinks';
@@ -106,6 +106,7 @@ export const actions: Actions = {
 	addExpense,
 	deleteExpense,
 	setAttendee,
+	removeAttendee,
 	addJournalEntry,
 	updateJournalEntry,
 	deleteJournalEntry,

@@ -1,4 +1,4 @@
-import { error, redirect, type RequestEvent } from '@sveltejs/kit';
+import { error, fail, redirect, type RequestEvent } from '@sveltejs/kit';
 import {
 	listAttendeesForSegment as listAttendeesForSegmentRepo,
 	listAttendeesForSegments as listAttendeesForSegmentsRepo,
@@ -10,6 +10,8 @@ import { getCompanionTripId } from './tripCompanions';
 import { withTripAction } from './actions';
 import { requireEditableTrip } from './ownership';
 import { logAudit } from './audit';
+import { publishTripChanged } from './eventBus';
+import { positiveIdFromForm } from './validation';
 import { SEGMENT_ATTENDEE_STATUSES, type SegmentAttendeeStatus, type CompanionCategory } from './db/mongrelSchema';
 
 type AttendeeRow = {
@@ -52,6 +54,7 @@ export function upsertAttendee(
 	upsertAttendeeRepo(segmentId, companionId, status);
 
 	logAudit(userId, 'set_attendee_status', 'segment', segmentId, { tripId, companionId, status });
+	publishTripChanged(tripId);
 }
 
 export function deleteAttendee(
@@ -66,20 +69,30 @@ export function deleteAttendee(
 	removeAttendeeBySegmentAndCompanion(segmentId, companionId);
 
 	logAudit(userId, 'remove_attendee', 'segment', segmentId, { tripId, companionId });
+	publishTripChanged(tripId);
 }
 
 export async function setAttendee(event: RequestEvent) {
 	const { user: u, tripId, formData: f } = await withTripAction(event);
-	const segmentId = Number(f.get('segmentId'));
-	const companionId = Number(f.get('companionId'));
+	const segmentId = positiveIdFromForm(f.get('segmentId'), 'segmentId');
+	if (!segmentId.ok) return fail(400, { error: segmentId.error });
+	const companionId = positiveIdFromForm(f.get('companionId'), 'companionId');
+	if (!companionId.ok) return fail(400, { error: companionId.error });
 	const status = String(f.get('status') || '');
-
-	if (!Number.isFinite(segmentId) || segmentId <= 0) throw error(400, 'Invalid segment');
-	if (!Number.isFinite(companionId) || companionId <= 0) throw error(400, 'Invalid companion');
 	if (!SEGMENT_ATTENDEE_STATUSES.includes(status as SegmentAttendeeStatus)) {
-		throw error(400, 'Invalid status');
+		return fail(400, { error: 'Invalid status' });
 	}
 
-	upsertAttendee(u.id, tripId, segmentId, companionId, status as SegmentAttendeeStatus);
+	upsertAttendee(u.id, tripId, segmentId.value, companionId.value, status as SegmentAttendeeStatus);
+	throw redirect(303, `/trips/${tripId}`);
+}
+
+export async function removeAttendee(event: RequestEvent) {
+	const { user: u, tripId, formData: f } = await withTripAction(event);
+	const segmentId = positiveIdFromForm(f.get('segmentId'), 'segmentId');
+	if (!segmentId.ok) return fail(400, { error: segmentId.error });
+	const companionId = positiveIdFromForm(f.get('companionId'), 'companionId');
+	if (!companionId.ok) return fail(400, { error: companionId.error });
+	deleteAttendee(u.id, tripId, segmentId.value, companionId.value);
 	throw redirect(303, `/trips/${tripId}`);
 }

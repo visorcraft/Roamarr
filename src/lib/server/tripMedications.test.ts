@@ -7,7 +7,7 @@ vi.mock('./db', async () => {
 	return ctx;
 });
 
-import { addMedication, deleteMedication, listMedications } from './tripMedications';
+import { addMedication, addMedicationAction, deleteMedication, deleteMedicationAction, listMedications } from './tripMedications';
 import { tripMedications, tripCompanions, trips, users } from './db/mongrelSchema';
 import { eq } from '@visorcraft/mongreldb-kit';
 import {
@@ -83,4 +83,103 @@ test('non-editor cannot mutate medications', () => {
 	const med = addMedication(u.id, t.id, { name: 'A' });
 	expect(() => addMedication(other.id, t.id, { name: 'B' })).toThrow();
 	expect(() => deleteMedication(other.id, t.id, med.id)).toThrow();
+});
+
+test('addMedication stores blank optional strings as null', () => {
+	const { u, t } = seed();
+	const med = addMedication(u.id, t.id, {
+		name: '  Ibuprofen  ',
+		dosage: '   ',
+		schedule: '',
+		startsAt: ' ',
+		endsAt: '',
+		notes: '  '
+	});
+	expect(med.name).toBe('Ibuprofen');
+	expect(med.dosage).toBeNull();
+	expect(med.schedule).toBeNull();
+	expect(med.startsAt).toBeNull();
+	expect(med.endsAt).toBeNull();
+	expect(med.notes).toBeNull();
+});
+
+test('addMedication rejects an end before the start, including wall time in a profile zone', () => {
+	const { u, t } = seed();
+	expect(() =>
+		addMedication(u.id, t.id, {
+			name: 'X',
+			startsAt: '2026-07-10T10:00:00Z',
+			endsAt: '2026-07-10T09:00:00Z'
+		})
+	).toThrowError(expect.objectContaining({ status: 400 }));
+	expect(() =>
+		addMedication(
+			u.id,
+			t.id,
+			{ name: 'X', startsAt: '2026-07-10T09:00', endsAt: '2026-07-10T08:00' },
+			'America/Chicago'
+		)
+	).toThrowError(expect.objectContaining({ status: 400 }));
+	const same = addMedication(u.id, t.id, {
+		name: 'Y',
+		startsAt: '2026-07-10T10:00:00Z',
+		endsAt: '2026-07-10T10:00:00Z'
+	});
+	expect(same.endsAt).toBe('2026-07-10T10:00:00Z');
+});
+
+function formEvent(user: { id: number; timezone?: string }, tripId: number, body: FormData) {
+	return {
+		locals: { user },
+		params: { id: String(tripId) },
+		request: new Request(`http://localhost/trips/${tripId}`, { method: 'POST', body })
+	} as never;
+}
+
+test('addMedicationAction returns fail(400) for invalid input and redirects to the prep tab', async () => {
+	const { u, t, c } = seed();
+	const blank = new FormData();
+	blank.set('name', ' ');
+	const invalid = await addMedicationAction(formEvent(u, t.id, blank));
+	expect(invalid).toMatchObject({ status: 400, data: { error: expect.any(String), errors: { name: expect.any(String) } } });
+
+	const inverted = new FormData();
+	inverted.set('name', 'Claritin');
+	inverted.set('startsAt', '2026-07-10T09:00');
+	inverted.set('endsAt', '2026-07-10T08:00');
+	const chicago = { ...u, timezone: 'America/Chicago' };
+	const order = await addMedicationAction(formEvent(chicago, t.id, inverted));
+	expect(order).toMatchObject({
+		status: 400,
+		data: { errors: { endsAt: 'endsAt must be on or after startsAt' } }
+	});
+
+	const stranger = new FormData();
+	stranger.set('name', 'Claritin');
+	stranger.set('companionId', '999');
+	const missing = await addMedicationAction(formEvent(u, t.id, stranger));
+	expect(missing).toMatchObject({ status: 400, data: { errors: { companionId: expect.any(String) } } });
+
+	const ok = new FormData();
+	ok.set('name', 'Claritin');
+	ok.set('companionId', String(c.id));
+	ok.set('dosage', ' ');
+	ok.set('startsAt', '2026-07-10T09:00');
+	ok.set('notes', ' ');
+	await expect(addMedicationAction(formEvent(chicago, t.id, ok))).rejects.toMatchObject({
+		status: 303,
+		location: `/trips/${t.id}?tab=prep#prep`
+	});
+	const rows = listMedications(t.id);
+	expect(rows).toHaveLength(1);
+	expect(rows[0].dosage).toBeNull();
+	expect(rows[0].notes).toBeNull();
+	expect(rows[0].startsAt).toBe('2026-07-10T14:00:00.000Z');
+
+	const remove = new FormData();
+	remove.set('medicationId', String(rows[0].id));
+	await expect(deleteMedicationAction(formEvent(u, t.id, remove))).rejects.toMatchObject({
+		status: 303,
+		location: `/trips/${t.id}?tab=prep#prep`
+	});
 });

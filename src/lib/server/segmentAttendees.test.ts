@@ -16,8 +16,11 @@ import {
 	listAttendeesForSegment,
 	listAttendeesForSegments,
 	upsertAttendee,
-	deleteAttendee
+	deleteAttendee,
+	setAttendee,
+	removeAttendee
 } from './segmentAttendees';
+import { currentTripRev } from './eventBus';
 import { auditLogs } from './db/mongrelSchema';
 
 function expectHttpError(fn: () => void, status: number) {
@@ -123,4 +126,70 @@ test('deleting non-existing attendee is idempotent', () => {
 	const c = makeCompanion(kit, t.id, { name: 'E' });
 
 	expect(() => deleteAttendee(u.id, t.id, s.id, c.id)).not.toThrow();
+});
+
+function formEvent(user: { id: number }, tripId: number, body: FormData) {
+	return {
+		locals: { user },
+		params: { id: String(tripId) },
+		request: new Request(`http://localhost/trips/${tripId}`, { method: 'POST', body })
+	} as never;
+}
+
+test('setAttendee and removeAttendee validate positive ids, fail(400), redirect, and publish', async () => {
+	const u = makeUser(kit, { email: 'act@x.c', passwordHash: 'x', displayName: 'Act' });
+	const t = makeTrip(kit, u.id, { name: 'TA' });
+	const s = makeSegment(kit, t.id, { type: 'flight', title: 'F', startAt: '2026-08-01T10:00:00Z', startTz: 'UTC' });
+	const c = makeCompanion(kit, t.id, { name: 'Pat' });
+
+	const badSegment = new FormData();
+	badSegment.set('segmentId', '0');
+	badSegment.set('companionId', String(c.id));
+	badSegment.set('status', 'going');
+	const segmentResult = await setAttendee(formEvent(u, t.id, badSegment));
+	expect(segmentResult).toMatchObject({ status: 400, data: { error: expect.stringContaining('segmentId') } });
+
+	const fraction = new FormData();
+	fraction.set('segmentId', String(s.id));
+	fraction.set('companionId', '1.5');
+	fraction.set('status', 'going');
+	const fractionResult = await setAttendee(formEvent(u, t.id, fraction));
+	expect(fractionResult).toMatchObject({ status: 400, data: { error: expect.stringContaining('companionId') } });
+
+	const badStatus = new FormData();
+	badStatus.set('segmentId', String(s.id));
+	badStatus.set('companionId', String(c.id));
+	badStatus.set('status', 'flying');
+	const statusResult = await setAttendee(formEvent(u, t.id, badStatus));
+	expect(statusResult).toMatchObject({ status: 400, data: { error: 'Invalid status' } });
+	expect(listAttendeesForSegment(s.id)).toHaveLength(0);
+
+	const before = currentTripRev(t.id);
+	const ok = new FormData();
+	ok.set('segmentId', String(s.id));
+	ok.set('companionId', String(c.id));
+	ok.set('status', 'maybe');
+	await expect(setAttendee(formEvent(u, t.id, ok))).rejects.toMatchObject({
+		status: 303,
+		location: `/trips/${t.id}`
+	});
+	expect(listAttendeesForSegment(s.id)[0].status).toBe('maybe');
+	expect(currentTripRev(t.id)).toBe(before + 1);
+
+	const badRemove = new FormData();
+	badRemove.set('segmentId', '-3');
+	badRemove.set('companionId', String(c.id));
+	const removeResult = await removeAttendee(formEvent(u, t.id, badRemove));
+	expect(removeResult).toMatchObject({ status: 400, data: { error: expect.stringContaining('segmentId') } });
+	expect(listAttendeesForSegment(s.id)).toHaveLength(1);
+
+	const remove = new FormData();
+	remove.set('segmentId', String(s.id));
+	remove.set('companionId', String(c.id));
+	await expect(removeAttendee(formEvent(u, t.id, remove))).rejects.toMatchObject({
+		status: 303,
+		location: `/trips/${t.id}`
+	});
+	expect(listAttendeesForSegment(s.id)).toHaveLength(0);
+	expect(currentTripRev(t.id)).toBe(before + 2);
 });

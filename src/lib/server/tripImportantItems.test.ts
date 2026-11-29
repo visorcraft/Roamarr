@@ -7,7 +7,13 @@ vi.mock('./db', async () => {
 	return ctx;
 });
 
-import { addImportantItem, deleteImportantItem, listImportantItems } from './tripImportantItems';
+import {
+	addImportantItem,
+	addImportantItemAction,
+	deleteImportantItem,
+	deleteImportantItemAction,
+	listImportantItems
+} from './tripImportantItems';
 import { tripImportantItems, tripCompanions, trips, users } from './db/mongrelSchema';
 import { eq } from '@visorcraft/mongreldb-kit';
 import {
@@ -81,4 +87,62 @@ test('non-editor cannot mutate important items', () => {
 	const item = addImportantItem(u.id, t.id, { name: 'A' });
 	expect(() => addImportantItem(other.id, t.id, { name: 'B' })).toThrow();
 	expect(() => deleteImportantItem(other.id, t.id, item.id)).toThrow();
+});
+
+test('addImportantItem stores blank optional strings as null', () => {
+	const { u, t } = seed();
+	const item = addImportantItem(u.id, t.id, {
+		name: '  Phone  ',
+		serialNumber: '  ',
+		trackerId: '',
+		notes: '   '
+	});
+	expect(item.name).toBe('Phone');
+	expect(item.serialNumber).toBeNull();
+	expect(item.trackerId).toBeNull();
+	expect(item.notes).toBeNull();
+});
+
+function formEvent(user: { id: number }, tripId: number, body: FormData) {
+	return {
+		locals: { user },
+		params: { id: String(tripId) },
+		request: new Request(`http://localhost/trips/${tripId}`, { method: 'POST', body })
+	} as never;
+}
+
+test('addImportantItemAction returns fail(400) for invalid input and redirects to the prep tab', async () => {
+	const { u, t, c } = seed();
+	const blank = new FormData();
+	blank.set('name', ' ');
+	const invalid = await addImportantItemAction(formEvent(u, t.id, blank));
+	expect(invalid).toMatchObject({ status: 400, data: { error: expect.any(String), errors: { name: expect.any(String) } } });
+
+	const stranger = new FormData();
+	stranger.set('name', 'Keys');
+	stranger.set('companionId', '999');
+	const missing = await addImportantItemAction(formEvent(u, t.id, stranger));
+	expect(missing).toMatchObject({ status: 400, data: { errors: { companionId: expect.any(String) } } });
+
+	const ok = new FormData();
+	ok.set('name', 'Passport');
+	ok.set('companionId', String(c.id));
+	ok.set('serialNumber', ' ');
+	ok.set('trackerId', '');
+	ok.set('notes', '  ');
+	await expect(addImportantItemAction(formEvent(u, t.id, ok))).rejects.toMatchObject({
+		status: 303,
+		location: `/trips/${t.id}?tab=prep#prep`
+	});
+	const rows = listImportantItems(t.id);
+	expect(rows).toHaveLength(1);
+	expect(rows[0].serialNumber).toBeNull();
+	expect(rows[0].notes).toBeNull();
+
+	const remove = new FormData();
+	remove.set('itemId', String(rows[0].id));
+	await expect(deleteImportantItemAction(formEvent(u, t.id, remove))).rejects.toMatchObject({
+		status: 303,
+		location: `/trips/${t.id}?tab=prep#prep`
+	});
 });

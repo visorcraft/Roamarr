@@ -8,6 +8,7 @@ import {
 	posterInitials,
 	segmentLocalDateTime,
 	groupSegmentsByDay,
+	MAX_EMPTY_TRIP_SPAN_DAYS,
 	untimedCoordSegments,
 	dayCanOptimize,
 	dayDirectionsUrl
@@ -189,6 +190,65 @@ describe('groupSegmentsByDay', () => {
 			false
 		);
 		expect(groups.map((g) => g.key)).toEqual(['2026-06-02', '2026-06-01']);
+	});
+
+	test('seeds inclusive trip dates and note-only days, including outside the range', () => {
+		const groups = groupSegmentsByDay(
+			[segment({ startAt: '2026-06-02T10:00:00.000Z', startTz: 'UTC', title: 'Planned' })],
+			true,
+			{
+				tripRange: { startDate: '2026-06-01', endDate: '2026-06-03' },
+				extraDates: ['2026-06-05', 'not-a-date', '2026-02-31']
+			}
+		);
+		expect(groups.map((g) => g.key)).toEqual(['2026-06-01', '2026-06-02', '2026-06-03', '2026-06-05']);
+		expect(groups[0].segments).toEqual([]);
+		expect(groups[0].label).toBe('June 1, 2026');
+		expect(groups[1].segments[0].title).toBe('Planned');
+		expect(groups[3].segments).toEqual([]);
+	});
+
+	test('keeps note-only days when the trip has no dates', () => {
+		const groups = groupSegmentsByDay([], true, {
+			tripRange: { startDate: null, endDate: null },
+			extraDates: ['2026-08-02', '2026-08-01']
+		});
+		expect(groups.map((g) => g.key)).toEqual(['2026-08-01', '2026-08-02']);
+		expect(groups.every((g) => g.segments.length === 0)).toBe(true);
+	});
+
+	test('ignores a reversed or oversized trip range but still keeps extra dates', () => {
+		const reversed = groupSegmentsByDay([], true, {
+			tripRange: { startDate: '2026-06-10', endDate: '2026-06-01' },
+			extraDates: ['2026-01-15']
+		});
+		expect(reversed.map((g) => g.key)).toEqual(['2026-01-15']);
+
+		const start = '2026-01-01';
+		const end = DateTime.fromISO(start).plus({ days: MAX_EMPTY_TRIP_SPAN_DAYS }).toISODate()!;
+		const oversized = groupSegmentsByDay([], true, {
+			tripRange: { startDate: start, endDate: end },
+			extraDates: ['2026-12-25']
+		});
+		expect(oversized.map((g) => g.key)).toEqual(['2026-12-25']);
+	});
+
+	test('orders seeded days with the unscheduled bucket', () => {
+		const segments = [
+			segment({ startAt: null, title: 'Loose' }),
+			segment({ startAt: '2026-06-02T10:00:00.000Z', startTz: 'UTC', title: 'Later' })
+		];
+		const options = { tripRange: { startDate: '2026-06-01', endDate: '2026-06-02' } };
+		expect(groupSegmentsByDay(segments, true, options).map((g) => g.key)).toEqual([
+			'unscheduled',
+			'2026-06-01',
+			'2026-06-02'
+		]);
+		expect(groupSegmentsByDay(segments, false, options).map((g) => g.key)).toEqual([
+			'2026-06-02',
+			'2026-06-01',
+			'unscheduled'
+		]);
 	});
 });
 

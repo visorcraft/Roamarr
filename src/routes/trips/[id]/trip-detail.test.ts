@@ -52,6 +52,8 @@ import * as usersRepo from '$lib/server/repositories/usersRepo';
 import * as tripsRepo from '$lib/server/repositories/tripsRepo';
 import { upsertCustomReminder } from '$lib/server/reminders';
 import { setDayNote } from '$lib/server/tripDayNotes';
+import { addHomeTask } from '$lib/server/tripHomeTasks';
+import { upsertAttendee } from '$lib/server/segmentAttendees';
 import { tripDayNotes } from '$lib/server/db/mongrelSchema';
 import { eq } from '@visorcraft/mongreldb-kit';
 
@@ -574,7 +576,7 @@ test('addHomeTask action creates a task and redirects', async () => {
 	f.set('dueDate', '2026-07-01');
 	await expect(actions.addHomeTask(formEvent(u, t.id, f))).rejects.toMatchObject({
 		status: 303,
-		location: `/trips/${t.id}`
+		location: `/trips/${t.id}?tab=prep#prep`
 	});
 
 	expect(kit.selectFrom(tripHomeTasks).where(eq(tripHomeTasks.trip_id, BigInt(t.id))).executeSync()).toHaveLength(1);
@@ -589,7 +591,7 @@ test('addMedication action creates a schedule and redirects', async () => {
 	f.set('dosage', '5mg');
 	await expect(actions.addMedication(formEvent(u, t.id, f))).rejects.toMatchObject({
 		status: 303,
-		location: `/trips/${t.id}`
+		location: `/trips/${t.id}?tab=prep#prep`
 	});
 
 	expect(kit.selectFrom(tripMedications).where(eq(tripMedications.trip_id, BigInt(t.id))).executeSync()).toHaveLength(1);
@@ -605,7 +607,7 @@ test('addEntryRequirement action creates a requirement and redirects', async () 
 	f.set('status', 'in_progress');
 	await expect(actions.addEntryRequirement(formEvent(u, t.id, f))).rejects.toMatchObject({
 		status: 303,
-		location: `/trips/${t.id}`
+		location: `/trips/${t.id}?tab=prep#prep`
 	});
 
 	const rows = kit.selectFrom(tripEntryRequirements).where(eq(tripEntryRequirements.trip_id, BigInt(t.id))).executeSync();
@@ -622,12 +624,103 @@ test('addImportantItem action creates an item and redirects', async () => {
 	f.set('serialNumber', 'ABC123');
 	await expect(actions.addImportantItem(formEvent(u, t.id, f))).rejects.toMatchObject({
 		status: 303,
-		location: `/trips/${t.id}`
+		location: `/trips/${t.id}?tab=prep#prep`
 	});
 
 	const rows = kit.selectFrom(tripImportantItems).where(eq(tripImportantItems.trip_id, BigInt(t.id))).executeSync();
 	expect(rows).toHaveLength(1);
 	expect(rows[0].serial_number).toBe('ABC123');
+});
+
+test('prep actions return inline validation failures', async () => {
+	const u = makeUser(kit, { email: 'prep-400@x.c', passwordHash: 'x', displayName: 'U' });
+	const t = makeTrip(kit, u.id, { name: 'T' });
+
+	const home = new FormData();
+	home.set('text', ' ');
+	expect(await actions.addHomeTask(formEvent(u, t.id, home))).toMatchObject({
+		status: 400,
+		data: { errors: { text: expect.any(String) } }
+	});
+
+	const medication = new FormData();
+	medication.set('name', 'Claritin');
+	medication.set('startsAt', 'not-a-time');
+	expect(await actions.addMedication(formEvent(u, t.id, medication))).toMatchObject({
+		status: 400,
+		data: { errors: { startsAt: expect.any(String) } }
+	});
+
+	const requirement = new FormData();
+	requirement.set('country', 'Japan');
+	requirement.set('requirementType', 'nope');
+	expect(await actions.addEntryRequirement(formEvent(u, t.id, requirement))).toMatchObject({
+		status: 400,
+		data: { errors: { requirementType: expect.any(String) } }
+	});
+
+	const item = new FormData();
+	item.set('name', ' ');
+	expect(await actions.addImportantItem(formEvent(u, t.id, item))).toMatchObject({
+		status: 400,
+		data: { errors: { name: expect.any(String) } }
+	});
+});
+
+test('removeAttendee action removes a segment traveler and redirects', async () => {
+	const u = makeUser(kit, { email: 'rm-att@x.c', passwordHash: 'x', displayName: 'U' });
+	const t = makeTrip(kit, u.id, { name: 'T' });
+	const s = makeSegment(kit, t.id, { type: 'flight', title: 'F', startAt: '2026-08-01T10:00:00Z', startTz: 'UTC' });
+	const c = makeCompanion(kit, t.id, { name: 'Pat' });
+	upsertAttendee(u.id, t.id, s.id, c.id, 'going');
+
+	const bad = new FormData();
+	bad.set('segmentId', '0');
+	bad.set('companionId', String(c.id));
+	expect(await actions.removeAttendee(formEvent(u, t.id, bad))).toMatchObject({
+		status: 400,
+		data: { error: expect.stringContaining('segmentId') }
+	});
+
+	const f = new FormData();
+	f.set('segmentId', String(s.id));
+	f.set('companionId', String(c.id));
+	await expect(actions.removeAttendee(formEvent(u, t.id, f))).rejects.toMatchObject({
+		status: 303,
+		location: `/trips/${t.id}`
+	});
+});
+
+test('shared editor sees trip notes and a read-only viewer does not get prep modules', async () => {
+	const owner = makeUser(kit, { email: 'notes-owner@x.c', passwordHash: 'x', displayName: 'O' });
+	const editor = makeUser(kit, { email: 'notes-editor@x.c', passwordHash: 'x', displayName: 'E' });
+	const reader = makeUser(kit, { email: 'notes-reader@x.c', passwordHash: 'x', displayName: 'R' });
+	const t = makeTrip(kit, owner.id, { name: 'Shared', notes: 'Bring adapters' });
+	makeShare(kit, { tripId: t.id, sharedWithUserId: editor.id, permission: 'edit', showDetails: true });
+	makeShare(kit, { tripId: t.id, sharedWithUserId: reader.id, permission: 'read' });
+	addHomeTask(owner.id, t.id, { text: 'Hold mail' });
+
+	const editorResult = (await load(event(editor, t.id))) as {
+		trip: { notes?: string | null };
+		homeTasks: { text: string }[];
+	};
+	expect(editorResult.trip.notes).toBe('Bring adapters');
+	expect(editorResult.homeTasks.map((task) => task.text)).toEqual(['Hold mail']);
+
+	const readerResult = (await load(event(reader, t.id))) as {
+		trip: object;
+		homeTasks: unknown[];
+		medications: unknown[];
+		entryRequirements: unknown[];
+		importantItems: unknown[];
+		checklist: { items: unknown[] };
+	};
+	expect(readerResult.trip).not.toHaveProperty('notes');
+	expect(readerResult.homeTasks).toEqual([]);
+	expect(readerResult.medications).toEqual([]);
+	expect(readerResult.entryRequirements).toEqual([]);
+	expect(readerResult.importantItems).toEqual([]);
+	expect(readerResult.checklist.items).toEqual([]);
 });
 
 test('addAttachment action uploads a receipt and redirects', async () => {

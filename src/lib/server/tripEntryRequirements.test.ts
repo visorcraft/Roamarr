@@ -9,10 +9,13 @@ vi.mock('./db', async () => {
 
 import {
 	addEntryRequirement,
+	addEntryRequirementAction,
 	deleteEntryRequirement,
+	deleteEntryRequirementAction,
 	listEntryRequirements,
 	patchEntryRequirement,
-	updateEntryRequirementStatus
+	updateEntryRequirementStatus,
+	updateEntryRequirementStatusAction
 } from './tripEntryRequirements';
 import { tripEntryRequirements, trips, users } from './db/mongrelSchema';
 import { eq, type KitDatabase } from '@visorcraft/mongreldb-kit';
@@ -116,4 +119,74 @@ test('patchEntryRequirement rejects non-string dueDate with 400 and allows clear
 	);
 	const cleared = patchEntryRequirement(u.id, t.id, req.id, { dueDate: null });
 	expect(cleared.dueDate).toBeNull();
+});
+
+test('addEntryRequirement stores blank notes as null', () => {
+	const { u, t } = seed();
+	const req = addEntryRequirement(u.id, t.id, {
+		country: 'Japan',
+		requirementType: 'visa',
+		notes: '   '
+	});
+	expect(req.notes).toBeNull();
+});
+
+function formEvent(user: { id: number }, tripId: number, body: FormData) {
+	return {
+		locals: { user },
+		params: { id: String(tripId) },
+		request: new Request(`http://localhost/trips/${tripId}`, { method: 'POST', body })
+	} as never;
+}
+
+test('entry requirement actions return fail(400) for invalid input and redirect to the prep tab', async () => {
+	const { u, t } = seed();
+	const blank = new FormData();
+	blank.set('country', ' ');
+	blank.set('requirementType', 'visa');
+	const invalid = await addEntryRequirementAction(formEvent(u, t.id, blank));
+	expect(invalid).toMatchObject({
+		status: 400,
+		data: { error: expect.any(String), errors: { country: expect.any(String) } }
+	});
+
+	const badType = new FormData();
+	badType.set('country', 'Japan');
+	badType.set('requirementType', 'passport');
+	const typed = await addEntryRequirementAction(formEvent(u, t.id, badType));
+	expect(typed).toMatchObject({ status: 400, data: { errors: { requirementType: expect.any(String) } } });
+
+	const ok = new FormData();
+	ok.set('country', 'Japan');
+	ok.set('requirementType', 'visa');
+	ok.set('status', 'needed');
+	ok.set('notes', '  ');
+	await expect(addEntryRequirementAction(formEvent(u, t.id, ok))).rejects.toMatchObject({
+		status: 303,
+		location: `/trips/${t.id}?tab=prep#prep`
+	});
+	const created = listEntryRequirements(t.id)[0];
+	expect(created.notes).toBeNull();
+
+	const badStatus = new FormData();
+	badStatus.set('requirementId', String(created.id));
+	badStatus.set('status', 'nope');
+	const statusResult = await updateEntryRequirementStatusAction(formEvent(u, t.id, badStatus));
+	expect(statusResult).toMatchObject({ status: 400, data: { errors: { status: expect.any(String) } } });
+
+	const update = new FormData();
+	update.set('requirementId', String(created.id));
+	update.set('status', 'complete');
+	await expect(updateEntryRequirementStatusAction(formEvent(u, t.id, update))).rejects.toMatchObject({
+		status: 303,
+		location: `/trips/${t.id}?tab=prep#prep`
+	});
+
+	const remove = new FormData();
+	remove.set('requirementId', String(created.id));
+	await expect(deleteEntryRequirementAction(formEvent(u, t.id, remove))).rejects.toMatchObject({
+		status: 303,
+		location: `/trips/${t.id}?tab=prep#prep`
+	});
+	expect(listEntryRequirements(t.id)).toHaveLength(0);
 });

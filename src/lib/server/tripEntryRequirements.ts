@@ -51,7 +51,7 @@ export function addEntryRequirement(
 		requirementType: input.requirementType.trim() as 'visa' | 'vaccination' | 'other',
 		status: (input.status?.trim() as 'needed' | 'in_progress' | 'complete' | 'not_needed') ?? 'needed',
 		dueDate: input.dueDate?.trim() || null,
-		notes: input.notes?.trim() ?? null
+		notes: input.notes?.trim() || null
 	});
 	logAudit(userId, 'create', 'trip_entry_requirement', req.id, { tripId });
 	return req;
@@ -118,30 +118,45 @@ export function deleteEntryRequirement(userId: number, tripId: number, requireme
 	logAudit(userId, 'delete', 'trip_entry_requirement', requirementId, { tripId });
 }
 
+const PREP_TAB = (tripId: number) => `/trips/${tripId}?tab=prep#prep`;
+
 export async function addEntryRequirementAction(event: RequestEvent) {
 	const { user, tripId, formData } = await withTripAction(event);
+	requireEditableTrip(user.id, tripId);
 	const country = String(formData.get('country') || '');
 	const requirementType = String(formData.get('requirementType') || '');
 	const status = String(formData.get('status') || 'needed');
 	const dueDate = String(formData.get('dueDate') || '') || null;
 	const notes = String(formData.get('notes') || '');
+	const v = new Validator();
+	v.requiredString(country, 'country', { max: 100 });
+	v.enumValue(requirementType, ENTRY_REQUIREMENT_TYPES as readonly string[], 'requirementType');
+	v.enumValue(status, ENTRY_REQUIREMENT_STATUSES as readonly string[], 'status');
+	v.date(dueDate, 'dueDate');
+	v.optionalString(notes, 'notes', { max: 2000 });
+	if (!v.ok()) return fail(400, { error: v.failMessage(), errors: v.errors });
 	addEntryRequirement(user.id, tripId, { country, requirementType, status, dueDate, notes });
-	throw redirect(303, `/trips/${tripId}`);
+	throw redirect(303, PREP_TAB(tripId));
 }
 
 export async function updateEntryRequirementStatusAction(event: RequestEvent) {
 	const { user, tripId, formData } = await withTripAction(event);
+	requireEditableTrip(user.id, tripId);
 	const requirementIdResult = positiveIdFromForm(formData.get('requirementId'), 'requirementId');
 	if (!requirementIdResult.ok) return fail(400, { error: requirementIdResult.error });
 	const status = String(formData.get('status') || '');
+	const v = new Validator();
+	v.enumValue(status, ENTRY_REQUIREMENT_STATUSES as readonly string[], 'status');
+	if (!v.ok()) return fail(400, { error: v.failMessage(), errors: v.errors });
 	updateEntryRequirementStatus(user.id, tripId, requirementIdResult.value, { status });
-	throw redirect(303, `/trips/${tripId}`);
+	throw redirect(303, PREP_TAB(tripId));
 }
 
 export async function deleteEntryRequirementAction(event: RequestEvent) {
 	const { user, tripId, formData } = await withTripAction(event);
+	requireEditableTrip(user.id, tripId);
 	const requirementIdResult = positiveIdFromForm(formData.get('requirementId'), 'requirementId');
 	if (!requirementIdResult.ok) return fail(400, { error: requirementIdResult.error });
 	deleteEntryRequirement(user.id, tripId, requirementIdResult.value);
-	throw redirect(303, `/trips/${tripId}`);
+	throw redirect(303, PREP_TAB(tripId));
 }

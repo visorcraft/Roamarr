@@ -84,9 +84,22 @@ export function segmentLocalDateTime<T extends { startAt?: string | null; startT
 	return dt.isValid ? dt : null;
 }
 
+export const MAX_EMPTY_TRIP_SPAN_DAYS = 90;
+
+function isoDateKey(value: string | null | undefined): string | null {
+	if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+	const dt = DateTime.fromISO(value, { zone: 'utc' });
+	if (!dt.isValid || dt.toISODate() !== value) return null;
+	return value;
+}
+
 export function groupSegmentsByDay<T extends { startAt?: string | null; startTz?: string | null; daySortOrder?: number | null }>(
 	segments: readonly T[],
-	ascending = true
+	ascending = true,
+	options?: {
+		tripRange?: { startDate?: string | null; endDate?: string | null } | null;
+		extraDates?: Iterable<string>;
+	}
 ): { key: string; label: string; segments: T[] }[] {
 	const sorted = [...segments].sort((a, b) => {
 		const aLocal = segmentLocalDateTime(a);
@@ -112,6 +125,30 @@ export function groupSegmentsByDay<T extends { startAt?: string | null; startTz?
 			groups.push({ key, label, segments: [s] });
 		}
 	}
+	const seeded = new Set<string>();
+	for (const raw of options?.extraDates ?? []) {
+		const key = isoDateKey(raw);
+		if (key) seeded.add(key);
+	}
+	const start = isoDateKey(options?.tripRange?.startDate);
+	const end = isoDateKey(options?.tripRange?.endDate);
+	if (start && end && start <= end) {
+		const startDt = DateTime.fromISO(start, { zone: 'utc' });
+		const endDt = DateTime.fromISO(end, { zone: 'utc' });
+		const count = Math.round(endDt.diff(startDt, 'days').days) + 1;
+		if (count <= MAX_EMPTY_TRIP_SPAN_DAYS) {
+			for (let i = 0; i < count; i++) seeded.add(startDt.plus({ days: i }).toISODate()!);
+		}
+	}
+	for (const key of seeded) {
+		if (index.has(key)) continue;
+		index.set(key, groups.length);
+		groups.push({
+			key,
+			label: DateTime.fromISO(key, { zone: 'utc' }).toFormat('LLLL d, yyyy'),
+			segments: []
+		});
+	}
 	// Within a day: untimed (local-midnight) segments first, ordered by
 	// daySortOrder (set by "Optimize order"; nulls keep natural order),
 	// then timed segments in local-time order. See $lib/segmentDay.ts.
@@ -125,7 +162,11 @@ export function groupSegmentsByDay<T extends { startAt?: string | null; startTz?
 		if (!ascending) ordered.reverse();
 		group.segments = ordered;
 	}
-	return groups;
+	const unscheduled = groups.filter((group) => group.key === 'unscheduled');
+	const dated = groups
+		.filter((group) => group.key !== 'unscheduled')
+		.sort((a, b) => (ascending ? a.key.localeCompare(b.key) : b.key.localeCompare(a.key)));
+	return ascending ? [...unscheduled, ...dated] : [...dated, ...unscheduled];
 }
 
 export function untimedCoordSegments<T extends { startAt?: string | null; startTz?: string | null; cityLat?: number | null; cityLng?: number | null }>(

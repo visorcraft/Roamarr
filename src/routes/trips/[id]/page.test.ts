@@ -28,7 +28,7 @@ test('trip detail page keeps markdown free of fixed text colours', () => {
 });
 
 test('the Overview notes inherit the themed panel ink', () => {
-	const match = /<MarkdownText\b[^>]*\btext=\{ownerTrip\.notes\}[^>]*>/.exec(source);
+	const match = /<MarkdownText\b[^>]*\btext=\{tripNotes\}[^>]*>/.exec(source);
 	expect(match, 'expected the Overview notes MarkdownText').not.toBeNull();
 	const classValue = match ? (/\bclass="([^"]*)"/.exec(match[0])?.[1] ?? '') : '';
 	expect(classValue).toBe('max-w-none text-sm leading-relaxed');

@@ -1,4 +1,4 @@
-import { eq, desc, type Row, type Insert } from '@visorcraft/mongreldb-kit';
+import { and, or, eq, gte, lte, desc, type Row, type Insert } from '@visorcraft/mongreldb-kit';
 import { kit } from '$lib/server/db';
 import { geonamesCities, geonamesAdmin1 } from '$lib/server/db/mongrelSchema';
 
@@ -133,6 +133,14 @@ export function ensureAdmin1LabelsFromCities(): number {
 	return toAdd.length;
 }
 
+export function listAdmin1LabelsForCountry(countryCode: string): Map<string, string> {
+	const rows = kit
+		.selectFrom(geonamesAdmin1)
+		.where(eq(geonamesAdmin1.country_code, countryCode.toUpperCase()))
+		.executeSync();
+	return new Map(rows.map((r) => [r.admin1_code, r.name]));
+}
+
 export function listAdmin1ForCountry(countryCode: string): GeonamesAdmin1Row[] {
 	const code = countryCode.toUpperCase();
 	const labeled = kit
@@ -234,35 +242,25 @@ export function searchCities(
 
 	const code = countryCode?.toUpperCase();
 	const admin1 = admin1Code?.trim() || null;
+	const predicates = code ? [eq(geonamesCities.country_code, code)] : [];
+	if (admin1) {
+		const admin1Upper = admin1.toUpperCase();
+		const admin1Predicate =
+			admin1Upper === admin1
+				? eq(geonamesCities.admin1_code, admin1)
+				: or(eq(geonamesCities.admin1_code, admin1), eq(geonamesCities.admin1_code, admin1Upper));
+		predicates.push(admin1Predicate);
+	}
 	// Fetch a generous candidate set ordered by population; filter in memory
 	// because the kit query builder does not expose a LIKE predicate.
-	let candidates: GeonamesCityRow[];
-	if (code) {
-		const rows = kit
-			.selectFrom(geonamesCities)
-			.where(eq(geonamesCities.country_code, code))
-			.orderBy(desc(geonamesCities.population))
-			.limit(2000)
-			.executeSync();
-		candidates = rows.map(toGeonamesCityRow);
-	} else {
-		const rows = kit
-			.selectFrom(geonamesCities)
-			.orderBy(desc(geonamesCities.population))
-			.limit(5000)
-			.executeSync();
-		candidates = rows.map(toGeonamesCityRow);
-	}
-
-	if (admin1) {
-		const a = admin1.toUpperCase();
-		candidates = candidates.filter((c) => (c.admin1Code ?? '').toUpperCase() === a);
-	}
-
-	const filtered = candidates.filter(
-		(c) =>
-			cityNames(c).some((name) => name.includes(q))
-	);
+	const candidates = kit.selectFrom(geonamesCities);
+	if (predicates.length) candidates.where(and(...predicates));
+	const filtered = candidates
+		.orderBy(desc(geonamesCities.population))
+		.limit(code ? 2000 : 5000)
+		.executeSync()
+		.map(toGeonamesCityRow)
+		.filter((c) => cityNames(c).some((name) => name.includes(q)));
 
 	filtered.sort((a, b) => {
 		const aExact = cityNames(a).includes(q);
@@ -294,6 +292,38 @@ export function listTopCitiesByPopulation(limit = 1000): GeonamesCityRow[] {
 		.limit(limit)
 		.executeSync();
 	return rows.map(toGeonamesCityRow);
+}
+
+export function listCitiesInBounds(
+	minLat: number,
+	maxLat: number,
+	minLng: number,
+	maxLng: number,
+	limit = 500
+): GeonamesCityRow[] {
+	const clampedMinLat = Math.max(-90, Math.min(90, minLat));
+	const clampedMaxLat = Math.max(-90, Math.min(90, maxLat));
+	const { lat, lng } = geonamesCities;
+	let lngPredicate;
+	if (maxLng - minLng >= 360) {
+		lngPredicate = undefined;
+	} else if (minLng < -180) {
+		lngPredicate = or(gte(lng, minLng + 360), lte(lng, maxLng));
+	} else if (maxLng > 180) {
+		lngPredicate = or(gte(lng, minLng), lte(lng, maxLng - 360));
+	} else if (minLng > maxLng) {
+		lngPredicate = or(gte(lng, minLng), lte(lng, maxLng));
+	} else {
+		lngPredicate = and(gte(lng, minLng), lte(lng, maxLng));
+	}
+
+	return kit
+		.selectFrom(geonamesCities)
+		.where(and(gte(lat, clampedMinLat), lte(lat, clampedMaxLat), ...(lngPredicate ? [lngPredicate] : [])))
+		.orderBy(desc(geonamesCities.population))
+		.limit(limit)
+		.executeSync()
+		.map(toGeonamesCityRow);
 }
 
 export function countCities(): number {

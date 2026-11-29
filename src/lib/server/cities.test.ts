@@ -157,8 +157,8 @@ test('citiesForGlobe returns top-population cities and maps lng to lon', () => {
 	expect(cities).toHaveLength(2);
 });
 
-test('citiesForGlobe adds cities near the focus point even when not top-population', () => {
-	const far = Array.from({ length: 1100 }, (_, i) => ({
+function farCities() {
+	return Array.from({ length: 1100 }, (_, i) => ({
 		geonameId: 1000 + i,
 		name: `Far${i}`,
 		asciiName: `Far${i}`,
@@ -168,10 +168,55 @@ test('citiesForGlobe adds cities near the focus point even when not top-populati
 		population: 100000 + i,
 		timezone: null
 	}));
-	repo.importCitiesBatch(far);
+}
+
+test('citiesForGlobe adds cities near the focus point even when not top-population', () => {
 	repo.importCitiesBatch([
+		...farCities(),
 		{ geonameId: 5, name: 'Nearby', asciiName: 'Nearby', countryCode: 'JP', lat: 35.6, lng: 139.7, population: 10, timezone: null }
 	]);
-	const ids = new Set(citiesForGlobe({ lat: 35.7, lng: 139.7 }).map((c) => c.id));
-	expect(ids.has(5)).toBe(true);
+	const result = citiesForGlobe({ lat: 35.7, lng: 139.7 });
+	expect(result).toHaveLength(1001);
+	expect(result.map((c) => c.id)).toEqual(expect.arrayContaining([5, 2099]));
+});
+
+test.each([178, -178])('citiesForGlobe includes both sides of the antimeridian from longitude %i', (lng) => {
+	repo.importCitiesBatch([
+		...farCities(),
+		...[
+			{ geonameId: 5, name: 'East', lng: 178.4 },
+			{ geonameId: 6, name: 'West', lng: -175.2 },
+			{ geonameId: 7, name: 'Outside', lng: 150 }
+		].map((city) => ({
+			...city,
+			asciiName: city.name,
+			countryCode: 'FJ',
+			lat: -18,
+			population: 10,
+			timezone: null
+		}))
+	]);
+	const result = citiesForGlobe({ lat: -18, lng });
+	const ids = result.map((c) => c.id);
+	expect(result).toHaveLength(1002);
+	expect(ids).toEqual(expect.arrayContaining([5, 6, 2099]));
+	expect(ids).not.toContain(7);
+});
+
+test('listCitiesInBounds handles wrapped and full-longitude boxes near the pole', () => {
+	repo.importCitiesBatch([
+		{ geonameId: 1, lat: 87, lng: 179, population: 100 },
+		{ geonameId: 2, lat: 89, lng: -179, population: 200 },
+		{ geonameId: 3, lat: 90, lng: 0, population: 300 },
+		{ geonameId: 4, lat: 83, lng: 179, population: 400 }
+	].map((city) => ({
+		...city,
+		name: `City${city.geonameId}`,
+		asciiName: `City${city.geonameId}`,
+		countryCode: 'GL',
+		timezone: null
+	})));
+
+	expect(repo.listCitiesInBounds(86, 94, 170, -170).map((c) => c.geonameId)).toEqual([2, 1]);
+	expect(repo.listCitiesInBounds(86, 94, 170, 530, 2).map((c) => c.geonameId)).toEqual([3, 2]);
 });

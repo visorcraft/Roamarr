@@ -4,9 +4,18 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, unmount } from '../../../../node_modules/svelte/src/internal/client/render.js';
 // @ts-ignore — internal Svelte client runtime
 import { flushSync } from '../../../../node_modules/svelte/src/internal/client/reactivity/batch.js';
+// @ts-ignore Internal Svelte client runtime for reactive mount props.
+import { proxy } from '../../../../node_modules/svelte/src/internal/client/proxy.js';
 import CityAutocomplete from './CityAutocomplete.svelte';
 
-type City = { name: string; lat: number; lng: number };
+type City = {
+	geonameId?: number;
+	name: string;
+	lat: number;
+	lng: number;
+	admin1Code?: string;
+	admin1Name?: string;
+};
 type Deferred<T> = { promise: Promise<T>; resolve: (v: T) => void; reject: (e?: unknown) => void };
 
 function deferred<T>(): Deferred<T> {
@@ -56,13 +65,16 @@ describe('CityAutocomplete', () => {
 	});
 
 	function mountAutocomplete(extra: Record<string, unknown> = {}) {
+		const props: { countryCode: string; admin1Code: string } = proxy({
+			countryCode: 'FR', admin1Code: '', name: 'city', value: '', latName: 'lat', lngName: 'lng', ...extra
+		});
 		const app = mount(CityAutocomplete, {
 			target: document.body,
-			props: { countryCode: 'FR', name: 'city', value: '', latName: 'lat', lngName: 'lng', ...extra }
+			props
 		});
 		flushSync();
 		mounted.push(app);
-		return app;
+		return props;
 	}
 
 	function getInput(): HTMLInputElement {
@@ -89,6 +101,59 @@ describe('CityAutocomplete', () => {
 	function resolveWith(cities: City[]) {
 		return { ok: true, json: async () => ({ cities }) };
 	}
+
+	it.each([
+		{ admin1Code: '', labels: ['Dallas · Texas', 'Dallas · GA'] },
+		{ admin1Code: 'TX', labels: ['Dallas', 'Dallas'] }
+	])('uses region context only in unscoped suggestions (admin1 "$admin1Code")', async ({ admin1Code, labels }) => {
+		mountAutocomplete({ countryCode: 'US', admin1Code });
+		const input = getInput();
+		expect(input.getAttribute('aria-controls')).toBeNull();
+
+		type('dal');
+		await vi.advanceTimersByTimeAsync(150);
+		calls[0].d.resolve(resolveWith([
+			{ geonameId: 1, name: 'Dallas', lat: 32.78, lng: -96.8, admin1Code: 'TX', admin1Name: 'Texas' },
+			{ geonameId: 2, name: 'Dallas', lat: 32.78, lng: -96.8, admin1Code: 'GA' }
+		]));
+		await flushLookup();
+
+		expect(input.getAttribute('aria-controls')).toBe('city-listbox');
+		expect(listbox()?.id).toBe('city-listbox');
+		const buttons = [...document.querySelectorAll<HTMLButtonElement>('[role="option"] button')];
+		expect(buttons.map((button) => button.textContent?.replace(/\s+/g, ' ').trim())).toEqual(labels);
+		buttons[0].click();
+		flushSync();
+		expect(input.value).toBe('Dallas');
+		expect(input.getAttribute('aria-controls')).toBeNull();
+		expect(listbox()).toBeNull();
+	});
+
+	it.each(['countryCode', 'admin1Code'] as const)('drops stale suggestions when %s changes', async (scope) => {
+		const props = mountAutocomplete();
+		type('pa');
+		await vi.advanceTimersByTimeAsync(150);
+		calls[0].d.resolve(resolveWith([{ name: 'Paris', lat: 48.85, lng: 2.35 }]));
+		await flushLookup();
+		expect(listbox()?.textContent).toContain('Paris');
+
+		type('par');
+		await vi.advanceTimersByTimeAsync(150);
+		expect(calls).toHaveLength(2);
+		flushSync(() => { props[scope] = scope === 'countryCode' ? 'US' : '11'; });
+		expect(listbox()).toBeNull();
+		keydown('ArrowDown');
+		expect(listbox()).toBeNull();
+
+		calls[1].d.resolve(resolveWith([{ name: 'Paris', lat: 48.85, lng: 2.35 }]));
+		await flushLookup();
+		expect(listbox()).toBeNull();
+
+		type('pari');
+		flushSync(() => { props[scope] = scope === 'countryCode' ? 'CA' : '24'; });
+		await vi.advanceTimersByTimeAsync(150);
+		expect(calls).toHaveLength(2);
+	});
 
 	it('keeps the newest result when an older lookup resolves last', async () => {
 		mountAutocomplete();

@@ -7,7 +7,10 @@
 	} from '$lib/combobox';
 
 	interface CitySuggestion {
+		geonameId?: number;
 		name: string;
+		admin1Code?: string | null;
+		admin1Name?: string | null;
 		lat: number;
 		lng: number;
 	}
@@ -110,6 +113,15 @@
 		lookup.cancel();
 	}
 
+	$effect(() => {
+		countryCode;
+		admin1Code;
+		cancelPendingLookup();
+		suggestions = [];
+		open = false;
+		activeIndex = -1;
+	});
+
 	function selectCity(city: CitySuggestion) {
 		cancelPendingLookup();
 		overrideName = city.name;
@@ -161,7 +173,7 @@
 		autocomplete="off"
 		aria-autocomplete="list"
 		aria-expanded={open ? 'true' : 'false'}
-		aria-controls={listboxId}
+		aria-controls={open ? listboxId : undefined}
 		aria-activedescendant={open && activeIndex >= 0 ? comboboxOptionId(name, activeIndex) : undefined}
 		aria-invalid={errors[name] ? 'true' : undefined}
 		aria-describedby={errors[name] ? `${name}-error` : undefined}
@@ -182,7 +194,7 @@
 			aria-label="City suggestions"
 			class="absolute z-20 mt-1 max-h-48 w-full overflow-auto rounded-md bg-surface shadow-lg ring-1 ring-[var(--theme-line)]"
 		>
-			{#each suggestions as city, i (city.name + city.lat + city.lng)}
+			{#each suggestions as city, i (city.geonameId ?? `${city.name}|${city.admin1Code ?? ''}|${city.lat}|${city.lng}`)}
 				<li
 					id={comboboxOptionId(name, i)}
 					role="option"
@@ -198,7 +210,10 @@
 						onmousedown={(e) => e.preventDefault()}
 						onclick={() => selectCity(city)}
 					>
-						{city.name}
+						<span>{city.name}</span>
+						{#if !admin1Code?.trim() && (city.admin1Name || city.admin1Code)}
+							<span class="text-muted"> · {city.admin1Name || city.admin1Code}</span>
+						{/if}
 					</button>
 				</li>
 			{/each}

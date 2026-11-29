@@ -12,11 +12,10 @@ const props = {
 
 test('exposes the ARIA 1.2 combobox contract on the input', () => {
 	const { body } = render(CityAutocomplete, { props });
-	// input is a combobox that controls a list, auto-complete list semantics
 	expect(body).toContain('role="combobox"');
 	expect(body).toContain('aria-autocomplete="list"');
 	expect(body).toContain('aria-expanded="false"');
-	expect(body).toContain('aria-controls="city-listbox"');
+	expect(body).not.toContain('aria-controls=');
 });
 
 test('associates the visible label with the input', () => {

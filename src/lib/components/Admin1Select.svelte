@@ -25,12 +25,12 @@
 	} = $props();
 
 	let options = $state<{ code: string; name: string }[]>([]);
-	let loadedFor = $state('');
-	/** ready = fetch finished for loadedFor; loading/error keep prior value via hidden input */
-	let loadState = $state<'idle' | 'loading' | 'ready' | 'error'>('idle');
+	const normalizedCode = $derived((countryCode ?? '').toUpperCase());
+	let loadedFor = '';
+	let loadState: 'idle' | 'loading' | 'ready' | 'error' = 'idle';
 
 	$effect(() => {
-		const code = (countryCode ?? '').toUpperCase();
+		const code = normalizedCode;
 		if (!code || code.length !== 2) {
 			options = [];
 			loadedFor = '';
@@ -38,9 +38,10 @@
 			value = '';
 			return;
 		}
-		if (loadedFor === code && loadState === 'ready') return;
-		if (loadedFor === code && loadState === 'loading') return;
+		if (loadedFor === code && loadState !== 'idle') return;
 
+		options = [];
+		loadedFor = code;
 		loadState = 'loading';
 		let cancelled = false;
 		(async () => {
@@ -54,10 +55,9 @@
 				const data = await res.json();
 				if (cancelled) return;
 				options = (data.admin1 ?? []) as { code: string; name: string }[];
-				loadedFor = code;
 				loadState = 'ready';
 				// Clear selection only after a successful load for this country
-				if (value && (options.length === 0 || !options.some((o) => o.code === value))) {
+				if (value && !options.some((o) => o.code === value)) {
 					value = '';
 				}
 			} catch {
@@ -89,7 +89,7 @@
 		</select>
 		{#if errors[name]}<p class="field-error">{errors[name]}</p>{/if}
 	</div>
-{:else if value && countryCode && countryCode.length === 2}
+{:else if value && normalizedCode.length === 2}
 	<!-- SSR, still loading, or fetch error: keep stored subdivision on form submit -->
 	<input type="hidden" {name} {value} />
 {/if}

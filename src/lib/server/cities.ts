@@ -6,6 +6,7 @@ export interface CityResult {
 	name: string;
 	countryCode: string;
 	admin1Code: string | null;
+	admin1Name?: string | null;
 	lat: number;
 	lng: number;
 }
@@ -124,11 +125,16 @@ export function searchCities(
 	limit = 20,
 	admin1Code?: string | null
 ): CityResult[] {
-	return repo.searchCities(query, countryCode, limit, admin1Code).map((c) => ({
+	const cities = repo.searchCities(query, countryCode, limit, admin1Code);
+	const admin1Names = cities.some((c) => c.admin1Code)
+		? repo.listAdmin1LabelsForCountry(countryCode)
+		: undefined;
+	return cities.map((c) => ({
 		geonameId: c.geonameId,
 		name: c.name,
 		countryCode: c.countryCode,
 		admin1Code: c.admin1Code ?? null,
+		admin1Name: c.admin1Code ? (admin1Names?.get(c.admin1Code) ?? null) : null,
 		lat: c.lat,
 		lng: c.lng
 	}));
@@ -159,17 +165,16 @@ export function citiesForGlobe(center?: { lat: number; lng: number } | null): Gl
 	const byId = new Map<number, GlobeCity>();
 	for (const c of global) byId.set(c.id, c);
 
-	// Denser coverage around the focus point so the centered region isn't just megacities.
-	// ponytail: plain lat/lng box, no antimeridian wrap; the global set covers the edge case.
+	// Add regional cities outside the global population cutoff, including across the antimeridian.
 	if (center && Number.isFinite(center.lat) && Number.isFinite(center.lng)) {
 		const dLat = 12;
 		const dLng = 14;
-		const candidates = repo.listTopCitiesByPopulation(1000).filter(
-			(c) =>
-				c.lat >= center.lat - dLat &&
-				c.lat <= center.lat + dLat &&
-				c.lng >= center.lng - dLng &&
-				c.lng <= center.lng + dLng
+		const candidates = repo.listCitiesInBounds(
+			center.lat - dLat,
+			center.lat + dLat,
+			center.lng - dLng,
+			center.lng + dLng,
+			500
 		);
 		for (const c of candidates) {
 			byId.set(c.geonameId, {

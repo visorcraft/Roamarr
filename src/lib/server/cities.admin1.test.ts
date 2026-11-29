@@ -94,6 +94,43 @@ test('searchCities filters by admin1 when provided', () => {
 	expect(ga[0]!.admin1Code).toBe('GA');
 });
 
+test('searchCities scopes candidates before the population cutoff and includes region labels', () => {
+	repo.importAdmin1Batch([
+		{ countryCode: 'US', admin1Code: 'VT', name: 'Vermont', asciiName: 'Vermont' },
+		{ countryCode: 'US', admin1Code: 'TX', name: 'Texas', asciiName: 'Texas' },
+		{ countryCode: 'US', admin1Code: 'GA', name: 'Georgia', asciiName: 'Georgia' }
+	]);
+	repo.importCitiesBatch([
+		...Array.from({ length: 5100 }, (_, i) => ({
+			geonameId: 100 + i,
+			name: `City${i}`,
+			admin1Code: i % 2 === 0 ? 'CA' : 'TX',
+			population: 5000 + i
+		})),
+		{ geonameId: 1, name: 'Bethel', admin1Code: 'VT', population: 2500 },
+		{ geonameId: 2, name: 'Dallas', admin1Code: 'TX', population: 1300000 },
+		{ geonameId: 3, name: 'Dallas', admin1Code: 'GA', population: 14000 }
+	].map((city) => ({
+		...city,
+		asciiName: city.name,
+		countryCode: 'US',
+		lat: 0,
+		lng: 0,
+		timezone: null
+	})));
+
+	for (const code of ['VT', 'vt']) {
+		expect(searchCities('US', 'Bethel', 20, code)).toMatchObject([
+			{ geonameId: 1, admin1Code: 'VT', admin1Name: 'Vermont' }
+		]);
+	}
+	expect(repo.searchCities('Bethel', undefined, 20, 'vt').map((c) => c.geonameId)).toEqual([1]);
+	expect(searchCities('US', 'Dal')).toMatchObject([
+		{ admin1Code: 'TX', admin1Name: 'Texas' },
+		{ admin1Code: 'GA', admin1Name: 'Georgia' }
+	]);
+});
+
 test('listAdmin1Options and countryUsesAdmin1 reflect loaded labels', () => {
 	seedDallasAmbiguity();
 	expect(countryUsesAdmin1('US')).toBe(true);

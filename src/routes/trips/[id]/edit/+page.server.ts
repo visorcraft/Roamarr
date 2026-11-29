@@ -13,17 +13,21 @@ import { effectiveTripStatus, todayForUser } from '$lib/server/tripLifecycle';
 import { serializeTags } from '$lib/tags';
 import { resolveCitySelection } from '$lib/server/cities';
 import { setFlash } from '$lib/server/flash';
+import { redactEditableTripFor } from '../../shared';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = ({ locals, params }) => {
 	const u = requireUser(locals);
 	const tripId = parseTripId(params);
-	const trip = requireEditableTrip(u.id, tripId);
+	const rawTrip = requireEditableTrip(u.id, tripId);
+	const canEditNotes = canViewDetails(u.id, rawTrip);
+	const trip = redactEditableTripFor(u.id, rawTrip, canEditNotes);
 	return {
 		trip,
-		owner: trip.ownerId === u.id,
+		owner: rawTrip.ownerId === u.id,
+		canEditNotes,
 		// Shown next to the dropdown so a date-derived badge is not saved by accident.
-		displayStatus: effectiveTripStatus(trip, todayForUser(u.id))
+		displayStatus: effectiveTripStatus(rawTrip, todayForUser(u.id))
 	};
 };
 
@@ -50,63 +54,156 @@ export const actions: Actions = {
 
 		const name = v.requiredString(f.get('name'), 'name', { max: 200 });
 
-		const destinationCountryCodeRaw = v.optionalString(
-			f.get('destinationCountryCode'),
-			'destinationCountryCode',
-			{ max: 2 }
-		);
-		const destinationCountryCode =
-			destinationCountryCodeRaw && /^[A-Za-z]{2}$/.test(destinationCountryCodeRaw)
-				? destinationCountryCodeRaw.toUpperCase()
-				: undefined;
-		if (destinationCountryCodeRaw && !destinationCountryCode) {
-			v.addError('destinationCountryCode', 'Destination country must be a 2-letter code');
-		}
-		const destinationAdmin1CodeRaw = v.optionalString(
-			f.get('destinationAdmin1Code'),
-			'destinationAdmin1Code',
-			{ max: 20 }
-		);
-		const destinationCityNameRaw = v.optionalString(
-			f.get('destinationCityName'),
-			'destinationCityName',
-			{ max: 200 }
-		);
-		const destinationCityLat = f.get('destinationCityLat')
-			? v.latitude(f.get('destinationCityLat'), 'destinationCityLat')
-			: undefined;
-		const destinationCityLng = f.get('destinationCityLng')
-			? v.longitude(f.get('destinationCityLng'), 'destinationCityLng')
-			: undefined;
+		const hasCountry = f.has('destinationCountryCode');
+		const hasAdmin1 = f.has('destinationAdmin1Code');
+		const hasCity = f.has('destinationCityName');
+		const hasLat = f.has('destinationCityLat');
+		const hasLng = f.has('destinationCityLng');
+		const hasAnyDestination = hasCountry || hasAdmin1 || hasCity || hasLat || hasLng;
 
-		let destinationCityName = destinationCityNameRaw;
-		let destinationAdmin1Code = destinationAdmin1CodeRaw ?? null;
-		let resolvedLat = destinationCityLat ?? null;
-		let resolvedLng = destinationCityLng ?? null;
-		if (destinationCountryCode && destinationCityNameRaw) {
-			const resolved = resolveCitySelection(
-				destinationCountryCode,
-				destinationCityNameRaw,
-				destinationCityLat,
-				destinationCityLng,
-				destinationAdmin1CodeRaw
+		let destinationCountryCode: string | undefined;
+		if (hasCountry) {
+			const destinationCountryCodeRaw = v.optionalString(
+				f.get('destinationCountryCode'),
+				'destinationCountryCode',
+				{ max: 2 }
 			);
-			if (!resolved.ok) {
-				v.addError('destinationCityName', resolved.error);
-			} else {
-				destinationCityName = resolved.city.name;
-				destinationAdmin1Code = resolved.city.admin1Code;
-				resolvedLat = resolved.city.lat;
-				resolvedLng = resolved.city.lng;
+			destinationCountryCode =
+				destinationCountryCodeRaw && /^[A-Za-z]{2}$/.test(destinationCountryCodeRaw)
+					? destinationCountryCodeRaw.toUpperCase()
+					: undefined;
+			if (destinationCountryCodeRaw && !destinationCountryCode) {
+				v.addError('destinationCountryCode', 'Destination country must be a 2-letter code');
 			}
-		} else if (!destinationCountryCode) {
-			destinationAdmin1Code = null;
 		}
 
-		const startDate = v.date(f.get('startDate'), 'startDate');
-		const endDate = v.date(f.get('endDate'), 'endDate');
-		const notes = v.optionalString(f.get('notes'), 'notes', { max: 5000 });
-		const tags = v.optionalString(f.get('tags'), 'tags', { max: 200 });
+		let destinationAdmin1CodeRaw: string | undefined;
+		if (hasAdmin1) {
+			destinationAdmin1CodeRaw = v.optionalString(
+				f.get('destinationAdmin1Code'),
+				'destinationAdmin1Code',
+				{ max: 20 }
+			);
+		}
+
+		let destinationCityNameRaw: string | undefined;
+		if (hasCity) {
+			destinationCityNameRaw = v.optionalString(
+				f.get('destinationCityName'),
+				'destinationCityName',
+				{ max: 200 }
+			);
+		}
+
+		// Blank coordinates stay undefined. Validator.latitude('') is 0, which is a real latitude.
+		let destinationCityLat: number | undefined;
+		if (hasLat) {
+			const entry = f.get('destinationCityLat');
+			if (typeof entry === 'string' && entry.trim() !== '') {
+				destinationCityLat = v.latitude(entry, 'destinationCityLat');
+			}
+		}
+		let destinationCityLng: number | undefined;
+		if (hasLng) {
+			const entry = f.get('destinationCityLng');
+			if (typeof entry === 'string' && entry.trim() !== '') {
+				destinationCityLng = v.longitude(entry, 'destinationCityLng');
+			}
+		}
+
+		const destinationPatch: {
+			destinationCountryCode?: string | null;
+			destinationAdmin1Code?: string | null;
+			destinationCityName?: string | null;
+			destinationCityLat?: number | null;
+			destinationCityLng?: number | null;
+		} = {};
+		if (hasAnyDestination) {
+			const effectiveCountry = hasCountry
+				? (destinationCountryCode ?? null)
+				: existingTrip.destinationCountryCode;
+			const countryChanged = hasCountry && effectiveCountry !== existingTrip.destinationCountryCode;
+			const effectiveCity = hasCity ? (destinationCityNameRaw ?? null) : existingTrip.destinationCityName;
+			const cityChanged = hasCity && effectiveCity !== existingTrip.destinationCityName;
+			if (hasCountry) destinationPatch.destinationCountryCode = effectiveCountry;
+			if (hasCity) destinationPatch.destinationCityName = effectiveCity;
+
+			if (
+				effectiveCountry &&
+				effectiveCity &&
+				(hasCity || hasLat || hasLng || (hasAdmin1 && destinationAdmin1CodeRaw))
+			) {
+				const admin1ForResolve = hasAdmin1
+					? destinationAdmin1CodeRaw
+					: countryChanged || cityChanged
+						? undefined
+						: existingTrip.destinationAdmin1Code;
+				const latForResolve = hasLat
+					? destinationCityLat
+					: countryChanged || cityChanged
+						? undefined
+						: existingTrip.destinationCityLat;
+				const lngForResolve = hasLng
+					? destinationCityLng
+					: countryChanged || cityChanged
+						? undefined
+						: existingTrip.destinationCityLng;
+				const resolved = resolveCitySelection(
+					effectiveCountry,
+					effectiveCity,
+					latForResolve,
+					lngForResolve,
+					admin1ForResolve
+				);
+				if (!resolved.ok) {
+					v.addError('destinationCityName', resolved.error);
+				} else {
+					if (hasCity) destinationPatch.destinationCityName = resolved.city.name;
+					destinationPatch.destinationAdmin1Code = resolved.city.admin1Code;
+					destinationPatch.destinationCityLat = resolved.city.lat;
+					destinationPatch.destinationCityLng = resolved.city.lng;
+				}
+			} else {
+				if (!effectiveCountry) {
+					destinationPatch.destinationAdmin1Code = null;
+					if (countryChanged || !effectiveCity) {
+						destinationPatch.destinationCityLat = null;
+						destinationPatch.destinationCityLng = null;
+					}
+				} else if (hasAdmin1) {
+					destinationPatch.destinationAdmin1Code = destinationAdmin1CodeRaw ?? null;
+				} else if (countryChanged) {
+					destinationPatch.destinationAdmin1Code = null;
+				}
+
+				if (!effectiveCity) {
+					destinationPatch.destinationCityLat = null;
+					destinationPatch.destinationCityLng = null;
+				} else if (countryChanged && effectiveCity) {
+					destinationPatch.destinationCityLat = null;
+					destinationPatch.destinationCityLng = null;
+				} else {
+					if (hasLat) destinationPatch.destinationCityLat = destinationCityLat ?? null;
+					if (hasLng) destinationPatch.destinationCityLng = destinationCityLng ?? null;
+				}
+			}
+		}
+
+		const hasStartDate = f.has('startDate');
+		const hasEndDate = f.has('endDate');
+		const startDate = hasStartDate ? v.date(f.get('startDate'), 'startDate') : undefined;
+		const endDate = hasEndDate ? v.date(f.get('endDate'), 'endDate') : undefined;
+		if (hasStartDate || hasEndDate) {
+			const effectiveStartDate = hasStartDate ? startDate : (existingTrip.startDate ?? undefined);
+			const effectiveEndDate = hasEndDate ? endDate : (existingTrip.endDate ?? undefined);
+			v.dateRange(effectiveStartDate, effectiveEndDate);
+		}
+
+		const canEditNotes = canViewDetails(u.id, existingTrip);
+		const hasNotes = canEditNotes && f.has('notes');
+		const notes = hasNotes ? v.optionalString(f.get('notes'), 'notes', { max: 5000 }) : undefined;
+		const hasTags = f.has('tags');
+		const tags = hasTags ? v.optionalString(f.get('tags'), 'tags', { max: 200 }) : undefined;
 		const statusRaw = f.get('status');
 		const status =
 			typeof statusRaw === 'string' && statusRaw
@@ -117,29 +214,28 @@ export const actions: Actions = {
 			defaultVisibilityRaw && VISIBILITIES.includes(defaultVisibilityRaw as never)
 				? (defaultVisibilityRaw as tripsRepo.Visibility)
 				: undefined;
-		const baseCurrencyRaw = String(f.get('baseCurrency') || 'USD').trim().toUpperCase();
-		if (!baseCurrencyRaw || baseCurrencyRaw.length > 3) {
-			v.addError('baseCurrency', 'Base currency must be 1-3 letters');
+		const hasBaseCurrency = f.has('baseCurrency');
+		let baseCurrency: string | undefined;
+		if (hasBaseCurrency) {
+			const baseCurrencyRaw = String(f.get('baseCurrency') || 'USD').trim().toUpperCase();
+			if (!baseCurrencyRaw || baseCurrencyRaw.length > 3) {
+				v.addError('baseCurrency', 'Base currency must be 1-3 letters');
+			} else {
+				baseCurrency = baseCurrencyRaw;
+			}
 		}
-		v.dateRange(startDate, endDate);
 
 		if (!v.ok()) return fail(400, { error: v.failMessage(), errors: v.errors });
 
-		// Editors without details must not blank out the stored private notes.
-		const notesToSave = canViewDetails(u.id, existingTrip) ? notes : existingTrip.notes;
 		tripsRepo.updateTrip(tripId, {
 			name: name!,
 			destination: null,
-			destinationCountryCode,
-			destinationAdmin1Code,
-			destinationCityName,
-			destinationCityLat: resolvedLat,
-			destinationCityLng: resolvedLng,
-			startDate,
-			endDate,
-			notes: notesToSave,
-			tags: serializeTags(tags),
-			baseCurrency: baseCurrencyRaw,
+			...destinationPatch,
+			...(hasStartDate ? { startDate: startDate ?? null } : {}),
+			...(hasEndDate ? { endDate: endDate ?? null } : {}),
+			...(hasNotes ? { notes: notes ?? null } : {}),
+			...(hasTags ? { tags: serializeTags(tags) } : {}),
+			...(baseCurrency !== undefined ? { baseCurrency } : {}),
 			...(status && { status }),
 			...(defaultVisibility && { defaultVisibility }),
 			updatedAt: nowIso()

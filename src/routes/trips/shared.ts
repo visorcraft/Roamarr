@@ -98,18 +98,35 @@ export function duplicateTrip(ownerId: number, tripId: number) {
 	return copy;
 }
 
+/** Owners see the stored row. Other editors never see share or calendar tokens. */
+export function redactEditableTripFor(
+	userId: number,
+	trip: Trip,
+	includeDetails = canViewDetails(userId, trip)
+): Trip {
+	if (trip.ownerId === userId) return trip;
+	return {
+		...trip,
+		publicToken: null,
+		publicTokenExpiresAt: null,
+		calendarToken: null,
+		calendarTokenExpiresAt: null,
+		notes: includeDetails ? trip.notes : null
+	};
+}
+
 export function loadTripFor(userId: number, tripId: number): TripView {
 	const t = tripsRepo.getTripById(tripId);
 	if (!t || !canView(userId, t)) throw error(404, 'Not found');
 	const segs = listSegmentsForTrip(t.id);
 	const editable = canEdit(userId, t);
 	if (editable) {
-		if (t.ownerId === userId) return { owner: true, editor: true, trip: t, segments: segs };
 		// Non-owner editors never see owner-only secrets. Notes and segment
 		// details are withheld unless the share grants details.
-		const trip = { ...t, publicToken: null, calendarToken: null, calendarTokenExpiresAt: null };
-		if (!canViewDetails(userId, t)) {
-			trip.notes = null;
+		const includeDetails = canViewDetails(userId, t);
+		const trip = redactEditableTripFor(userId, t, includeDetails);
+		if (t.ownerId === userId) return { owner: true, editor: true, trip, segments: segs };
+		if (!includeDetails) {
 			return {
 				owner: false,
 				editor: true,

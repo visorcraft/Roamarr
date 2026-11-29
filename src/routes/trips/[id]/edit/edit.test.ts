@@ -8,11 +8,12 @@ vi.mock('$lib/server/db', async () => {
 });
 import { kit } from '$lib/server/db';
 
-import { makeUser, makeShare } from '../../../../../tests/helpers';
+import { makeUser, makeShare, makeGroup, makeGroupMember } from '../../../../../tests/helpers';
 
 
-import { _deleteTrip, actions } from './+page.server';
-import { createTrip } from '../../shared';
+import { _deleteTrip, actions, load } from './+page.server';
+import { createTrip, loadTripFor } from '../../shared';
+import * as tripsRepo from '$lib/server/repositories/tripsRepo';
 import { addSegment } from '$lib/server/segments';
 import { updateSettings } from '$lib/server/settings';
 import {
@@ -307,4 +308,427 @@ test('edit trip form highlights invalid fields and shows per-field errors', () =
 	expect(body).toContain('name is required');
 	expect(body).toContain('destinationCountryCode');
 	expect(body).toContain('destinationCityName');
+});
+
+const SECRET = {
+	notes: 'PRIVATE NOTES',
+	publicToken: 'pub-secret',
+	publicTokenExpiresAt: '2027-06-01T00:00:00.000Z',
+	calendarToken: 'cal-secret',
+	calendarTokenExpiresAt: '2027-07-01T00:00:00.000Z'
+};
+
+function secretTrip(ownerId: number) {
+	return tripsRepo.createTrip(ownerId, {
+		name: 'Secret trip',
+		...SECRET,
+		destinationCountryCode: 'US',
+		destinationAdmin1Code: 'TX',
+		destinationCityName: 'Dallas',
+		destinationCityLat: 32.78,
+		destinationCityLng: -96.8,
+		startDate: '2026-08-01',
+		endDate: '2026-08-10',
+		tags: '["work","summer"]',
+		baseCurrency: 'EUR'
+	});
+}
+
+function loadEvent(userId: number, tripId: number) {
+	return { locals: makeLocals({ id: userId }), params: { id: String(tripId) } } as any;
+}
+
+function tripRow(id: number) {
+	return kit.selectFrom(trips).where(eq(trips.id, BigInt(id))).executeSync()[0]!;
+}
+
+async function savedPatch(userId: number, tripId: number, fields: Record<string, string>) {
+	const spy = vi.spyOn(tripsRepo, 'updateTrip');
+	try {
+		await expect(actions.save(makeEvent(makeFormData(fields), { id: String(tripId) }, userId))).rejects.toMatchObject({
+			status: 303,
+			location: `/trips/${tripId}`
+		});
+		return spy.mock.calls.at(-1)?.[1] ?? {};
+	} finally {
+		spy.mockRestore();
+	}
+}
+
+test('load gives the owner tokens, notes, and canEditNotes', () => {
+	const owner = makeUser(kit, { email: 'redact-owner@x.c', passwordHash: 'x', displayName: 'A' });
+	const t = secretTrip(owner.id);
+	const result = load(loadEvent(owner.id, t.id)) as {
+		owner: boolean;
+		canEditNotes: boolean;
+		displayStatus: string;
+		trip: Record<string, unknown>;
+	};
+	expect(result.owner).toBe(true);
+	expect(result.canEditNotes).toBe(true);
+	expect(['planning', 'booked', 'active', 'completed']).toContain(result.displayStatus);
+	expect(result.trip.publicToken).toBe(SECRET.publicToken);
+	expect(result.trip.publicTokenExpiresAt).toBe(t.publicTokenExpiresAt);
+	expect(result.trip.calendarToken).toBe(SECRET.calendarToken);
+	expect(result.trip.calendarTokenExpiresAt).toBe(t.calendarTokenExpiresAt);
+	expect(result.trip.notes).toBe(SECRET.notes);
+
+	const view = loadTripFor(owner.id, t.id);
+	expect(view.owner).toBe(true);
+	if (!view.editor) throw new Error('unreachable');
+	expect(view.trip.publicTokenExpiresAt).toBe(t.publicTokenExpiresAt);
+	expect(view.trip.notes).toBe(SECRET.notes);
+});
+
+test('load redacts tokens and notes for an editor without details', () => {
+	const owner = makeUser(kit, { email: 'redact-o@x.c', passwordHash: 'x', displayName: 'A' });
+	const editor = makeUser(kit, { email: 'redact-e@x.c', passwordHash: 'x', displayName: 'E' });
+	const t = secretTrip(owner.id);
+	makeShare(kit, { tripId: t.id, sharedWithUserId: editor.id, permission: 'edit', showDetails: false });
+
+	const result = load(loadEvent(editor.id, t.id)) as {
+		owner: boolean;
+		canEditNotes: boolean;
+		trip: Record<string, unknown>;
+	};
+	expect(result.owner).toBe(false);
+	expect(result.canEditNotes).toBe(false);
+	expect(result.trip.publicToken).toBeNull();
+	expect(result.trip.publicTokenExpiresAt).toBeNull();
+	expect(result.trip.calendarToken).toBeNull();
+	expect(result.trip.calendarTokenExpiresAt).toBeNull();
+	expect(result.trip.notes).toBeNull();
+
+	const stored = tripsRepo.getTripById(t.id)!;
+	expect(stored.notes).toBe(SECRET.notes);
+	expect(stored.publicToken).toBe(SECRET.publicToken);
+	expect(stored.publicTokenExpiresAt).toBe(t.publicTokenExpiresAt);
+	expect(stored.calendarToken).toBe(SECRET.calendarToken);
+	expect(stored.calendarTokenExpiresAt).toBe(t.calendarTokenExpiresAt);
+
+	const view = loadTripFor(editor.id, t.id);
+	expect(view.editor).toBe(true);
+	if (!view.editor) throw new Error('unreachable');
+	expect(view.trip.publicTokenExpiresAt).toBeNull();
+	expect(view.trip.publicToken).toBeNull();
+	expect(view.trip.notes).toBeNull();
+});
+
+test('load keeps notes for an editor with details but still redacts tokens', () => {
+	const owner = makeUser(kit, { email: 'redact-do@x.c', passwordHash: 'x', displayName: 'A' });
+	const editor = makeUser(kit, { email: 'redact-de@x.c', passwordHash: 'x', displayName: 'E' });
+	const t = secretTrip(owner.id);
+	makeShare(kit, { tripId: t.id, sharedWithUserId: editor.id, permission: 'edit', showDetails: true });
+
+	const result = load(loadEvent(editor.id, t.id)) as {
+		owner: boolean;
+		canEditNotes: boolean;
+		trip: Record<string, unknown>;
+	};
+	expect(result.owner).toBe(false);
+	expect(result.canEditNotes).toBe(true);
+	expect(result.trip.notes).toBe(SECRET.notes);
+	expect(result.trip.publicToken).toBeNull();
+	expect(result.trip.publicTokenExpiresAt).toBeNull();
+	expect(result.trip.calendarToken).toBeNull();
+	expect(result.trip.calendarTokenExpiresAt).toBeNull();
+
+	const view = loadTripFor(editor.id, t.id);
+	if (!view.editor) throw new Error('unreachable');
+	expect(view.trip.notes).toBe(SECRET.notes);
+	expect(view.trip.publicTokenExpiresAt).toBeNull();
+	expect(view.trip.calendarTokenExpiresAt).toBeNull();
+});
+
+test('load redacts a group edit share without details', () => {
+	const owner = makeUser(kit, { email: 'redact-go@x.c', passwordHash: 'x', displayName: 'A' });
+	const member = makeUser(kit, { email: 'redact-gm@x.c', passwordHash: 'x', displayName: 'M' });
+	const t = secretTrip(owner.id);
+	const g = makeGroup(kit, owner.id, 'editors');
+	makeGroupMember(kit, g.id, member.id);
+	makeShare(kit, { tripId: t.id, sharedWithGroupId: g.id, permission: 'edit', showDetails: false });
+
+	const result = load(loadEvent(member.id, t.id)) as {
+		owner: boolean;
+		canEditNotes: boolean;
+		trip: Record<string, unknown>;
+	};
+	expect(result.owner).toBe(false);
+	expect(result.canEditNotes).toBe(false);
+	expect(result.trip.publicToken).toBeNull();
+	expect(result.trip.publicTokenExpiresAt).toBeNull();
+	expect(result.trip.calendarToken).toBeNull();
+	expect(result.trip.calendarTokenExpiresAt).toBeNull();
+	expect(result.trip.notes).toBeNull();
+	expect(tripsRepo.getTripById(t.id)!.notes).toBe(SECRET.notes);
+});
+
+test('load 404s for a read-only shared viewer', () => {
+	const owner = makeUser(kit, { email: 'redact-ro@x.c', passwordHash: 'x', displayName: 'A' });
+	const reader = makeUser(kit, { email: 'redact-rr@x.c', passwordHash: 'x', displayName: 'R' });
+	const t = secretTrip(owner.id);
+	makeShare(kit, { tripId: t.id, sharedWithUserId: reader.id, permission: 'read', showDetails: true });
+	expect(() => load(loadEvent(reader.id, t.id))).toThrow(expect.objectContaining({ status: 404 }));
+});
+
+function renderEdit(data: { owner: boolean; canEditNotes?: boolean; notes?: string | null }) {
+	const trip = {
+		id: 1,
+		name: 'Trip',
+		destinationCountryCode: 'US',
+		destinationCityName: 'Dallas',
+		destinationCityLat: null,
+		destinationCityLng: null,
+		startDate: '2026-08-01',
+		endDate: '2026-08-10',
+		notes: data.notes === undefined ? 'PRIVATE NOTES' : data.notes,
+		tags: '[]',
+		status: 'booked' as const,
+		baseCurrency: 'USD',
+		defaultVisibility: 'private' as const
+	};
+	const props: { trip: typeof trip; owner: boolean; canEditNotes?: boolean } = { trip, owner: data.owner };
+	if (data.canEditNotes !== undefined) props.canEditNotes = data.canEditNotes;
+	return render(EditTripPage, { props: { data: props } }).body;
+}
+
+test('edit page hides notes when canEditNotes is false and when owner is omitted closed', () => {
+	const hidden = renderEdit({ owner: false, canEditNotes: false, notes: 'PRIVATE NOTES' });
+	expect(hidden).not.toContain('name="notes"');
+	expect(hidden).not.toContain('PRIVATE NOTES');
+	expect(hidden).not.toContain('Danger zone');
+
+	const failClosed = renderEdit({ owner: false, notes: 'PRIVATE NOTES' });
+	expect(failClosed).not.toContain('name="notes"');
+	expect(failClosed).not.toContain('PRIVATE NOTES');
+});
+
+test('edit page shows notes for a details-enabled editor and hides the danger zone', () => {
+	const body = renderEdit({ owner: false, canEditNotes: true, notes: 'SHARED NOTES' });
+	expect(body).toContain('name="notes"');
+	expect(body).toContain('SHARED NOTES');
+	expect(body).not.toContain('Danger zone');
+});
+
+test('edit page shows notes and the danger zone for the owner without an explicit canEditNotes flag', () => {
+	const body = renderEdit({ owner: true, notes: 'OWNER NOTES' });
+	expect(body).toContain('name="notes"');
+	expect(body).toContain('OWNER NOTES');
+	expect(body).toContain('Danger zone');
+});
+
+test('editor without details cannot clear or overwrite notes', async () => {
+	const owner = makeUser(kit, { email: 'notes-o@x.c', passwordHash: 'x', displayName: 'A' });
+	const editor = makeUser(kit, { email: 'notes-e@x.c', passwordHash: 'x', displayName: 'E' });
+	const t = secretTrip(owner.id);
+	makeShare(kit, { tripId: t.id, sharedWithUserId: editor.id, permission: 'edit', showDetails: false });
+
+	for (const notes of ['', 'hacked']) {
+		const patch = await savedPatch(editor.id, t.id, { name: 'Renamed by editor', notes });
+		expect('notes' in patch).toBe(false);
+		expect(tripsRepo.getTripById(t.id)!.notes).toBe(SECRET.notes);
+	}
+});
+
+test('editor with details can update and clear notes', async () => {
+	const owner = makeUser(kit, { email: 'notes-do@x.c', passwordHash: 'x', displayName: 'A' });
+	const editor = makeUser(kit, { email: 'notes-de@x.c', passwordHash: 'x', displayName: 'E' });
+	const t = secretTrip(owner.id);
+	makeShare(kit, { tripId: t.id, sharedWithUserId: editor.id, permission: 'edit', showDetails: true });
+
+	const updated = await savedPatch(editor.id, t.id, { name: 'Secret trip', notes: 'editor note' });
+	expect(updated.notes).toBe('editor note');
+	expect(tripsRepo.getTripById(t.id)!.notes).toBe('editor note');
+
+	const cleared = await savedPatch(editor.id, t.id, { name: 'Secret trip', notes: '' });
+	expect(cleared.notes).toBeNull();
+	expect(tripsRepo.getTripById(t.id)!.notes).toBeNull();
+});
+
+test('owner blank fields clear dates, destination, notes, and tags including omitted admin1', async () => {
+	const owner = makeUser(kit, { email: 'clear-all@x.c', passwordHash: 'x', displayName: 'A' });
+	const t = secretTrip(owner.id);
+	const patch = await savedPatch(owner.id, t.id, {
+		name: 'Secret trip',
+		destinationCountryCode: '',
+		destinationCityName: '',
+		destinationCityLat: '32.78',
+		destinationCityLng: '-96.8',
+		startDate: '',
+		endDate: '',
+		notes: '',
+		tags: ''
+	});
+	expect(patch.notes).toBeNull();
+	expect(patch.tags).toBe('[]');
+	expect(patch.destinationAdmin1Code).toBeNull();
+	expect(patch.destinationCityLat).toBeNull();
+	expect(patch.destinationCityLng).toBeNull();
+	const row = tripRow(t.id);
+	expect(row.start_date).toBeNull();
+	expect(row.end_date).toBeNull();
+	expect(row.notes).toBeNull();
+	expect(row.tags).toBe('[]');
+	expect(row.destination_country_code).toBeNull();
+	expect(row.destination_city_name).toBeNull();
+	expect(row.destination_admin1_code).toBeNull();
+	expect(row.destination_city_lat).toBeNull();
+	expect(row.destination_city_lng).toBeNull();
+	expect(row.destination).toBeNull();
+});
+
+test('owner can clear the city without clearing country or admin1', async () => {
+	const owner = makeUser(kit, { email: 'clear-city@x.c', passwordHash: 'x', displayName: 'A' });
+	const t = secretTrip(owner.id);
+	await savedPatch(owner.id, t.id, {
+		name: 'Secret trip',
+		destinationCountryCode: 'US',
+		destinationCityName: '',
+		destinationCityLat: '32.78',
+		destinationCityLng: '-96.8'
+	});
+	const row = tripRow(t.id);
+	expect(row.destination_country_code).toBe('US');
+	expect(row.destination_admin1_code).toBe('TX');
+	expect(row.destination_city_name).toBeNull();
+	expect(row.destination_city_lat).toBeNull();
+	expect(row.destination_city_lng).toBeNull();
+});
+
+test('owner can clear the country and its stale region and coordinates', async () => {
+	const owner = makeUser(kit, { email: 'clear-country@x.c', passwordHash: 'x', displayName: 'A' });
+	const t = secretTrip(owner.id);
+	await savedPatch(owner.id, t.id, { name: 'Secret trip', destinationCountryCode: '' });
+	const row = tripRow(t.id);
+	expect(row.destination_country_code).toBeNull();
+	expect(row.destination_admin1_code).toBeNull();
+	expect(row.destination_city_lat).toBeNull();
+	expect(row.destination_city_lng).toBeNull();
+	expect(row.destination_city_name).toBe('Dallas');
+});
+
+test('switching country and clearing the city drops the previous region and coordinates', async () => {
+	const owner = makeUser(kit, { email: 'switch-country@x.c', passwordHash: 'x', displayName: 'A' });
+	const t = secretTrip(owner.id);
+	await savedPatch(owner.id, t.id, {
+		name: 'Secret trip',
+		destinationCountryCode: 'FR',
+		destinationCityName: ''
+	});
+	const row = tripRow(t.id);
+	expect(row.destination_country_code).toBe('FR');
+	expect(row.destination_city_name).toBeNull();
+	expect(row.destination_admin1_code).toBeNull();
+	expect(row.destination_city_lat).toBeNull();
+	expect(row.destination_city_lng).toBeNull();
+});
+
+test('a same-country city change does not look up the new city inside the old region', async () => {
+	updateSettings({ mapsEnabled: true });
+	const { importCitiesBatch } = await import('$lib/server/repositories/travelDataRepo');
+	importCitiesBatch([
+		{
+			geonameId: 4684888,
+			name: 'Dallas',
+			asciiName: 'Dallas',
+			countryCode: 'US',
+			admin1Code: 'TX',
+			lat: 32.78,
+			lng: -96.8,
+			population: 1300000,
+			timezone: 'America/Chicago'
+		},
+		{
+			geonameId: 5128581,
+			name: 'New York',
+			asciiName: 'New York',
+			countryCode: 'US',
+			admin1Code: 'NY',
+			lat: 40.71,
+			lng: -74.01,
+			population: 8000000,
+			timezone: 'America/New_York'
+		}
+	]);
+	const owner = makeUser(kit, { email: 'city-change@x.c', passwordHash: 'x', displayName: 'A' });
+	const t = secretTrip(owner.id);
+	await savedPatch(owner.id, t.id, {
+		name: 'Secret trip',
+		destinationCountryCode: 'US',
+		destinationCityName: 'New York'
+	});
+	const row = tripRow(t.id);
+	expect(row.destination_country_code).toBe('US');
+	expect(row.destination_city_name).toBe('New York');
+	expect(row.destination_admin1_code).toBe('NY');
+	expect(row.destination_city_lat).toBe(40.71);
+	expect(row.destination_city_lng).toBe(-74.01);
+});
+
+test('a partial save preserves omitted destination, dates, notes, tags, and currency', async () => {
+	const owner = makeUser(kit, { email: 'partial@x.c', passwordHash: 'x', displayName: 'A' });
+	const t = secretTrip(owner.id);
+	const patch = await savedPatch(owner.id, t.id, { name: 'Renamed' });
+	for (const key of [
+		'destinationCountryCode',
+		'destinationAdmin1Code',
+		'destinationCityName',
+		'destinationCityLat',
+		'destinationCityLng',
+		'startDate',
+		'endDate',
+		'notes',
+		'tags',
+		'baseCurrency'
+	]) {
+		expect(key in patch).toBe(false);
+	}
+	expect(patch.destination).toBeNull();
+	const row = tripRow(t.id);
+	expect(row.name).toBe('Renamed');
+	expect(row.destination_country_code).toBe('US');
+	expect(row.destination_admin1_code).toBe('TX');
+	expect(row.destination_city_name).toBe('Dallas');
+	expect(row.destination_city_lat).toBe(32.78);
+	expect(row.destination_city_lng).toBe(-96.8);
+	expect(row.start_date).toBe('2026-08-01');
+	expect(row.end_date).toBe('2026-08-10');
+	expect(row.notes).toBe(SECRET.notes);
+	expect(row.tags).toBe('["work","summer"]');
+	expect(row.base_currency).toBe('EUR');
+});
+
+test('a partial date edit validates against the stored counterpart', async () => {
+	const owner = makeUser(kit, { email: 'partial-date@x.c', passwordHash: 'x', displayName: 'A' });
+	const t = secretTrip(owner.id);
+	const inverted = (await actions.save(
+		makeEvent(makeFormData({ name: 'Secret trip', startDate: '2026-09-01' }), { id: String(t.id) }, owner.id)
+	)) as { status: number; data: { errors: Record<string, string> } };
+	expect(inverted.status).toBe(400);
+	expect(inverted.data.errors.startDate).toBe('startDate must be on or before endDate');
+	expect(tripRow(t.id).start_date).toBe('2026-08-01');
+	expect(tripRow(t.id).end_date).toBe('2026-08-10');
+
+	await savedPatch(owner.id, t.id, { name: 'Secret trip', startDate: '' });
+	const row = tripRow(t.id);
+	expect(row.start_date).toBeNull();
+	expect(row.end_date).toBe('2026-08-10');
+});
+
+test('omitted base currency is kept and blank or invalid currency follows the existing rules', async () => {
+	const owner = makeUser(kit, { email: 'currency@x.c', passwordHash: 'x', displayName: 'A' });
+	const t = secretTrip(owner.id);
+
+	const blank = await savedPatch(owner.id, t.id, { name: 'Secret trip', baseCurrency: '' });
+	expect(blank.baseCurrency).toBe('USD');
+	expect(tripRow(t.id).base_currency).toBe('USD');
+
+	for (const baseCurrency of ['   ', 'EURO']) {
+		const result = (await actions.save(
+			makeEvent(makeFormData({ name: 'Secret trip', baseCurrency }), { id: String(t.id) }, owner.id)
+		)) as { status: number; data: { errors: Record<string, string> } };
+		expect(result.status).toBe(400);
+		expect(result.data.errors.baseCurrency).toBe('Base currency must be 1-3 letters');
+		expect(tripRow(t.id).base_currency).toBe('USD');
+	}
 });

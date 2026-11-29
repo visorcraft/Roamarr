@@ -1,7 +1,7 @@
 import { test, expect, vi } from 'vitest';
 import { DateTime } from 'luxon';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -696,4 +696,142 @@ test('duplicateTrip 404s for non-owner and copies details for the owner', () => 
 	expect(copySegs).toHaveLength(1);
 	expect(copySegs[0]!.confirmation_number).toBe('CONF123');
 	expect(copySegs[0]!.details_json).toBe('{"seat":"12A"}');
+});
+
+test('trip list matches a tag that contains reserved characters, ignoring case', () => {
+	const a = makeUser(kit, { email: 'tag-res@x.c', passwordHash: 'x', displayName: 'A' });
+	makeTrip(kit, a.id, {
+		name: 'Lab Week',
+		startDate: '2030-07-01',
+		tags: JSON.stringify(['R&D #1+2'])
+	});
+	makeTrip(kit, a.id, {
+		name: 'Leisure',
+		startDate: '2030-08-01',
+		tags: JSON.stringify(['leisure'])
+	});
+
+	const result = load(event(a, '?tag=r%26d%20%231%2B2')) as any;
+	expect(result.tag).toBe('r&d #1+2');
+	expect(result.trips.map((t: any) => t.name)).toEqual(['Lab Week']);
+});
+
+test('trip list load keeps archived, favorites, status, query, and tag together', () => {
+	const owner = makeUser(kit, { email: 'combo-o@x.c', passwordHash: 'x', displayName: 'Owner' });
+	const viewer = makeUser(kit, { email: 'combo-v@x.c', passwordHash: 'x', displayName: 'Viewer' });
+	const editor = makeUser(kit, { email: 'combo-e@x.c', passwordHash: 'x', displayName: 'Editor' });
+	const tag = JSON.stringify(['R&D #1+2']);
+
+	const archived = makeTrip(kit, owner.id, {
+		name: 'Shelf Trip',
+		startDate: '2030-06-01',
+		endDate: '2030-06-10',
+		status: 'booked',
+		archived: true,
+		tags: tag
+	});
+	makeSegment(kit, archived.id, { title: 'Ignore me', venue: 'Copper Hall', cityName: 'Oslo' });
+
+	makeTrip(kit, owner.id, {
+		name: 'Active decoy',
+		startDate: '2030-06-01',
+		endDate: '2030-06-10',
+		status: 'booked',
+		tags: tag
+	});
+	const shared = makeTrip(kit, owner.id, {
+		name: 'Shared Shelf',
+		startDate: '2030-07-01',
+		endDate: '2030-07-10',
+		status: 'booked',
+		archived: true,
+		tags: tag
+	});
+	makeSegment(kit, shared.id, {
+		title: 'Walk',
+		venue: 'Birch Lodge',
+		cityName: 'Bergen',
+		confirmationNumber: 'NO-LEAK-44'
+	});
+	makeShare(kit, { tripId: shared.id, sharedWithUserId: viewer.id, permission: 'read' });
+	makeShare(kit, {
+		tripId: shared.id,
+		sharedWithUserId: editor.id,
+		permission: 'edit',
+		showDetails: true
+	});
+
+	const favorite = makeTrip(kit, owner.id, {
+		name: 'Star Trip',
+		startDate: '2030-08-01',
+		endDate: '2030-08-10',
+		status: 'planning',
+		favorite: true,
+		tags: tag
+	});
+	makeSegment(kit, favorite.id, { title: 'Deck time', venue: 'Maple Deck', cityName: 'Quebec' });
+	makeTrip(kit, owner.id, {
+		name: 'Booked favorite',
+		startDate: '2030-09-01',
+		status: 'booked',
+		favorite: true,
+		tags: tag
+	});
+
+	const archivedUrl =
+		'?filter=archived&status=booked&q=birch%20lodge&tag=r%26d%20%231%2B2&sort=name&order=desc';
+	const forViewer = load(event(viewer, archivedUrl)) as any;
+	expect(forViewer.filter).toBe('archived');
+	expect(forViewer.status).toBe('booked');
+	expect(forViewer.q).toBe('birch lodge');
+	expect(forViewer.tag).toBe('r&d #1+2');
+	expect(forViewer.sort).toBe('name');
+	expect(forViewer.order).toBe('desc');
+	expect(forViewer.trips.map((t: any) => t.id)).toEqual([shared.id]);
+
+	const forOwnerCity = load(event(owner, '?filter=archived&status=booked&q=oslo&tag=R%26D%20%231%2B2')) as any;
+	expect(forOwnerCity.filter).toBe('archived');
+	expect(forOwnerCity.status).toBe('booked');
+	expect(forOwnerCity.q).toBe('oslo');
+	expect(forOwnerCity.tag).toBe('R&D #1+2');
+	expect(forOwnerCity.trips.map((t: any) => t.name)).toEqual(['Shelf Trip']);
+
+	const forOwnerVenue = load(
+		event(owner, '?filter=archived&status=booked&q=copper%20hall&tag=r%26d%20%231%2B2')
+	) as any;
+	expect(forOwnerVenue.trips.map((t: any) => t.name)).toEqual(['Shelf Trip']);
+
+	const favorites = load(
+		event(owner, '?filter=favorites&status=planning&q=quebec&tag=r%26d%20%231%2B2&sort=name&order=asc')
+	) as any;
+	expect(favorites.filter).toBe('favorites');
+	expect(favorites.status).toBe('planning');
+	expect(favorites.q).toBe('quebec');
+	expect(favorites.tag).toBe('r&d #1+2');
+	expect(favorites.sort).toBe('name');
+	expect(favorites.order).toBe('asc');
+	expect(favorites.trips.map((t: any) => t.name)).toEqual(['Star Trip']);
+
+	expect((load(event(viewer, '?q=NO-LEAK-44')) as any).trips).toEqual([]);
+	expect((load(event(editor, '?filter=archived&q=NO-LEAK-44')) as any).trips).toEqual([]);
+});
+
+test('trips page form and links keep filter, status, and encoded tags', () => {
+	const source = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
+	expect(source).toContain('<form method="GET" action="/trips"');
+	expect(source).toContain("{#if data.filter && data.filter !== 'active'}");
+	expect(source).toContain('<input type="hidden" name="filter" value={data.filter} />');
+	expect(source).toContain('{#if data.status}');
+	expect(source).toContain('<input type="hidden" name="status" value={data.status} />');
+	expect(source).toContain("searchHref({ filter: 'active' })");
+	expect(source).toContain("searchHref({ filter: 'archived' })");
+	expect(source).toContain("searchHref({ filter: 'favorites' })");
+	expect(source).toContain("searchHref({ status: 'completed' })");
+	expect(source).toContain("const activeTagLower = $derived(data.tag?.trim().toLowerCase() ?? '');");
+	expect(source).toContain('activeTagLower === tag.toLowerCase()');
+	expect(source).toContain('href={searchHref({ tag: active ? null : tag })}');
+	expect(source).toContain("aria-current={active ? 'true' : undefined}");
+	expect(source).toContain("active ? 'badge-brand' : 'badge-slate'");
+	expect(source).not.toContain('?filter=');
+	expect(source).not.toContain('?tag={tag}');
 });

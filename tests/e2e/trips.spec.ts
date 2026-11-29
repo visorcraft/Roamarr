@@ -110,3 +110,69 @@ test('documents tab stays active for direct links and document actions', async (
 	await expect(page.getByRole('link', { name: 'E2E map' })).toBeVisible();
 	await expect(page.locator('#trip-tab-documents')).toHaveAttribute('aria-current', 'page');
 });
+
+test('trip list keeps filter, status, sort, and a reserved-character tag', async ({ page }) => {
+	const stamp = Date.now();
+	const name = `Filter Keep ${stamp}`;
+	const tag = 'work&play #1';
+
+	await page.goto('/trips/new', { waitUntil: 'networkidle' });
+	await page.getByLabel('Trip name').fill(name);
+	await page.getByLabel('Start date').fill('2030-06-01');
+	await page.getByLabel('End date').fill('2030-06-10');
+	await page.getByLabel('Tags').fill(tag);
+	await page.click('button:has-text("Create trip")');
+	await page.waitForURL(/\/trips\/\d+/, { waitUntil: 'load' });
+
+	await page.goto(`/trips?q=${stamp}&sort=name&order=desc&status=booked`, { waitUntil: 'networkidle' });
+	await expect(page.getByRole('heading', { name })).toBeVisible();
+
+	await page.getByRole('button', { name: 'Bulk actions' }).click();
+	await page.getByRole('checkbox', { name: `Select ${name}` }).check();
+	await page.getByRole('button', { name: 'Archive' }).click();
+	await page.waitForURL(/\/trips\/?(?:\?.*)?$/);
+
+	await page.goto(`/trips?q=${stamp}&sort=name&order=desc&status=booked&filter=archived`, {
+		waitUntil: 'networkidle'
+	});
+	await expect(page.getByRole('heading', { name })).toBeVisible();
+
+	await page.getByRole('link', { name: 'Favorites' }).click();
+	await expect.poll(() => new URL(page.url()).searchParams.get('filter')).toBe('favorites');
+	let params = new URL(page.url()).searchParams;
+	expect(params.get('q')).toBe(String(stamp));
+	expect(params.get('sort')).toBe('name');
+	expect(params.get('order')).toBe('desc');
+	expect(params.get('status')).toBe('booked');
+
+	await page.getByRole('link', { name: 'Archived' }).click();
+	await expect(page.getByRole('heading', { name })).toBeVisible();
+	params = new URL(page.url()).searchParams;
+	expect(params.get('filter')).toBe('archived');
+	expect(params.get('q')).toBe(String(stamp));
+	expect(params.get('sort')).toBe('name');
+	expect(params.get('order')).toBe('desc');
+	expect(params.get('status')).toBe('booked');
+	expect(params.get('tag')).toBeNull();
+
+	const tagLink = page.getByRole('link', { name: tag, exact: true });
+	await tagLink.click();
+	await expect.poll(() => new URL(page.url()).searchParams.get('tag')).toBe(tag);
+	params = new URL(page.url()).searchParams;
+	expect(params.get('filter')).toBe('archived');
+	expect(params.get('q')).toBe(String(stamp));
+	expect(params.get('sort')).toBe('name');
+	expect(params.get('order')).toBe('desc');
+	expect(params.get('status')).toBe('booked');
+	await expect(page.getByRole('link', { name: tag, exact: true })).toHaveAttribute('aria-current', 'true');
+
+	await page.getByRole('link', { name: tag, exact: true }).click();
+	await expect.poll(() => new URL(page.url()).searchParams.has('tag')).toBe(false);
+	params = new URL(page.url()).searchParams;
+	expect(params.get('filter')).toBe('archived');
+	expect(params.get('q')).toBe(String(stamp));
+	expect(params.get('sort')).toBe('name');
+	expect(params.get('order')).toBe('desc');
+	expect(params.get('status')).toBe('booked');
+	await expect(page.getByRole('heading', { name })).toBeVisible();
+});

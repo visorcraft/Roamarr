@@ -275,3 +275,113 @@ test('listViewableTrips searches segment titles and confirmation numbers for own
 	expect(listViewableTrips(owner.id, { q: 'ABC999' })).toHaveLength(1);
 	expect(listViewableTrips(owner.id, { q: 'nowhere' })).toHaveLength(0);
 });
+
+function insertSegment(
+	tripId: number,
+	fields: {
+		title: string;
+		location?: string;
+		venue?: string;
+		cityName?: string;
+		confirmationNumber?: string;
+	}
+) {
+	kitDb().insertInto(segments).values({
+		trip_id: BigInt(tripId),
+		type: 'flight',
+		title: fields.title,
+		start_at: '2026-07-01T15:00:00Z',
+		location: fields.location ?? null,
+		venue: fields.venue ?? null,
+		city_name: fields.cityName ?? null,
+		confirmation_number: fields.confirmationNumber ?? null
+	}).executeSync();
+}
+
+test('listViewableTrips matches owned segment venue and city as well as visible shared fields', () => {
+	const owner = makeUser('seg-vis-owner@x.c');
+	const reader = makeUser('seg-vis-reader@x.c');
+	const editor = makeUser('seg-vis-editor@x.c');
+	const stranger = makeUser('seg-vis-stranger@x.c');
+
+	const owned = makeTrip(owner.id, 'Owned Plain Name');
+	insertSegment(owned.id, {
+		title: 'Museum stop',
+		location: 'Harbor pier',
+		venue: 'Glass Atrium',
+		cityName: 'Reykjavik',
+		confirmationNumber: 'OWN-CONF-77'
+	});
+
+	const shared = makeTrip(owner.id, 'Shared Plain Name');
+	insertSegment(shared.id, {
+		title: 'Fjord Inn',
+		location: 'Dock lane',
+		venue: 'Blue Cabin',
+		cityName: 'Akureyri',
+		confirmationNumber: 'SHARE-CONF-88'
+	});
+	tripsRepo.createShare({
+		tripId: shared.id,
+		sharedWithUserId: reader.id,
+		permission: 'read',
+		showDetails: false
+	});
+	tripsRepo.createShare({
+		tripId: shared.id,
+		sharedWithUserId: editor.id,
+		permission: 'edit',
+		showDetails: true
+	});
+
+	expect(listViewableTrips(owner.id, { q: 'glass atrium' }).map((t) => t.id)).toContain(owned.id);
+	expect(listViewableTrips(owner.id, { q: 'Reykjavik' }).map((t) => t.id)).toContain(owned.id);
+	expect(listViewableTrips(owner.id, { q: 'Harbor pier' }).map((t) => t.id)).toContain(owned.id);
+	expect(listViewableTrips(owner.id, { q: 'OWN-CONF-77' }).map((t) => t.id)).toEqual([owned.id]);
+
+	for (const q of ['Fjord Inn', 'Dock lane', 'Blue Cabin', 'Akureyri']) {
+		expect(listViewableTrips(reader.id, { q }).map((t) => t.id)).toEqual([shared.id]);
+		expect(listViewableTrips(editor.id, { q }).map((t) => t.id)).toEqual([shared.id]);
+	}
+
+	expect(listViewableTrips(reader.id, { q: 'SHARE-CONF-88' })).toHaveLength(0);
+	expect(listViewableTrips(editor.id, { q: 'SHARE-CONF-88' })).toHaveLength(0);
+
+	for (const q of ['Fjord Inn', 'Blue Cabin', 'Akureyri', 'SHARE-CONF-88', 'OWN-CONF-77']) {
+		expect(listViewableTrips(stranger.id, { q })).toHaveLength(0);
+	}
+});
+
+test('listViewableTrips lexical search keeps the active filter and still finds shared venue and city', () => {
+	const owner = makeUser('seg-lex-owner@x.c');
+	const reader = makeUser('seg-lex-reader@x.c');
+
+	const archived = makeTrip(owner.id, 'Archived Plain Name');
+	tripsRepo.updateTrip(archived.id, { archived: true });
+	insertSegment(archived.id, {
+		title: 'Vault errand',
+		venue: 'Vault Room',
+		cityName: 'Husavik'
+	});
+
+	const shared = makeTrip(owner.id, 'Lexical Shared Name');
+	insertSegment(shared.id, {
+		title: 'Market walk',
+		venue: 'Cedar Stall',
+		cityName: 'Tromso'
+	});
+	tripsRepo.createShare({ tripId: shared.id, sharedWithUserId: reader.id, permission: 'read' });
+
+	expect(listViewableTrips(owner.id, { q: 'Vault Room', filter: 'active' })).toHaveLength(0);
+	expect(listViewableTrips(owner.id, { q: 'Husavik', filter: 'active' })).toHaveLength(0);
+	expect(listViewableTrips(owner.id, { q: 'Vault Room', filter: 'archived' }).map((t) => t.id)).toEqual([
+		archived.id
+	]);
+
+	expect(listViewableTrips(reader.id, { q: 'Cedar Stall', filter: 'active' }).map((t) => t.id)).toEqual([
+		shared.id
+	]);
+	expect(listViewableTrips(reader.id, { q: 'Tromso', filter: 'active' }).map((t) => t.id)).toEqual([
+		shared.id
+	]);
+});

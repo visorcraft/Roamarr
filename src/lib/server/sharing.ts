@@ -174,32 +174,8 @@ export function listViewableTrips(
 
 	let result = Array.from(map.values());
 
-	const q = options?.q?.trim();
-	if (q) {
-		const needle = q.toLowerCase();
-		const ownedIds = result.filter((t) => !t.isShared).map((t) => t.id);
-		let segmentTripIds = new Set<number>();
-		if (ownedIds.length) {
-			const segmentRows = kit
-				.selectFrom(segments)
-				.where(inList(segments.trip_id, ownedIds.map(BigInt)))
-				.executeSync();
-			for (const s of segmentRows) {
-				const haystack = `${s.title ?? ''} ${s.location ?? ''} ${s.confirmation_number ?? ''}`.toLowerCase();
-				if (haystack.includes(needle)) segmentTripIds.add(Number(s.trip_id));
-			}
-		}
-		result = result.filter((t) => {
-			const city = t.isShared
-				? (t as ReturnType<typeof viewerProjection>).destinationCityName ?? ''
-				: (t as Trip).destinationCityName ?? '';
-			const haystack = `${t.name ?? ''} ${city}`.toLowerCase();
-			if (haystack.includes(needle)) return true;
-			if (!t.isShared && segmentTripIds.has(t.id)) return true;
-			return false;
-		});
-	}
-
+	// Narrow the candidate set before touching segments. Tag, status, archive,
+	// and favorite checks are in-memory; the segment scan is the expensive one.
 	const tag = options?.tag?.trim();
 	if (tag) {
 		result = result.filter((t) => tripHasTag(t, tag));
@@ -226,6 +202,51 @@ export function listViewableTrips(
 
 	if (options?.excludeCompleted) {
 		result = result.filter((t) => t.status !== 'completed');
+	}
+
+	const q = options?.q?.trim();
+	if (q) {
+		const needle = q.toLowerCase();
+		const nameMatchedIds = new Set<number>();
+		for (const t of result) {
+			const haystack = `${t.name ?? ''} ${t.destinationCityName ?? ''}`.toLowerCase();
+			if (haystack.includes(needle)) nameMatchedIds.add(t.id);
+		}
+		const candidates = result.filter((t) => !nameMatchedIds.has(t.id));
+		const candidateIds = candidates.map((t) => t.id);
+		const ownedCandidateIds = new Set(candidates.filter((t) => !t.isShared).map((t) => t.id));
+		const segmentTripIds = new Set<number>();
+		if (candidateIds.length > 0) {
+			const segmentQuery = kit
+				.selectFrom(segments)
+				.select([
+					segments.trip_id,
+					segments.title,
+					segments.location,
+					segments.venue,
+					segments.city_name,
+					segments.confirmation_number
+				])
+				.where(inList(segments.trip_id, candidateIds.map(BigInt)));
+			// select() is typed as one projected row. executeSync returns the row array.
+			const segmentRows = segmentQuery.executeSync() as unknown as {
+				trip_id: bigint;
+				title: string;
+				location: string | null;
+				venue: string | null;
+				city_name: string | null;
+				confirmation_number: string | null;
+			}[];
+			for (const s of segmentRows) {
+				const tripId = Number(s.trip_id);
+				const visible =
+					`${s.title ?? ''} ${s.location ?? ''} ${s.venue ?? ''} ${s.city_name ?? ''}`.toLowerCase();
+				const confirmationHit =
+					ownedCandidateIds.has(tripId) && (s.confirmation_number ?? '').toLowerCase().includes(needle);
+				if (visible.includes(needle) || confirmationHit) segmentTripIds.add(tripId);
+			}
+		}
+		result = result.filter((t) => nameMatchedIds.has(t.id) || segmentTripIds.has(t.id));
 	}
 
 	const sort: SortField = options?.sort ?? 'startDate';

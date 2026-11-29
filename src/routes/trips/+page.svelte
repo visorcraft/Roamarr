@@ -50,6 +50,26 @@
 	}
 
 	const isDefaultList = $derived(data.filter === 'active' && !data.status && !data.q && !data.tag);
+
+	type TripFilter = 'active' | 'archived' | 'favorites';
+
+	function searchHref(
+		overrides: { status?: TripStatus | null; filter?: TripFilter; tag?: string | null } = {}
+	) {
+		const params = new URLSearchParams();
+		if (data.q) params.set('q', data.q);
+		const tag = overrides.tag !== undefined ? overrides.tag : data.tag;
+		if (tag) params.set('tag', tag);
+		if (data.sort && data.sort !== 'startDate') params.set('sort', data.sort);
+		if (data.order && data.order !== 'asc') params.set('order', data.order);
+		const filter = overrides.filter !== undefined ? overrides.filter : data.filter;
+		if (filter && filter !== 'active') params.set('filter', filter);
+		const status = overrides.status !== undefined ? overrides.status : data.status;
+		if (status) params.set('status', status);
+		const s = params.toString();
+		return s ? `?${s}` : '/trips';
+	}
+
 	const emptyMessage = $derived(
 		data.filter === 'archived'
 			? 'No archived trips.'
@@ -67,7 +87,7 @@
 		isDefaultList && !data.completedHidden
 			? { href: '/trips/new', label: 'Create a trip' }
 			: data.completedHidden
-				? { href: '?status=completed', label: 'View completed' }
+				? { href: searchHref({ status: 'completed' }), label: 'View completed' }
 				: null
 	);
 
@@ -76,6 +96,7 @@
 			new Set(data.trips.flatMap((t) => parseTags(t.tags).map((x) => x.toLowerCase())))
 		).sort()
 	);
+	const activeTagLower = $derived(data.tag?.trim().toLowerCase() ?? '');
 
 	const statusBadge: Record<TripStatus, string> = {
 		planning: 'badge-slate',
@@ -90,18 +111,6 @@
 		active: 'Active',
 		completed: 'Completed'
 	};
-
-	function searchHref(overrides: { status?: TripStatus | null }) {
-		const params = new URLSearchParams();
-		if (data.q) params.set('q', data.q);
-		if (data.tag) params.set('tag', data.tag);
-		if (data.sort && data.sort !== 'startDate') params.set('sort', data.sort);
-		if (data.order && data.order !== 'asc') params.set('order', data.order);
-		if (data.filter && data.filter !== 'active') params.set('filter', data.filter);
-		if (overrides.status) params.set('status', overrides.status);
-		const s = params.toString();
-		return s ? `?${s}` : '?';
-	}
 </script>
 
 <header class="page-header">
@@ -129,6 +138,12 @@
 </header>
 
 <form method="GET" action="/trips" class="mt-6 flex flex-wrap items-end gap-3">
+	{#if data.filter && data.filter !== 'active'}
+		<input type="hidden" name="filter" value={data.filter} />
+	{/if}
+	{#if data.status}
+		<input type="hidden" name="status" value={data.status} />
+	{/if}
 	<label class="field flex-1 min-w-[12rem]">
 		<span class="label">Search</span>
 		<input type="search" name="q" value={data.q ?? ''} placeholder="Trip, destination, or segment" class="input" />
@@ -156,9 +171,9 @@
 </form>
 
 <div class="mt-4 flex gap-2">
-	<a href="?filter=active" class="btn btn-sm {data.filter === 'active' ? 'btn-primary' : 'btn-ghost'}">Active</a>
-	<a href="?filter=archived" class="btn btn-sm {data.filter === 'archived' ? 'btn-primary' : 'btn-ghost'}">Archived</a>
-	<a href="?filter=favorites" class="btn btn-sm {data.filter === 'favorites' ? 'btn-primary' : 'btn-ghost'}">Favorites</a>
+	<a href={searchHref({ filter: 'active' })} class="btn btn-sm {data.filter === 'active' ? 'btn-primary' : 'btn-ghost'}">Active</a>
+	<a href={searchHref({ filter: 'archived' })} class="btn btn-sm {data.filter === 'archived' ? 'btn-primary' : 'btn-ghost'}">Archived</a>
+	<a href={searchHref({ filter: 'favorites' })} class="btn btn-sm {data.filter === 'favorites' ? 'btn-primary' : 'btn-ghost'}">Favorites</a>
 </div>
 
 <div class="mt-3 flex flex-wrap gap-2">
@@ -171,7 +186,12 @@
 {#if allTags.length}
 	<div class="mt-3 flex flex-wrap gap-1.5">
 		{#each allTags as tag}
-			<a href="?tag={tag}" class="badge badge-slate text-xs {data.tag === tag ? 'badge-brand' : ''}">{tag}</a>
+			{@const active = activeTagLower === tag.toLowerCase()}
+			<a
+				href={searchHref({ tag: active ? null : tag })}
+				class="badge text-xs {active ? 'badge-brand' : 'badge-slate'}"
+				aria-current={active ? 'true' : undefined}
+			>{tag}</a>
 		{/each}
 	</div>
 {/if}

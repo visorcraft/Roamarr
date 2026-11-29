@@ -10,6 +10,7 @@ import {
 } from './attachments/attachmentService';
 import type { AttachmentRecord } from './attachments/attachmentRepo';
 import * as tripsRepo from './repositories/tripsRepo';
+import { publishTripChanged } from './eventBus';
 
 type AttachmentLinkContext = {
 	link: expensesRepo.ExpenseAttachmentLinkRow;
@@ -65,6 +66,7 @@ export async function addAttachment(
 		filename: file.name
 	});
 
+	publishTripChanged(expense.tripId);
 	return { link, attachment };
 }
 
@@ -74,7 +76,8 @@ export function listAttachments(expenseId: number): expensesRepo.AttachmentRow[]
 
 export async function readAttachment(
 	userId: number,
-	linkId: number
+	linkId: number,
+	expected?: { tripId?: number; expenseId?: number }
 ): Promise<{
 	stream: ReadableStream<Uint8Array>;
 	record: AttachmentRecord;
@@ -83,12 +86,24 @@ export async function readAttachment(
 	linkId: number;
 }> {
 	const { link, tripId } = requireAttachmentLinkForView(userId, linkId);
+	if (expected?.tripId != null && tripId !== expected.tripId) throw error(404, 'Attachment not found');
+	if (expected?.expenseId != null && link.expenseId !== expected.expenseId) {
+		throw error(404, 'Attachment not found');
+	}
 	const { stream, record } = await readAttachmentStream(link.attachmentId);
 	return { stream, record, tripId, expenseId: link.expenseId, linkId };
 }
 
-export async function deleteAttachment(userId: number, linkId: number): Promise<void> {
+export async function deleteAttachment(
+	userId: number,
+	linkId: number,
+	expected?: { tripId?: number; expenseId?: number }
+): Promise<void> {
 	const { link, tripId } = requireAttachmentLinkForEdit(userId, linkId);
+	if (expected?.tripId != null && tripId !== expected.tripId) throw error(404, 'Attachment not found');
+	if (expected?.expenseId != null && link.expenseId !== expected.expenseId) {
+		throw error(404, 'Attachment not found');
+	}
 	const attachmentId = link.attachmentId;
 	expensesRepo.deleteExpenseAttachmentLink(link.id);
 	const attachment = await deleteGenericAttachment(attachmentId);
@@ -98,4 +113,5 @@ export async function deleteAttachment(userId: number, linkId: number): Promise<
 		attachmentId,
 		filename: attachment.filename
 	});
+	publishTripChanged(tripId);
 }

@@ -101,6 +101,7 @@ function validateLinkForm(
 
 export async function addDocumentLink(event: RequestEvent) {
 	const { user, tripId, formData } = await withTripAction(event);
+	requireEditableTrip(user.id, tripId);
 
 	const validated = validateLinkForm(formData);
 	if ('errors' in validated) {
@@ -110,8 +111,22 @@ export async function addDocumentLink(event: RequestEvent) {
 	throw redirect(303, `/trips/${tripId}?tab=documents#documents`);
 }
 
+export async function updateDocumentLink(event: RequestEvent) {
+	const { user, tripId, formData } = await withTripAction(event);
+	requireEditableTrip(user.id, tripId);
+	const linkIdResult = positiveIdFromForm(formData.get('linkId'), 'linkId');
+	if (!linkIdResult.ok) return fail(400, { error: linkIdResult.error, errors: { linkId: linkIdResult.error } });
+	const validated = validateLinkForm(formData);
+	if ('errors' in validated) {
+		return fail(400, { error: validated.message, errors: validated.errors });
+	}
+	editDocumentLink(user.id, tripId, linkIdResult.value, validated);
+	throw redirect(303, `/trips/${tripId}?tab=documents#documents`);
+}
+
 export async function deleteDocumentLink(event: RequestEvent) {
 	const { user, tripId, formData } = await withTripAction(event);
+	requireEditableTrip(user.id, tripId);
 	const linkIdResult = positiveIdFromForm(formData.get('linkId'), 'linkId');
 	if (!linkIdResult.ok) return fail(400, { error: linkIdResult.error });
 

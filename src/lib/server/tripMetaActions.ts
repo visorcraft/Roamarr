@@ -13,7 +13,8 @@ import {
 } from './repositories/profileRepo';
 import { addComment, updateComment, deleteComment } from './tripComments';
 import { shareItineraryWithContact } from './emergencyContacts';
-import { addAttachment } from './tripExpenseAttachments';
+import { addAttachment, deleteAttachment } from './tripExpenseAttachments';
+import * as expensesRepo from './repositories/expensesRepo';
 import { uploadTripPoster } from './tripPoster';
 import { saveTripTemplate } from './tripTemplates';
 import { autoMarkFromTrip } from './visitedPlaces';
@@ -215,11 +216,24 @@ export async function addAttachmentAction(event: RequestEvent) {
 	if (!expenseIdResult.ok) {
 		return fail(400, { error: expenseIdResult.error, errors: { expenseId: expenseIdResult.error } });
 	}
+	const expense = expensesRepo.getExpenseById(expenseIdResult.value);
+	if (!expense || expense.tripId !== tripId) throw error(404, 'Expense not found');
 	const file = formData.get('file');
 	if (!(file instanceof File) || file.size === 0) {
 		return fail(400, { error: 'File is required', errors: { file: 'File is required' } });
 	}
 	await addAttachment(user.id, expenseIdResult.value, file);
+	throw redirect(303, `/trips/${tripId}?tab=money#money`);
+}
+
+export async function deleteAttachmentAction(event: RequestEvent) {
+	const { user, tripId, formData } = await withTripAction(event);
+	requireEditableTrip(user.id, tripId);
+	const attachmentIdResult = positiveIdFromForm(formData.get('attachmentId'), 'attachmentId');
+	if (!attachmentIdResult.ok) {
+		return fail(400, { error: attachmentIdResult.error, errors: { attachmentId: attachmentIdResult.error } });
+	}
+	await deleteAttachment(user.id, attachmentIdResult.value, { tripId });
 	throw redirect(303, `/trips/${tripId}?tab=money#money`);
 }
 

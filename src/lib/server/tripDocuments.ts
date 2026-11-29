@@ -15,6 +15,17 @@ import { withTripAction } from './actions';
 import { safeTripRedirect } from './params';
 import { positiveIdFromForm, Validator } from './validation';
 
+const DOCUMENT_EXTENSIONS = ['.pdf', '.jpg', '.jpeg', '.png', '.webp', '.gpx'];
+
+/** Lowercase extension when it is one the download route may preserve. */
+export function allowedDocumentExtension(filename: string): string | undefined {
+	const base = filename.trim().toLowerCase();
+	const dot = base.lastIndexOf('.');
+	if (dot < 0) return undefined;
+	const ext = base.slice(dot);
+	return DOCUMENT_EXTENSIONS.includes(ext) ? ext : undefined;
+}
+
 export type { TripDocumentRow } from './repositories/tripDocumentsRepo';
 
 type DocLinkContext = {
@@ -106,7 +117,8 @@ export function listDocumentsBySegment(segmentIds: number[]) {
 
 export async function readTripDocument(
 	userId: number,
-	docId: number
+	docId: number,
+	expectedTripId?: number
 ): Promise<{
 	stream: ReadableStream<Uint8Array>;
 	record: AttachmentRecord;
@@ -115,12 +127,44 @@ export async function readTripDocument(
 	label: string | null;
 }> {
 	const { link, tripId } = requireDocForView(userId, docId);
+	if (expectedTripId != null && tripId !== expectedTripId) throw error(404, 'Document not found');
 	const { stream, record } = await readAttachmentStream(link.attachmentId);
 	return { stream, record, tripId, docId: link.id, label: link.label };
 }
 
-export async function deleteTripDocument(userId: number, docId: number): Promise<void> {
+export async function updateTripDocument(
+	userId: number,
+	docId: number,
+	patch: { label?: string | null; notes?: string | null; segmentId?: number | null },
+	expectedTripId?: number
+): Promise<docsRepo.TripDocumentLinkRow> {
 	const { link, tripId } = requireDocForEdit(userId, docId);
+	if (expectedTripId != null && tripId !== expectedTripId) throw error(404, 'Document not found');
+
+	const v = new Validator();
+	if (typeof patch.label === 'string') v.optionalString(patch.label, 'label', { max: 200 });
+	if (typeof patch.notes === 'string') v.optionalString(patch.notes, 'notes', { max: 2000 });
+	if (!v.ok()) throw error(400, v.errors.label ?? v.errors.notes ?? v.failMessage());
+
+	const segmentId =
+		patch.segmentId !== undefined ? assertSegmentOnTrip(tripId, patch.segmentId) : link.segmentId;
+	const updated = docsRepo.updateTripDocumentLink(link.id, {
+		label: patch.label !== undefined ? patch.label : link.label,
+		notes: patch.notes !== undefined ? patch.notes : link.notes,
+		segmentId
+	});
+	if (!updated) throw error(404, 'Document not found');
+	logAudit(userId, 'update', 'trip_document', docId, { tripId, segmentId: updated.segmentId });
+	return updated;
+}
+
+export async function deleteTripDocument(
+	userId: number,
+	docId: number,
+	expectedTripId?: number
+): Promise<void> {
+	const { link, tripId } = requireDocForEdit(userId, docId);
+	if (expectedTripId != null && tripId !== expectedTripId) throw error(404, 'Document not found');
 	const attachmentId = link.attachmentId;
 	// Delete the link first: the attachment delete below cascades the
 	// trip_documents row away via the FK, so it must run before the repo delete.
@@ -175,6 +219,39 @@ export async function uploadTripDocumentAction(event: RequestEvent) {
 
 	const redirectTo = String(formData.get('redirectTo') ?? '');
 	throw redirect(303, safeTripRedirect(redirectTo, tripId));
+}
+
+export async function updateTripDocumentAction(event: RequestEvent) {
+	const { user, tripId, formData } = await withTripAction(event);
+	requireEditableTrip(user.id, tripId);
+	const docIdResult = positiveIdFromForm(formData.get('documentId'), 'documentId');
+	if (!docIdResult.ok) {
+		return fail(400, { error: docIdResult.error, errors: { documentId: docIdResult.error } });
+	}
+
+	const v = new Validator();
+	const label = v.optionalString(formData.get('label'), 'label', { max: 200 });
+	const notes = v.optionalString(formData.get('notes'), 'notes', { max: 2000 });
+	const segmentRaw = formData.get('segmentId');
+	let segmentId: number | null = null;
+	if (segmentRaw != null && String(segmentRaw).trim() !== '') {
+		const parsed = positiveIdFromForm(segmentRaw, 'segmentId');
+		if (!parsed.ok) return fail(400, { error: parsed.error, errors: { segmentId: parsed.error } });
+		segmentId = parsed.value;
+	}
+	if (!v.ok()) return fail(400, { error: v.failMessage(), errors: v.errors });
+
+	await updateTripDocument(
+		user.id,
+		docIdResult.value,
+		{ label: label ?? null, notes: notes ?? null, segmentId },
+		tripId
+	);
+	const requested = String(formData.get('redirectTo') ?? '').trim();
+	const target = requested
+		? safeTripRedirect(requested, tripId)
+		: `/trips/${tripId}?tab=documents#documents`;
+	throw redirect(303, target);
 }
 
 export async function deleteTripDocumentAction(event: RequestEvent) {

@@ -13,6 +13,7 @@ import {
 	editDocumentLink,
 	removeDocumentLink,
 	addDocumentLink,
+	updateDocumentLink,
 	deleteDocumentLink
 } from './tripDocumentLinks';
 import { tripDocumentLinks, auditLogs } from './db/mongrelSchema';
@@ -197,4 +198,82 @@ test('deleteDocumentLink action removes a link and redirects', async () => {
 	expect(
 		kit.selectFrom(tripDocumentLinks).where(eq(tripDocumentLinks.id, BigInt(link.id))).executeSync()[0]
 	).toBeUndefined();
+});
+
+test('updateDocumentLink action updates label, url, and notes and redirects', async () => {
+	const kit = getKit();
+	const u = makeSyncedUser(kit, { email: 'dl11@x.c' });
+	const t = makeSyncedTrip(kit, { ownerId: u.id, name: 'T' });
+	const link = createDocumentLink(u.id, t.id, {
+		label: 'Old',
+		url: 'https://old.example',
+		notes: 'Before'
+	});
+
+	const event = makeFormEvent(u, { id: String(t.id) }, {
+		linkId: String(link.id),
+		label: 'New label',
+		url: 'https://new.example/path',
+		notes: 'After'
+	});
+	await expect(updateDocumentLink(event)).rejects.toMatchObject({
+		status: 303,
+		location: `/trips/${t.id}?tab=documents#documents`
+	});
+
+	const rows = listDocumentLinks(t.id);
+	expect(rows).toHaveLength(1);
+	expect(rows[0].label).toBe('New label');
+	expect(rows[0].url).toBe('https://new.example/path');
+	expect(rows[0].notes).toBe('After');
+});
+
+test('updateDocumentLink action returns fail(400) for invalid input', async () => {
+	const kit = getKit();
+	const u = makeSyncedUser(kit, { email: 'dl12@x.c' });
+	const t = makeSyncedTrip(kit, { ownerId: u.id, name: 'T' });
+	const link = createDocumentLink(u.id, t.id, { label: 'Keep', url: 'https://keep.example' });
+
+	const missingId = makeFormEvent(u, { id: String(t.id) }, { label: 'X', url: 'https://ok.example' });
+	const missing = (await updateDocumentLink(missingId)) as { status: number; data: { error: string } };
+	expect(missing.status).toBe(400);
+	expect(missing.data.error).toContain('linkId');
+
+	const bad = makeFormEvent(u, { id: String(t.id) }, {
+		linkId: String(link.id),
+		label: '',
+		url: 'not-a-url'
+	});
+	const result = (await updateDocumentLink(bad)) as {
+		status: number;
+		data: { errors?: Record<string, string> };
+	};
+	expect(result.status).toBe(400);
+	expect(result.data.errors?.label).toBeDefined();
+	expect(result.data.errors?.url).toBeDefined();
+	expect(listDocumentLinks(t.id)[0].label).toBe('Keep');
+});
+
+test('updateDocumentLink action rejects a non-editor and a link from another trip', async () => {
+	const kit = getKit();
+	const owner = makeSyncedUser(kit, { email: 'dl13-a@x.c' });
+	const other = makeSyncedUser(kit, { email: 'dl13-b@x.c' });
+	const t1 = makeSyncedTrip(kit, { ownerId: owner.id, name: 'T1' });
+	const t2 = makeSyncedTrip(kit, { ownerId: owner.id, name: 'T2' });
+	const link = createDocumentLink(owner.id, t1.id, { label: 'Owned', url: 'https://owned.example' });
+
+	const stranger = makeFormEvent(other, { id: String(t1.id) }, {
+		linkId: 'nope',
+		label: '',
+		url: 'not-a-url'
+	});
+	await expect(updateDocumentLink(stranger)).rejects.toMatchObject({ status: 404 });
+
+	const wrongTrip = makeFormEvent(owner, { id: String(t2.id) }, {
+		linkId: String(link.id),
+		label: 'Moved',
+		url: 'https://moved.example'
+	});
+	await expect(updateDocumentLink(wrongTrip)).rejects.toMatchObject({ status: 404 });
+	expect(listDocumentLinks(t1.id)[0].label).toBe('Owned');
 });

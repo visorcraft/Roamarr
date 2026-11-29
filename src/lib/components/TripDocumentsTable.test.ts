@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { describe, it, expect, vi, afterEach } from 'vitest';
+
+vi.mock('$app/navigation', () => ({ invalidateAll: vi.fn(async () => {}) }));
 // @ts-ignore — internal Svelte client runtime, used by the inline DOM test helper
 import { mount, unmount } from '../../../node_modules/svelte/src/internal/client/render.js';
 // @ts-ignore — internal Svelte client runtime
@@ -88,6 +90,13 @@ describe('TripDocumentsTable', () => {
 			'Delete “this file”? This cannot be undone.'
 		);
 		expect(m.trip_documents_unnamed_file()).toBe('this file');
+		expect(m.trip_documents_action_edit()).toBe('Edit');
+		expect(m.trip_documents_edit_title()).toBe('Edit file');
+		expect(m.trip_documents_field_label()).toBe('Label');
+		expect(m.trip_documents_field_scope()).toBe('Scope');
+		expect(m.trip_documents_field_notes()).toBe('Notes');
+		expect(m.trip_documents_action_save()).toBe('Save');
+		expect(m.trip_documents_action_cancel()).toBe('Cancel');
 	});
 
 	it('headers come from the catalog', async () => {
@@ -221,6 +230,101 @@ describe('TripDocumentsTable', () => {
 		const readOnlyHtml = readOnlyActionColumn.formatter(null, row) as { __html: string };
 		expect(readOnlyHtml.__html).toContain(m.trip_documents_action_open());
 		expect(readOnlyHtml.__html).not.toContain(m.trip_documents_action_delete());
+		expect(readOnlyHtml.__html).not.toContain(m.trip_documents_action_edit());
+	});
+
+	it('escapes notes under the file link', async () => {
+		mountTable({ tripId: 7, documents: [] });
+		await tick();
+		const nameCol = lastConfig().columns.find((c: { id: string }) => c.id === 'name');
+		const html = nameCol.formatter(null, {
+			id: 4,
+			label: 'Pass',
+			filename: 'pass.pdf',
+			notes: '<script>alert(1)</script>',
+			sizeBytes: 10
+		}).__html as string;
+		expect(html).toContain('class="block text-xs"');
+		expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+		expect(html).not.toContain('<script>');
+
+		mountTable({ tripId: 7, compact: true });
+		await tick();
+		const compactName = lastConfig().columns.find((c: { id: string }) => c.id === 'name');
+		const compactHtml = compactName.formatter(null, {
+			id: 4,
+			label: 'Pass',
+			filename: 'pass.pdf',
+			notes: '<script>alert(1)</script>',
+			sizeBytes: 10
+		}).__html as string;
+		expect(compactHtml).not.toContain('block text-xs');
+	});
+
+	it('opens the edit panel for editors and submits the document update', async () => {
+		const row = {
+			id: 4,
+			label: 'Pass',
+			filename: 'pass.pdf',
+			notes: 'Window',
+			segmentId: 3,
+			sizeBytes: 10
+		};
+		mountTable({
+			tripId: 7,
+			canEdit: true,
+			segmentTitles: { 3: 'Tokyo' },
+			documents: [row]
+		});
+		await tick();
+		const config = lastConfig();
+		await config.server.data({ url: {} });
+		const container = renderFn.mock.lastCall![0] as HTMLDivElement;
+		const actionColumn = config.columns[config.columns.length - 1];
+		container.innerHTML = (actionColumn.formatter(null, row) as { __html: string }).__html;
+		expect(container.innerHTML).toContain(m.trip_documents_action_edit());
+
+		const select = container.querySelector('[data-grid-action-select]') as HTMLSelectElement;
+		select.value = 'edit';
+		select.dispatchEvent(new Event('change', { bubbles: true }));
+		flushSync();
+
+		expect(document.body.textContent).toContain(m.trip_documents_edit_title());
+		const labelInput = document.body.querySelector(
+			`[aria-label="${m.trip_documents_field_label()}"]`
+		) as HTMLInputElement;
+		expect(labelInput.value).toBe('Pass');
+		labelInput.value = 'Boarding pass';
+		labelInput.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+
+		const fetchMock = vi.fn(async () =>
+			new Response(JSON.stringify({ type: 'redirect', status: 303, location: '/trips/7?tab=documents#documents' }), {
+				status: 200,
+				headers: { 'content-type': 'application/json' }
+			})
+		);
+		vi.stubGlobal('fetch', fetchMock);
+		try {
+			const save = [...document.body.querySelectorAll('button')].find(
+				(button) => button.textContent === m.trip_documents_action_save()
+			) as HTMLButtonElement;
+			save.click();
+			await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+		} finally {
+			vi.unstubAllGlobals();
+		}
+
+		const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+		expect(String(url)).toBe('/trips/7?/updateTripDocument');
+		expect(init.method).toBe('POST');
+		expect((init.headers as Record<string, string>).accept).toBe('application/json');
+		expect((init.headers as Record<string, string>)['x-sveltekit-action']).toBe('true');
+		const body = init.body as FormData;
+		expect(body.get('documentId')).toBe('4');
+		expect(body.get('label')).toBe('Boarding pass');
+		expect(body.get('notes')).toBe('Window');
+		expect(body.get('segmentId')).toBe('3');
 	});
 
 	it('keeps UI strings out of the component source', () => {
@@ -242,7 +346,14 @@ describe('TripDocumentsTable', () => {
 			"'Delete file'",
 			"'Delete'",
 			"'this file'",
-			'This cannot be undone.'
+			'This cannot be undone.',
+			"'Edit file'",
+			"'Label'",
+			"'Scope'",
+			"'Notes'",
+			"'Save'",
+			"'Cancel'",
+			"'Edit'"
 		]) {
 			expect(source).not.toContain(literal);
 		}

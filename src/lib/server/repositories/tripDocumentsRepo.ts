@@ -11,7 +11,7 @@ import { kit, getDb } from '$lib/server/db';
 import { tripDocuments, attachments } from '$lib/server/db/mongrelSchema';
 import { nowIso } from '$lib/server/tz';
 import { publishTripChanged } from '$lib/server/eventBus';
-import { toBigInt, idFromBigInt as num, optionalFkNumber as nullableIntToNumber, getConstraintKit as constraintKit } from './kitHelpers';
+import { toBigInt, idFromBigInt as num, optionalFkNumber as nullableIntToNumber, getConstraintKit as constraintKit, kitReinsertWithId } from './kitHelpers';
 
 export interface TripDocumentRow {
 	/** Link row id (use in download/delete URLs). */
@@ -167,6 +167,29 @@ export function getTripDocumentLinkById(id: number): TripDocumentLinkRow | null 
 		label: (link.label as string | null) ?? null,
 		notes: (link.notes as string | null) ?? null,
 		createdAt: link.created_at
+	};
+}
+
+export function updateTripDocumentLink(
+	id: number,
+	patch: { label?: string | null; notes?: string | null; segmentId?: number | null }
+): TripDocumentLinkRow | null {
+	const existing = kit.selectFrom(tripDocuments).where(kitEq(tripDocuments.id, toBigInt(id))).executeSync()[0];
+	if (!existing) return null;
+	const next = kitReinsertWithId(tripDocuments, existing as unknown as Record<string, unknown>, {
+		label: patch.label?.trim() || null,
+		notes: patch.notes?.trim() || null,
+		segment_id: patch.segmentId != null ? toBigInt(patch.segmentId) : null
+	});
+	publishTripChanged(num(existing.trip_id));
+	return {
+		id: num(next.id as bigint),
+		tripId: num(next.trip_id as bigint),
+		segmentId: nullableIntToNumber(next.segment_id as bigint | null),
+		attachmentId: num(next.attachment_id as bigint),
+		label: (next.label as string | null) ?? null,
+		notes: (next.notes as string | null) ?? null,
+		createdAt: next.created_at as Date | string
 	};
 }
 

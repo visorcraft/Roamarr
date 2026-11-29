@@ -46,12 +46,15 @@ import {
 	tripExpenseAttachments,
 	tripDocuments,
 	galleryImages,
-	attachments
+	attachments,
+	tripDocumentLinks
 } from '$lib/server/db/mongrelSchema';
 import * as usersRepo from '$lib/server/repositories/usersRepo';
 import * as tripsRepo from '$lib/server/repositories/tripsRepo';
 import { upsertCustomReminder } from '$lib/server/reminders';
 import { setDayNote } from '$lib/server/tripDayNotes';
+import { createDocumentLink } from '$lib/server/tripDocumentLinks';
+import { addTripDocument } from '$lib/server/tripDocuments';
 import { addHomeTask } from '$lib/server/tripHomeTasks';
 import { upsertAttendee } from '$lib/server/segmentAttendees';
 import { tripDayNotes } from '$lib/server/db/mongrelSchema';
@@ -738,6 +741,64 @@ test('addAttachment action uploads a receipt and redirects', async () => {
 	});
 
 	expect(kit.selectFrom(tripExpenseAttachments).where(eq(tripExpenseAttachments.expense_id, BigInt(e.id))).executeSync()).toHaveLength(1);
+});
+
+test('deleteAttachment action removes a receipt and redirects to the money tab', async () => {
+	const u = makeUser(kit, { email: 'att-del@x.c', passwordHash: 'x', displayName: 'U' });
+	const t = makeTrip(kit, u.id, { name: 'T' });
+	const e = makeExpense(kit, { tripId: t.id, description: 'Dinner', amount: 5000, currency: 'USD' });
+	const upload = new FormData();
+	upload.set('expenseId', String(e.id));
+	const pngMagic = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+	upload.set('file', new File([Buffer.concat([pngMagic, Buffer.from('hello')])], 'receipt.png', { type: 'image/png' }));
+	await expect(actions.addAttachment(formEvent(u, t.id, upload))).rejects.toMatchObject({ status: 303 });
+
+	const link = kit.selectFrom(tripExpenseAttachments).where(eq(tripExpenseAttachments.expense_id, BigInt(e.id))).executeSync()[0];
+	const remove = new FormData();
+	remove.set('attachmentId', String(link.id));
+	await expect(actions.deleteAttachment(formEvent(u, t.id, remove))).rejects.toMatchObject({
+		status: 303,
+		location: `/trips/${t.id}?tab=money#money`
+	});
+	expect(kit.selectFrom(tripExpenseAttachments).where(eq(tripExpenseAttachments.expense_id, BigInt(e.id))).executeSync()).toHaveLength(0);
+});
+
+test('updateDocumentLink and updateTripDocument actions save and redirect', async () => {
+	const u = makeUser(kit, { email: 'doc-upd@x.c', passwordHash: 'x', displayName: 'U' });
+	const t = makeTrip(kit, u.id, { name: 'T' });
+	const seg = makeSegment(kit, t.id, { title: 'Museum' });
+	const link = createDocumentLink(u.id, t.id, { label: 'Old', url: 'https://old.example', notes: 'n' });
+	const linkForm = new FormData();
+	linkForm.set('linkId', String(link.id));
+	linkForm.set('label', 'Booking');
+	linkForm.set('url', 'https://booking.example/1');
+	linkForm.set('notes', 'Updated');
+	await expect(actions.updateDocumentLink(formEvent(u, t.id, linkForm))).rejects.toMatchObject({
+		status: 303,
+		location: `/trips/${t.id}?tab=documents#documents`
+	});
+	const storedLink = kit.selectFrom(tripDocumentLinks).where(eq(tripDocumentLinks.id, BigInt(link.id))).executeSync()[0];
+	expect(storedLink.label).toBe('Booking');
+	expect(storedLink.url).toBe('https://booking.example/1');
+
+	const pngMagic = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+	const { link: doc } = await addTripDocument(u.id, t.id, {
+		file: new File([Buffer.concat([pngMagic, Buffer.from('pass')])], 'pass.png', { type: 'image/png' }),
+		label: 'Draft'
+	});
+	const docForm = new FormData();
+	docForm.set('documentId', String(doc.id));
+	docForm.set('label', 'Boarding pass');
+	docForm.set('notes', 'Gate A');
+	docForm.set('segmentId', String(seg.id));
+	await expect(actions.updateTripDocument(formEvent(u, t.id, docForm))).rejects.toMatchObject({
+		status: 303,
+		location: `/trips/${t.id}?tab=documents#documents`
+	});
+	const storedDoc = kit.selectFrom(tripDocuments).where(eq(tripDocuments.id, BigInt(doc.id))).executeSync()[0];
+	expect(storedDoc.label).toBe('Boarding pass');
+	expect(storedDoc.notes).toBe('Gate A');
+	expect(Number(storedDoc.segment_id)).toBe(seg.id);
 });
 
 test('uploadTripPoster action stores the selected image and redirects', async () => {

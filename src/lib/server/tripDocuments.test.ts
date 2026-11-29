@@ -12,12 +12,19 @@ vi.mock('./db', async () => {
 
 import {
 	addTripDocument,
+	allowedDocumentExtension,
 	deleteTripDocument,
 	listTripDocuments,
 	listSegmentDocuments,
-	readTripDocument
+	readTripDocument,
+	updateTripDocument,
+	updateTripDocumentAction
 } from './tripDocuments';
-import { tripDocuments, trips, users, segments } from './db/mongrelSchema';
+import { GET as getWebDocument } from '../../routes/trips/[id]/documents/[docId]/+server';
+import { GET as getMobileDocument, DELETE as deleteMobileDocument } from '../../routes/api/mobile/trips/[id]/documents/[docId]/+server';
+import * as attachmentService from './attachments/attachmentService';
+import { tripDocuments, trips, users, segments, auditLogs } from './db/mongrelSchema';
+import { makeFormEvent } from '../../../tests/eventHelpers';
 import { eq, type KitDatabase } from '@visorcraft/mongreldb-kit';
 import { makeSyncedUser, makeSyncedTrip, makeShare, streamToBuffer } from '../../../tests/helpers';
 import { addSegment } from './segments';
@@ -246,4 +253,176 @@ test('deleteTripDocumentLink publishes nothing when the link does not exist', ()
 	const before = currentTripRev(t.id);
 	expect(docsRepo.deleteTripDocumentLink(999999)).toBe(false);
 	expect(currentTripRev(t.id)).toBe(before);
+});
+
+test('allowedDocumentExtension keeps receipt and track suffixes and drops the rest', () => {
+	expect(allowedDocumentExtension('boarding.PDF')).toBe('.pdf');
+	expect(allowedDocumentExtension('photo.jpg')).toBe('.jpg');
+	expect(allowedDocumentExtension('photo.JPEG')).toBe('.jpeg');
+	expect(allowedDocumentExtension('scan.png')).toBe('.png');
+	expect(allowedDocumentExtension('shot.webp')).toBe('.webp');
+	expect(allowedDocumentExtension('trail.gpx')).toBe('.gpx');
+	expect(allowedDocumentExtension('setup.exe')).toBeUndefined();
+	expect(allowedDocumentExtension('page.html')).toBeUndefined();
+	expect(allowedDocumentExtension('noext')).toBeUndefined();
+});
+
+test('updateTripDocument updates label, notes, and segment, audits, and publishes', async () => {
+	const { kit, u, t } = seed();
+	const seg = addSegment(u.id, t.id, {
+		type: 'event',
+		title: 'Museum',
+		localStart: '2026-09-01T09:00',
+		startTz: 'UTC'
+	});
+	const { link } = await addTripDocument(u.id, t.id, {
+		file: fileFromString('voucher', 'voucher.pdf', 'application/pdf'),
+		label: 'Old',
+		notes: 'Before'
+	});
+	const before = currentTripRev(t.id);
+	const updated = await updateTripDocument(u.id, link.id, {
+		label: '  New label  ',
+		notes: '  After  ',
+		segmentId: Number(seg.id)
+	});
+	expect(updated.label).toBe('New label');
+	expect(updated.notes).toBe('After');
+	expect(updated.segmentId).toBe(Number(seg.id));
+	expect(currentTripRev(t.id)).toBe(before + 1);
+	const logs = kit.selectFrom(auditLogs).where(eq(auditLogs.user_id, BigInt(u.id))).executeSync();
+	expect(logs.some((row) => row.action === 'update' && row.entity_type === 'trip_document')).toBe(true);
+});
+
+test('updateTripDocument rejects a segment from another trip and an overlong label', async () => {
+	const { kit, u, t } = seed();
+	const other = makeSyncedTrip(kit, { ownerId: u.id, name: 'Other' });
+	const seg = addSegment(u.id, other.id, {
+		type: 'note',
+		title: 'N',
+		localStart: '2026-09-01T09:00',
+		startTz: 'UTC'
+	});
+	const { link } = await addTripDocument(u.id, t.id, { file: fileFromString('x', 'x.png'), label: 'Keep' });
+	await expect(updateTripDocument(u.id, link.id, { segmentId: Number(seg.id) })).rejects.toMatchObject({
+		status: 400
+	});
+	await expect(updateTripDocument(u.id, link.id, { label: 'y'.repeat(201) })).rejects.toMatchObject({
+		status: 400
+	});
+	expect(docsRepo.getTripDocumentLinkById(link.id)?.label).toBe('Keep');
+	expect(docsRepo.getTripDocumentLinkById(link.id)?.segmentId).toBeNull();
+});
+
+test('updateTripDocumentAction saves metadata and redirects to the documents tab', async () => {
+	const { u, t } = seed();
+	const seg = addSegment(u.id, t.id, {
+		type: 'event',
+		title: 'Dinner',
+		localStart: '2026-09-02T19:00',
+		startTz: 'UTC'
+	});
+	const { link } = await addTripDocument(u.id, t.id, {
+		file: fileFromString('note', 'note.png'),
+		label: 'Draft'
+	});
+	const event = makeFormEvent(u, { id: String(t.id) }, {
+		documentId: String(link.id),
+		label: 'Final',
+		notes: 'Window seat',
+		segmentId: String(seg.id)
+	});
+	await expect(updateTripDocumentAction(event)).rejects.toMatchObject({
+		status: 303,
+		location: `/trips/${t.id}?tab=documents#documents`
+	});
+	const stored = docsRepo.getTripDocumentLinkById(link.id);
+	expect(stored?.label).toBe('Final');
+	expect(stored?.notes).toBe('Window seat');
+	expect(stored?.segmentId).toBe(Number(seg.id));
+
+	const invalid = makeFormEvent(u, { id: String(t.id) }, {
+		documentId: String(link.id),
+		label: 'z'.repeat(201),
+		notes: 'ok'
+	});
+	const failed = (await updateTripDocumentAction(invalid)) as { status: number; data: { errors?: Record<string, string> } };
+	expect(failed.status).toBe(400);
+	expect(failed.data.errors?.label).toBeDefined();
+});
+
+test('readTripDocument rejects a mismatched trip before opening a stream', async () => {
+	const { kit, u, t } = seed();
+	const other = makeSyncedTrip(kit, { ownerId: u.id, name: 'Other' });
+	const { link } = await addTripDocument(u.id, t.id, { file: fileFromString('secret', 'secret.png') });
+	const spy = vi.spyOn(attachmentService, 'readAttachmentStream');
+	await expect(readTripDocument(u.id, link.id, other.id)).rejects.toMatchObject({ status: 404 });
+	expect(spy).not.toHaveBeenCalled();
+	spy.mockRestore();
+});
+
+function documentEvent(user: { id: number }, tripId: number, docId: number, search = '') {
+	const url = new URL(`http://localhost/trips/${tripId}/documents/${docId}${search}`);
+	return {
+		locals: { user },
+		params: { id: String(tripId), docId: String(docId) },
+		url,
+		request: new Request(url, { method: 'GET' })
+	} as any;
+}
+
+test('document downloads keep the stored extension and mobile delete does not open a stream', async () => {
+	const { kit, u, t } = seed();
+	const other = makeSyncedTrip(kit, { ownerId: u.id, name: 'Other' });
+	const pdf = fileFromString('pdf', 'pass.pdf', 'application/pdf');
+	const { link } = await addTripDocument(u.id, t.id, { file: pdf, label: 'Boarding pass' });
+	const gpxBody = '<gpx version="1.1"><trk></trk></gpx>';
+	const gpx = new File([gpxBody], 'hike.gpx', { type: 'text/xml' });
+	const { link: gpxLink, attachment: gpxAttachment } = await addTripDocument(u.id, t.id, {
+		file: gpx,
+		label: 'Trail'
+	});
+
+	const webPdf = await getWebDocument(documentEvent(u, t.id, link.id));
+	expect(webPdf.status).toBe(200);
+	expect(webPdf.headers.get('content-length')).toBe(String(pdf.size));
+	expect(webPdf.headers.get('cache-control')).toBe('private, no-store');
+	expect(webPdf.headers.get('content-disposition')).toContain('inline;');
+	expect(webPdf.headers.get('content-disposition')).toContain('Boarding pass.pdf');
+	await webPdf.arrayBuffer();
+
+	const webDownload = await getWebDocument(documentEvent(u, t.id, link.id, '?download=1'));
+	expect(webDownload.headers.get('content-disposition')).toContain('attachment;');
+	expect(webDownload.headers.get('content-disposition')).toContain('.pdf');
+	await webDownload.arrayBuffer();
+
+	const webGpx = await getWebDocument(documentEvent(u, t.id, gpxLink.id));
+	expect(webGpx.headers.get('content-disposition')).toContain('attachment;');
+	expect(webGpx.headers.get('content-disposition')).toContain('Trail.gpx');
+	expect(webGpx.headers.get('content-length')).toBe(String(gpxAttachment.sizeBytes));
+	expect(webGpx.headers.get('cache-control')).toBe('private, no-store');
+	await webGpx.arrayBuffer();
+
+	const mobilePdf = await getMobileDocument(documentEvent(u, t.id, link.id));
+	expect(mobilePdf.headers.get('content-disposition')).toContain('Boarding pass.pdf');
+	expect(mobilePdf.headers.get('content-length')).toBe(String(pdf.size));
+	expect(mobilePdf.headers.get('cache-control')).toBe('private, no-store');
+	await mobilePdf.arrayBuffer();
+
+	const mobileGpx = await getMobileDocument(documentEvent(u, t.id, gpxLink.id));
+	expect(mobileGpx.headers.get('content-disposition')).toContain('Trail.gpx');
+	await mobileGpx.arrayBuffer();
+
+	const spy = vi.spyOn(attachmentService, 'readAttachmentStream');
+	await expect(getWebDocument(documentEvent(u, other.id, link.id))).rejects.toMatchObject({ status: 404 });
+	expect(spy).not.toHaveBeenCalled();
+
+	const removed = await deleteMobileDocument({
+		...documentEvent(u, t.id, gpxLink.id),
+		request: new Request(`http://localhost/api/mobile/trips/${t.id}/documents/${gpxLink.id}`, { method: 'DELETE' })
+	});
+	expect(removed.status).toBe(204);
+	expect(spy).not.toHaveBeenCalled();
+	expect(docsRepo.getTripDocumentLinkById(gpxLink.id)).toBeNull();
+	spy.mockRestore();
 });

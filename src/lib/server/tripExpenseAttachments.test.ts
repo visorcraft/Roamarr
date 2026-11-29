@@ -11,6 +11,9 @@ vi.mock('./db', async () => {
 });
 
 import { addAttachment, deleteAttachment, listAttachments, readAttachment } from './tripExpenseAttachments';
+import { GET as getReceipt } from '../../routes/trips/[id]/expenses/[expenseId]/attachments/[attachmentId]/+server';
+import * as attachmentService from './attachments/attachmentService';
+import { currentTripRev } from './eventBus';
 import { tripExpenseAttachments, tripExpenses, users, trips } from './db/mongrelSchema';
 import { eq, type KitDatabase } from '@visorcraft/mongreldb-kit';
 import { makeSyncedUser, makeSyncedTrip, makeShare, streamToBuffer } from '../../../tests/helpers';
@@ -160,4 +163,91 @@ test('read-only viewer can read attachment they did not upload', async () => {
 	const { stream } = await readAttachment(viewer.id, link.id);
 	const out = await streamToBuffer(stream);
 	expect(out.toString('utf8')).toContain('read-only content');
+});
+
+test('addAttachment and deleteAttachment each publish one trip change', async () => {
+	const { u, t, e } = seed();
+	const beforeAdd = currentTripRev(t.id);
+	const { link } = await addAttachment(u.id, e.id, fileFromString('c', 'c.png'));
+	expect(currentTripRev(t.id)).toBe(beforeAdd + 1);
+
+	const beforeDelete = currentTripRev(t.id);
+	await deleteAttachment(u.id, link.id);
+	expect(currentTripRev(t.id)).toBe(beforeDelete + 1);
+});
+
+test('readAttachment rejects a mismatched trip or expense before opening a stream', async () => {
+	const { kit, u, t, e } = seed();
+	const otherTrip = makeSyncedTrip(kit, { ownerId: u.id, name: 'Other' });
+	const otherExpense = expensesRepo.createExpense({
+		tripId: t.id,
+		description: 'Taxi',
+		amount: 1200,
+		currency: 'USD'
+	});
+	const { link } = await addAttachment(u.id, e.id, fileFromString('secret', 'receipt.png'));
+	const spy = vi.spyOn(attachmentService, 'readAttachmentStream');
+
+	await expect(readAttachment(u.id, link.id, { tripId: otherTrip.id })).rejects.toMatchObject({ status: 404 });
+	await expect(readAttachment(u.id, link.id, { expenseId: otherExpense.id })).rejects.toMatchObject({ status: 404 });
+	await expect(deleteAttachment(u.id, link.id, { tripId: otherTrip.id })).rejects.toMatchObject({ status: 404 });
+	await expect(deleteAttachment(u.id, link.id, { expenseId: otherExpense.id })).rejects.toMatchObject({ status: 404 });
+	expect(spy).not.toHaveBeenCalled();
+	expect(listAttachments(e.id)).toHaveLength(1);
+	spy.mockRestore();
+});
+
+function receiptEvent(
+	user: { id: number },
+	tripId: number,
+	expenseId: number,
+	linkId: number,
+	search = ''
+) {
+	const url = new URL(
+		`http://localhost/trips/${tripId}/expenses/${expenseId}/attachments/${linkId}${search}`
+	);
+	return {
+		locals: { user },
+		params: {
+			id: String(tripId),
+			expenseId: String(expenseId),
+			attachmentId: String(linkId)
+		},
+		url,
+		request: new Request(url)
+	} as any;
+}
+
+test('receipt download sets private cache headers and refuses a mismatched url without a stream', async () => {
+	const { kit, u, t, e } = seed();
+	const other = makeSyncedTrip(kit, { ownerId: u.id, name: 'Other' });
+	const pdf = fileFromString('pdf-bytes', 'receipt.pdf', 'application/pdf');
+	const { link } = await addAttachment(u.id, e.id, pdf);
+	const image = await addAttachment(u.id, e.id, fileFromString('img', 'photo.png'));
+
+	const inlinePdf = await getReceipt(receiptEvent(u, t.id, e.id, link.id));
+	expect(inlinePdf.headers.get('cache-control')).toBe('private, no-store');
+	expect(inlinePdf.headers.get('content-length')).toBe(String(pdf.size));
+	expect(inlinePdf.headers.get('content-type')).toBe('application/pdf');
+	expect(inlinePdf.headers.get('content-disposition')).toContain('inline;');
+	expect(inlinePdf.headers.get('content-disposition')).toContain('receipt.pdf');
+	await inlinePdf.arrayBuffer();
+
+	const forced = await getReceipt(receiptEvent(u, t.id, e.id, link.id, '?download=1'));
+	expect(forced.headers.get('content-disposition')).toContain('attachment;');
+	expect(forced.headers.get('cache-control')).toBe('private, no-store');
+	expect(forced.headers.get('content-length')).toBe(String(pdf.size));
+	await forced.arrayBuffer();
+
+	const inlineImage = await getReceipt(receiptEvent(u, t.id, e.id, image.link.id));
+	expect(inlineImage.headers.get('content-disposition')).toContain('inline;');
+	expect(inlineImage.headers.get('content-type')).toBe('image/png');
+	await inlineImage.arrayBuffer();
+
+	const spy = vi.spyOn(attachmentService, 'readAttachmentStream');
+	await expect(getReceipt(receiptEvent(u, other.id, e.id, link.id))).rejects.toMatchObject({ status: 404 });
+	await expect(getReceipt(receiptEvent(u, t.id, e.id + 999, link.id))).rejects.toMatchObject({ status: 404 });
+	expect(spy).not.toHaveBeenCalled();
+	spy.mockRestore();
 });

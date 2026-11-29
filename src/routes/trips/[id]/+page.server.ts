@@ -12,10 +12,11 @@ import { addExpense, deleteExpense } from '$lib/server/tripExpenses';
 import { setAttendee, removeAttendee } from '$lib/server/segmentAttendees';
 import { addJournalEntry, updateJournalEntry, deleteJournalEntry } from '$lib/server/tripJournal';
 import { setDayNoteAction, deleteDayNoteAction } from '$lib/server/tripDayNotes';
-import { addDocumentLink, deleteDocumentLink } from '$lib/server/tripDocumentLinks';
+import { addDocumentLink, deleteDocumentLink, updateDocumentLink } from '$lib/server/tripDocumentLinks';
 import {
 	uploadTripDocumentAction,
-	deleteTripDocumentAction
+	deleteTripDocumentAction,
+	updateTripDocumentAction
 } from '$lib/server/tripDocuments';
 import {
 	uploadGalleryImagesAction,
@@ -68,6 +69,7 @@ import {
 	deleteCommentAction,
 	shareItineraryWithContactAction,
 	addAttachmentAction,
+	deleteAttachmentAction,
 	uploadTripPosterAction,
 	saveTripTemplateAction,
 	markVisitedPlacesAction
@@ -113,8 +115,10 @@ export const actions: Actions = {
 	setDayNote: setDayNoteAction,
 	deleteDayNote: deleteDayNoteAction,
 	addDocumentLink,
+	updateDocumentLink,
 	deleteDocumentLink,
 	uploadTripDocument: uploadTripDocumentAction,
+	updateTripDocument: updateTripDocumentAction,
 	deleteTripDocument: deleteTripDocumentAction,
 	uploadGalleryImages: uploadGalleryImagesAction,
 	removeGalleryImage: removeGalleryImageAction,
@@ -130,6 +134,7 @@ export const actions: Actions = {
 	deleteBudget: deleteBudgetAction,
 	shareItineraryWithContact: shareItineraryWithContactAction,
 	addAttachment: addAttachmentAction,
+	deleteAttachment: deleteAttachmentAction,
 	uploadTripPoster: uploadTripPosterAction,
 	saveTripTemplate: saveTripTemplateAction,
 	markVisitedPlaces: markVisitedPlacesAction,

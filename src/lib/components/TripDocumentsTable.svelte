@@ -41,6 +41,10 @@
 	} = $props();
 
 	let grid: { reload: () => void } | undefined = $state();
+	let editingId = $state<number | null>(null);
+	let editLabel = $state('');
+	let editNotes = $state('');
+	let editSegmentId = $state('');
 
 	function scopeLabel(segmentId: number | null | undefined): string {
 		if (segmentId == null) return m.trip_documents_whole_trip();
@@ -62,8 +66,12 @@
 			formatter: (_cell: unknown, row: Record<string, unknown>) => {
 				const id = Number(row.id);
 				const label = escapeHtml(String(row.label || row.filename || m.trip_documents_file_fallback()));
+				const notes =
+					!compact && typeof row.notes === 'string' && row.notes.length > 0
+						? `<span class="block text-xs" style="color: var(--theme-readable-muted)">${escapeHtml(String(row.notes))}</span>`
+						: '';
 				return html(
-					`<a href="/trips/${tripId}/documents/${id}" target="_blank" rel="noopener noreferrer" class="link">${label}</a>`
+					`<a href="/trips/${tripId}/documents/${id}" target="_blank" rel="noopener noreferrer" class="link">${label}</a>${notes}`
 				);
 			}
 		},
@@ -113,6 +121,10 @@
 						{
 							id: 'open',
 							label: m.trip_documents_action_open()
+						},
+						{
+							id: 'edit',
+							label: m.trip_documents_action_edit()
 						},
 						{
 							id: 'delete',
@@ -187,6 +199,13 @@
 			window.open(`/trips/${tripId}/documents/${id}`, '_blank', 'noopener,noreferrer');
 			return;
 		}
+		if (action === 'edit' && canEdit && !compact) {
+			editingId = id;
+			editLabel = String(row.label ?? '');
+			editNotes = typeof row.notes === 'string' ? row.notes : '';
+			editSegmentId = row.segmentId == null ? '' : String(row.segmentId);
+			return;
+		}
 		if (action === 'delete' && canEdit) {
 			// Fetch POST (no nested <form>) so this table works inside SegmentEditForm.
 			const body = new FormData();
@@ -211,6 +230,33 @@
 		}
 	}
 
+	function cancelDocumentEdit() {
+		editingId = null;
+	}
+
+	async function saveDocumentEdit() {
+		if (editingId == null) return;
+		const body = new FormData();
+		body.set('documentId', String(editingId));
+		body.set('label', editLabel);
+		body.set('notes', editNotes);
+		body.set('segmentId', editSegmentId);
+		body.set('redirectTo', `/trips/${tripId}?tab=documents#documents`);
+		const res = await fetch(`/trips/${tripId}?/updateTripDocument`, {
+			method: 'POST',
+			body,
+			headers: { accept: 'application/json', 'x-sveltekit-action': 'true' }
+		});
+		const result = deserialize(await res.text());
+		if (result.type === 'success' || result.type === 'redirect') {
+			editingId = null;
+			await invalidateAll();
+			queueMicrotask(() => grid?.reload());
+		} else if (result.type === 'failure' || result.type === 'error') {
+			await applyAction(result);
+		}
+	}
+
 	// Reload when the document list changes (after upload/delete invalidate).
 	$effect(() => {
 		void documents;
@@ -220,6 +266,35 @@
 </script>
 
 <div class="trip-documents-table">
+	{#if !compact && canEdit && editingId != null}
+		<div class="trip-documents-edit mb-3 space-y-2" role="dialog" aria-label={m.trip_documents_edit_title()}>
+			<p class="text-sm font-medium">{m.trip_documents_edit_title()}</p>
+			<label class="field">
+				<span class="label">{m.trip_documents_field_label()}</span>
+				<input class="input text-sm" bind:value={editLabel} aria-label={m.trip_documents_field_label()} />
+			</label>
+			<label class="field">
+				<span class="label">{m.trip_documents_field_scope()}</span>
+				<select class="input text-sm" bind:value={editSegmentId} aria-label={m.trip_documents_field_scope()}>
+					<option value="">{m.trip_documents_whole_trip()}</option>
+					{#each Object.entries(segmentTitles) as [id, title] (id)}
+						<option value={id}>{title}</option>
+					{/each}
+					{#if editSegmentId && segmentTitles[Number(editSegmentId)] == null}
+						<option value={editSegmentId}>{m.trip_documents_segment_fallback({ id: Number(editSegmentId) })}</option>
+					{/if}
+				</select>
+			</label>
+			<label class="field">
+				<span class="label">{m.trip_documents_field_notes()}</span>
+				<textarea class="input text-sm" rows="3" bind:value={editNotes} aria-label={m.trip_documents_field_notes()}></textarea>
+			</label>
+			<div class="flex gap-2">
+				<button type="button" class="btn btn-primary btn-sm" onclick={saveDocumentEdit}>{m.trip_documents_action_save()}</button>
+				<button type="button" class="btn btn-secondary btn-sm" onclick={cancelDocumentEdit}>{m.trip_documents_action_cancel()}</button>
+			</div>
+		</div>
+	{/if}
 	<GridTable
 		bind:this={grid}
 		{columns}

@@ -112,6 +112,7 @@
 	let confirmingDayNoteDelete = $state<string | null>(null);
 	let editingJournalEntryId = $state<number | null>(null);
 	let editingCommentId = $state<number | null>(null);
+	let editingDocumentLinkId = $state<number | null>(null);
 
 	const DAY_NOTE_ICONS: { name: IconName; label: string }[] = [
 		{ name: 'document', label: 'Note' },
@@ -449,6 +450,19 @@
 			if (result.type === 'redirect' || result.type === 'success') {
 				editingJournalEntryId = null;
 				editingCommentId = null;
+				await applyAction({ type: 'success', status: 200, location: '' });
+				await invalidateAll();
+				await tick();
+				return;
+			}
+			await applyAction(result);
+		};
+	};
+
+	const documentLinkAction: SubmitFunction = () => {
+		return async ({ result }) => {
+			if (result.type === 'redirect' || result.type === 'success') {
+				editingDocumentLinkId = null;
 				await applyAction({ type: 'success', status: 200, location: '' });
 				await invalidateAll();
 				await tick();
@@ -1244,7 +1258,32 @@
 					<ul class="mt-5 trip-modern-list" data-testid="expense-list">
 						{#each data.expenses as e (e.id)}
 							<li class="trip-modern-list-row">
-								<div><strong>{e.description}</strong><p class="trip-modern-panel-muted text-sm capitalize">{e.category} · paid by {settlementName(e.paidBy)}</p>{#if e.attachments?.length}<div class="mt-1 flex flex-wrap gap-2">{#each e.attachments as a (a.id)}<a href="/trips/{trip.id}/expenses/{e.id}/attachments/{a.id}" target="_blank" class="link text-xs">{a.filename}</a>{/each}</div>{/if}</div>
+								<div>
+									<strong>{e.description}</strong>
+									<p class="trip-modern-panel-muted text-sm capitalize">{e.category} · paid by {settlementName(e.paidBy)}</p>
+									{#if e.attachments?.length}
+										<div class="mt-1 flex flex-wrap items-center gap-2">
+											{#each e.attachments as a (a.id)}
+												<span class="inline-flex items-center gap-1">
+													<a href="/trips/{trip.id}/expenses/{e.id}/attachments/{a.id}" target="_blank" rel="noopener noreferrer" class="link text-xs">{a.filename}</a>
+													{#if isEditor}
+														<form method="POST" action="?/deleteAttachment" use:enhance={refreshTripAction}>
+															<input type="hidden" name="attachmentId" value={a.id} />
+															<ConfirmButton type="submit" class="icon-button icon-button-sm" aria-label={`Delete receipt ${a.filename}`} message={`Delete receipt “${a.filename}”? This cannot be undone.`}><Icon name="close" class="h-3 w-3" /></ConfirmButton>
+														</form>
+													{/if}
+												</span>
+											{/each}
+										</div>
+									{/if}
+									{#if isEditor}
+										<form method="POST" action="?/addAttachment" enctype="multipart/form-data" class="mt-2 flex flex-wrap items-center gap-2" use:enhance={refreshAndResetTripAction}>
+											<input type="hidden" name="expenseId" value={e.id} />
+											<input type="file" name="file" accept="image/*,application/pdf" class="input input-compact text-xs" aria-label={`Upload receipt for ${e.description}`} required />
+											<button class="btn btn-secondary btn-sm">Upload</button>
+										</form>
+									{/if}
+								</div>
 								<div class="flex items-center gap-2"><span class="font-mono">{e.currency} {(e.amount / 100).toFixed(2)}</span>{#if isEditor}<form method="POST" action="?/deleteExpense" use:enhance={refreshTripAction}><input type="hidden" name="expenseId" value={e.id} /><ConfirmButton type="submit" class="icon-button icon-button-sm" aria-label={`Delete expense ${e.description}`} message={`Delete expense ${e.description}? This cannot be undone.`}><Icon name="close" class="h-3.5 w-3.5" /></ConfirmButton></form>{/if}</div>
 							</li>
 						{/each}
@@ -1258,7 +1297,6 @@
 						<select name="category" class="input text-sm"><option value="lodging">Lodging</option><option value="transport">Transport</option><option value="food">Food</option><option value="activities">Activities</option><option value="other" selected>Other</option></select>
 						<button class="btn btn-primary btn-sm sm:col-span-2">Add expense</button>
 					</form>
-					{#if data.expenses?.length}<form method="POST" action="?/addAttachment" enctype="multipart/form-data" class="trip-modern-form-inline" use:enhance={refreshAndResetTripAction}><input type="hidden" name="expenseId" value={data.expenses[0].id} /><input type="file" name="file" accept="image/*,application/pdf" class="input text-sm" required /><button class="btn btn-primary btn-sm">Upload</button></form>{/if}
 				{/if}
 			</section>
 			{#if data.owner === true && ((data.watches?.length ?? 0) > 0 || (data.providers?.length ?? 0) > 0)}
@@ -1508,15 +1546,29 @@
 					<div class="trip-modern-list">
 						{#each data.documentLinks as link (link.id)}
 							<div class="trip-modern-list-row">
-								<div>
-									<a href={link.url} target="_blank" rel="noopener noreferrer" class="link">{link.label}</a>
-									{#if link.notes}<p class="trip-modern-panel-muted text-sm">{link.notes}</p>{/if}
-								</div>
-								{#if isEditor}
-									<form method="POST" action="?/deleteDocumentLink" use:enhance={refreshTripAction}>
+								{#if isEditor && editingDocumentLinkId === link.id}
+									<form method="POST" action="?/updateDocumentLink" class="trip-modern-form-grid mt-0 w-full" use:enhance={documentLinkAction}>
 										<input type="hidden" name="linkId" value={link.id} />
-										<ConfirmButton type="submit" class="btn btn-danger btn-sm" aria-label={`Delete link ${link.label}`} message={`Delete the link “${link.label}”?`}>Delete</ConfirmButton>
+										<input name="label" class="input text-sm" value={link.label} required />
+										<input name="url" type="url" class="input text-sm" value={link.url} required />
+										<input name="notes" class="input text-sm" value={link.notes ?? ''} />
+										<div class="flex justify-end gap-2">
+											<button type="button" class="btn btn-secondary btn-sm" onclick={() => (editingDocumentLinkId = null)}>Cancel</button>
+											<button class="btn btn-primary btn-sm">Save</button>
+										</div>
 									</form>
+								{:else}
+									<div class="min-w-0 flex-1">
+										<a href={link.url} target="_blank" rel="noopener noreferrer" class="link">{link.label}</a>
+										{#if link.notes}<p class="trip-modern-panel-muted text-sm">{link.notes}</p>{/if}
+									</div>
+									{#if isEditor}
+										<button type="button" class="btn btn-secondary btn-sm" aria-label={`Edit link ${link.label}`} onclick={() => (editingDocumentLinkId = link.id)}>Edit</button>
+										<form method="POST" action="?/deleteDocumentLink" use:enhance={refreshTripAction}>
+											<input type="hidden" name="linkId" value={link.id} />
+											<ConfirmButton type="submit" class="btn btn-danger btn-sm" aria-label={`Delete link ${link.label}`} message={`Delete the link “${link.label}”?`}>Delete</ConfirmButton>
+										</form>
+									{/if}
 								{/if}
 							</div>
 						{/each}

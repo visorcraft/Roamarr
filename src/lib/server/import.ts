@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { DateTime } from 'luxon';
 import { SEGMENT_TYPES, type SegmentType } from '$lib/server/db/mongrelSchema';
 import * as tripsRepo from '$lib/server/repositories/tripsRepo';
 import { Validator } from '$lib/server/validation';
@@ -6,7 +7,7 @@ import { localToUtc } from '$lib/server/tz';
 import { upsertRemindersForSegment } from '$lib/server/reminders';
 import { logAudit } from '$lib/server/audit';
 import { createSegment } from '$lib/server/repositories/segmentsRepo';
-import { addMailHold } from '$lib/server/tripMailHolds';
+import { addMailHold, parseMailHold } from '$lib/server/tripMailHolds';
 import { resolveCitySelection } from '$lib/server/cities';
 
 function isObjectLike(value: unknown): boolean {
@@ -21,7 +22,7 @@ interface ImportSegment {
 	endAt?: string;
 	location?: string;
 	confirmationNumber?: string;
-	details?: Record<string, unknown>;
+	details?: unknown;
 }
 
 interface ImportTrip {
@@ -34,6 +35,7 @@ interface ImportTrip {
 	startDate?: string;
 	endDate?: string;
 	notes?: string;
+	tags?: string[];
 	defaultVisibility?: string;
 	segments?: ImportSegment[];
 	mailHolds?: ImportMailHold[];
@@ -64,6 +66,7 @@ interface ImportPreviewTrip {
 	destinationCityLng?: number;
 	startDate?: string;
 	endDate?: string;
+	tags?: string[];
 	segments: { type: SegmentType; title: string; localStart: string; startTz: string }[];
 }
 
@@ -81,58 +84,99 @@ export function parseJson(text: string): { trips: ImportTrip[] } {
 	return parsed as { trips: ImportTrip[] };
 }
 
-function parseCsvLine(line: string): string[] {
-	const result: string[] = [];
-	let current = '';
+// Strict RFC 4180 reader. Quoted commas, doubled quotes, and line breaks are
+// data. A quote that does not open or close a field is an error.
+function parseCsvTable(text: string): string[][] {
+	const rows: string[][] = [];
+	let field = '';
+	let row: string[] = [];
 	let inQuotes = false;
-	for (let i = 0; i < line.length; i++) {
-		const c = line[i]!;
-		const next = line[i + 1];
+	let justClosed = false;
+	let quotedAny = false;
+	let sawComma = false;
+	let i = 0;
+
+	const finishRow = () => {
+		row.push(field);
+		const blank = !quotedAny && !sawComma && row.every((cell) => cell.trim() === '');
+		if (!blank) rows.push(row);
+		field = '';
+		row = [];
+		justClosed = false;
+		quotedAny = false;
+		sawComma = false;
+	};
+
+	while (i < text.length) {
+		const c = text[i]!;
 		if (inQuotes) {
 			if (c === '"') {
-				if (next === '"') {
-					current += '"';
-					i++;
-				} else {
-					inQuotes = false;
+				if (text[i + 1] === '"') {
+					field += '"';
+					i += 2;
+					continue;
 				}
-			} else {
-				current += c;
+				inQuotes = false;
+				justClosed = true;
+				i += 1;
+				continue;
 			}
-		} else {
-			if (c === '"') {
-				inQuotes = true;
-			} else if (c === ',') {
-				result.push(current);
-				current = '';
-			} else {
-				current += c;
-			}
+			field += c;
+			i += 1;
+			continue;
 		}
+
+		if (c === '"') {
+			if (justClosed) throw new Error('Malformed CSV: unexpected character after closing quote');
+			if (field.length > 0) throw new Error('Malformed CSV: unexpected quote in unquoted field');
+			inQuotes = true;
+			quotedAny = true;
+			i += 1;
+			continue;
+		}
+
+		if (c === ',') {
+			justClosed = false;
+			row.push(field);
+			field = '';
+			sawComma = true;
+			i += 1;
+			continue;
+		}
+
+		if (c === '\n' || c === '\r') {
+			if (c === '\r' && text[i + 1] === '\n') i += 1;
+			i += 1;
+			finishRow();
+			continue;
+		}
+
+		if (justClosed) throw new Error('Malformed CSV: unexpected character after closing quote');
+		field += c;
+		i += 1;
 	}
-	result.push(current);
-	return result;
+
+	if (inQuotes) throw new Error('Malformed CSV: unterminated quoted field');
+	if (quotedAny || sawComma || field.length > 0 || row.length > 0) finishRow();
+	return rows;
 }
 
-function splitCsvRecords(text: string): string[] {
-	const records: string[] = [];
-	let current = '';
-	let inQuotes = false;
-	for (let i = 0; i < text.length; i++) {
-		const c = text[i]!;
-		if (c === '"') {
-			inQuotes = !inQuotes;
-			current += c;
-		} else if (c === '\n' && !inQuotes) {
-			if (current.endsWith('\r')) current = current.slice(0, -1);
-			records.push(current);
-			current = '';
-		} else {
-			current += c;
+function parseCsvTags(raw: string): string[] | undefined {
+	const trimmed = raw.trim();
+	if (!trimmed) return undefined;
+	if (trimmed.startsWith('[')) {
+		try {
+			const parsed = JSON.parse(trimmed);
+			if (Array.isArray(parsed) && parsed.every((item) => typeof item === 'string')) return parsed;
+		} catch {
+			// Not a JSON array of strings; fall through to the legacy list.
 		}
 	}
-	records.push(current);
-	return records;
+	const tags = trimmed
+		.split(',')
+		.map((tag) => tag.trim())
+		.filter((tag) => tag.length > 0);
+	return tags.length ? tags : undefined;
 }
 
 // Inverse of the export guard in export.ts: drop one leading apostrophe only
@@ -144,17 +188,19 @@ function unguardFormula(value: string): string {
 }
 
 export function parseCsv(text: string): { trips: ImportTrip[] } {
-	const lines = splitCsvRecords(text).filter((l) => l.trim());
-	if (lines.length < 2) throw new Error('CSV must have a header and at least one data row');
-	const headers = parseCsvLine(lines[0]!);
+	const clean = text.startsWith('\uFEFF') ? text.slice(1) : text;
+	const table = parseCsvTable(clean);
+	if (table.length < 2) throw new Error('CSV must have a header and at least one data row');
+	const headers = table[0]!;
 	const groups = new Map<string, ImportTrip>();
-	for (let i = 1; i < lines.length; i++) {
-		const row = parseCsvLine(lines[i]!);
+	for (let i = 1; i < table.length; i++) {
+		const row = table[i]!;
 		const obj: Record<string, string> = {};
 		for (let j = 0; j < headers.length; j++) {
 			obj[headers[j]!] = unguardFormula(row[j] ?? '');
 		}
 		const key = `${obj.name}|${obj.startDate}|${obj.endDate}`;
+		const tags = parseCsvTags(obj.tags ?? '');
 		let trip = groups.get(key);
 		if (!trip) {
 			trip = {
@@ -167,9 +213,12 @@ export function parseCsv(text: string): { trips: ImportTrip[] } {
 				startDate: obj.startDate || undefined,
 				endDate: obj.endDate || undefined,
 				notes: obj.notes || undefined,
+				...(tags?.length ? { tags } : {}),
 				defaultVisibility: obj.defaultVisibility || 'private'
 			};
 			groups.set(key, trip);
+		} else if (tags?.length && !trip.tags?.length) {
+			trip.tags = tags;
 		}
 		if (obj.segmentType) {
 			if (!trip.segments) trip.segments = [];
@@ -195,6 +244,22 @@ interface ResolvedImportDestination {
 	destinationCityLng?: number | null;
 }
 
+function normalizedTags(input: ImportTrip, v: Validator): string[] {
+	const rawTags: unknown = input.tags;
+	if (rawTags == null) return [];
+	if (!Array.isArray(rawTags) || rawTags.some((tag) => typeof tag !== 'string')) {
+		v.addError('tags', 'tags must be an array of strings');
+		return [];
+	}
+	const trimmed = rawTags.map((tag) => tag.trim()).filter((tag) => tag.length > 0);
+	if (trimmed.some((tag) => tag.length > 100)) {
+		v.addError('tags', 'each tag must be at most 100 characters');
+	} else if (trimmed.length > 50) {
+		v.addError('tags', 'at most 50 tags are allowed');
+	}
+	return [...new Set(trimmed)];
+}
+
 function validateTrip(
 	input: ImportTrip
 ): {
@@ -202,6 +267,7 @@ function validateTrip(
 	destination: ResolvedImportDestination;
 	startDate: string | undefined;
 	endDate: string | undefined;
+	tags: string[];
 } {
 	const v = new Validator();
 	v.requiredString(input.name, 'name', { max: 200 });
@@ -249,6 +315,7 @@ function validateTrip(
 	const startDate = v.date(input.startDate, 'startDate');
 	const endDate = v.date(input.endDate, 'endDate');
 	v.optionalString(input.notes, 'notes', { max: 5000 });
+	const tags = normalizedTags(input, v);
 	v.enumValue(input.defaultVisibility || 'private', ['private', 'groups', 'public'] as const, 'defaultVisibility');
 	v.dateRange(startDate, endDate);
 	return {
@@ -261,24 +328,75 @@ function validateTrip(
 			destinationCityLng
 		},
 		startDate,
-		endDate
+		endDate,
+		tags
 	};
+}
+
+const EXPLICIT_ZONE = /(?:[Zz]|[+-]\d{2}(?::?\d{2})?)$/;
+
+function segmentEndInstant(endAt: string, startTz: string): DateTime {
+	const raw = endAt.trim();
+	if (EXPLICIT_ZONE.test(raw)) return DateTime.fromISO(raw, { setZone: true }).toUTC();
+	return DateTime.fromISO(localToUtc(raw, startTz), { zone: 'utc' });
+}
+
+function persistedEndAt(endAt: string | undefined, startTz: string): string | null {
+	const raw = endAt?.trim() ?? '';
+	if (!raw) return null;
+	const instant = segmentEndInstant(raw, startTz);
+	return instant.isValid ? instant.toISO() : null;
 }
 
 function validateSegment(input: ImportSegment, index: number): ImportError[] {
 	const v = new Validator();
 	v.enumValue(input.type, SEGMENT_TYPES, 'type');
 	v.requiredString(input.title, 'title', { max: 200 });
-	v.requiredDateTime(input.localStart, 'localStart');
-	v.timezone(input.startTz || 'UTC', 'startTz');
-	v.dateTime(input.endAt, 'endAt');
+	const localStart = v.requiredDateTime(input.localStart, 'localStart');
+	const startTz = v.timezone(input.startTz || 'UTC', 'startTz');
+	const endAt = v.dateTime(input.endAt, 'endAt');
 	v.optionalString(input.location, 'location', { max: 200 });
 	v.optionalString(input.confirmationNumber, 'confirmationNumber', { max: 100 });
+	if (input.details !== undefined && input.details !== null && !isObjectLike(input.details)) {
+		v.addError('details', 'details must be an object');
+	}
+	if (localStart && startTz) {
+		try {
+			const startInstant = DateTime.fromISO(localToUtc(localStart, startTz), { zone: 'utc' });
+			if (!startInstant.isValid) {
+				v.addError('localStart', 'localStart must be a valid datetime');
+			} else if (endAt) {
+				try {
+					const endInstant = segmentEndInstant(endAt, startTz);
+					if (!endInstant.isValid) {
+						v.addError('endAt', 'endAt must be a valid datetime');
+					} else if (endInstant.toMillis() < startInstant.toMillis()) {
+						v.addError('endAt', 'endAt must be on or after localStart');
+					}
+				} catch {
+					v.addError('endAt', 'endAt must be a valid datetime');
+				}
+			}
+		} catch (e) {
+			v.addError(
+				'localStart',
+				e instanceof Error && e.message ? e.message : 'localStart must be a valid datetime'
+			);
+		}
+	}
 	return Object.entries(v.errors).map(([field, message]) => ({
 		row: 0,
 		field: `segment.${index}.${field}`,
 		message
 	}));
+}
+
+function mailHoldErrorMessage(e: unknown): string {
+	const body =
+		typeof e === 'object' && e && 'body' in e ? (e as { body?: { message?: unknown } }).body : undefined;
+	if (typeof body?.message === 'string' && body.message) return body.message;
+	if (e instanceof Error && e.message) return e.message;
+	return 'Invalid mail hold';
 }
 
 export function importTrips(userId: number, input: { trips: ImportTrip[] }, dryRun = false): ImportResult {
@@ -292,7 +410,7 @@ export function importTrips(userId: number, input: { trips: ImportTrip[] }, dryR
 			result.errors.push({ row, field: 'trip', message: 'Trip must be an object' });
 			continue;
 		}
-		const { errors: tripErrorsRaw, destination, startDate, endDate } = validateTrip(tripInput);
+		const { errors: tripErrorsRaw, destination, startDate, endDate, tags } = validateTrip(tripInput);
 		const tripErrors = tripErrorsRaw.map((e) => ({ ...e, row }));
 		if (tripErrors.length) {
 			result.errors.push(...tripErrors);
@@ -321,6 +439,33 @@ export function importTrips(userId: number, input: { trips: ImportTrip[] }, dryR
 			}
 		}
 
+		const validMailHolds: Array<{ index: number; hold: ImportMailHold }> = [];
+		if (tripInput.mailHolds != null && !Array.isArray(tripInput.mailHolds)) {
+			result.errors.push({ row, field: 'mailHolds', message: 'Mail holds must be an array' });
+		} else if (Array.isArray(tripInput.mailHolds)) {
+			for (let j = 0; j < tripInput.mailHolds.length; j++) {
+				const hold = tripInput.mailHolds[j]!;
+				if (!isObjectLike(hold)) {
+					result.errors.push({ row, field: 'mailHold.' + j, message: 'Invalid mail hold' });
+					continue;
+				}
+				try {
+					parseMailHold({
+						carrier: hold.carrier,
+						startDate: hold.startDate,
+						endDate: hold.endDate,
+						confirmationNumber: hold.confirmationNumber,
+						addressLabel: hold.addressLabel,
+						notes: hold.notes,
+						status: hold.status
+					});
+					validMailHolds.push({ index: j, hold });
+				} catch (e) {
+					result.errors.push({ row, field: 'mailHold.' + j, message: mailHoldErrorMessage(e) });
+				}
+			}
+		}
+
 		if (dryRun) {
 			result.preview!.push({
 				name: tripInput.name.trim(),
@@ -331,6 +476,7 @@ export function importTrips(userId: number, input: { trips: ImportTrip[] }, dryR
 				destinationCityLng: destination.destinationCityLng ?? undefined,
 				startDate,
 				endDate,
+				tags,
 				segments: validSegments.map((s) => ({
 					type: s.type,
 					title: s.title.trim(),
@@ -359,6 +505,7 @@ export function importTrips(userId: number, input: { trips: ImportTrip[] }, dryR
 				startDate,
 				endDate,
 				notes: tripInput.notes,
+				tags: JSON.stringify(tags),
 				defaultVisibility: (tripInput.defaultVisibility || 'private') as 'private' | 'groups' | 'public',
 				publicToken
 			});
@@ -371,7 +518,7 @@ export function importTrips(userId: number, input: { trips: ImportTrip[] }, dryR
 					title: segInput.title.trim(),
 					start_at: localToUtc(segInput.localStart, segInput.startTz || 'UTC'),
 					start_tz: segInput.startTz || 'UTC',
-					end_at: segInput.endAt ?? null,
+					end_at: persistedEndAt(segInput.endAt, segInput.startTz || 'UTC'),
 					location: segInput.location ?? null,
 					confirmation_number: segInput.confirmationNumber ?? null,
 					details_json: segInput.details ? JSON.stringify(segInput.details) : null,
@@ -395,35 +542,19 @@ export function importTrips(userId: number, input: { trips: ImportTrip[] }, dryR
 			continue;
 		}
 
-		if (tripInput.mailHolds != null && !Array.isArray(tripInput.mailHolds)) {
-			result.errors.push({ row, field: 'mailHolds', message: 'Mail holds must be an array' });
-		} else {
-			for (let j = 0; j < (tripInput.mailHolds?.length ?? 0); j++) {
-				const hold = tripInput.mailHolds![j]!;
-				if (!isObjectLike(hold)) {
-					result.errors.push({ row, field: `mailHold.${j}`, message: 'Invalid mail hold' });
-					continue;
-				}
-				try {
-					addMailHold(userId, trip.id, {
-						carrier: hold.carrier,
-						startDate: hold.startDate,
-						endDate: hold.endDate,
-						confirmationNumber: hold.confirmationNumber,
-						addressLabel: hold.addressLabel,
-						notes: hold.notes,
-						status: hold.status
-					});
-				} catch (e) {
-					const body = typeof e === 'object' && e && 'body' in e ? (e as { body?: { message?: unknown } }).body : undefined;
-					const message =
-						typeof body?.message === 'string' && body.message
-							? body.message
-							: e instanceof Error && e.message
-								? e.message
-								: 'Invalid mail hold';
-					result.errors.push({ row, field: `mailHold.${j}`, message });
-				}
+		for (const { index, hold } of validMailHolds) {
+			try {
+				addMailHold(userId, trip.id, {
+					carrier: hold.carrier,
+					startDate: hold.startDate,
+					endDate: hold.endDate,
+					confirmationNumber: hold.confirmationNumber,
+					addressLabel: hold.addressLabel,
+					notes: hold.notes,
+					status: hold.status
+				});
+			} catch (e) {
+				result.errors.push({ row, field: 'mailHold.' + index, message: mailHoldErrorMessage(e) });
 			}
 		}
 	}

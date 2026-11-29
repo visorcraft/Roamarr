@@ -46,7 +46,7 @@ export function mailHoldCoverageForTrip(
 	return coverMailHolds(startDate, endDate, holds);
 }
 
-function parseMailHold(input: MailHoldInput, base?: MailHold): {
+export function parseMailHold(input: MailHoldInput, base?: MailHold): {
 	carrier: string;
 	startDate: string;
 	endDate: string;

@@ -9,7 +9,7 @@ vi.mock('./db', async () => {
 });
 
 import { parseJson, parseCsv, importTrips } from './import';
-import { exportTripsCsv } from './export';
+import { exportTripsCsv, exportTripsJson } from './export';
 import { users, trips, segments, reminders, auditLogs, tripMailHolds } from './db/mongrelSchema';
 import * as usersRepo from './repositories/usersRepo';
 import * as tripsRepo from './repositories/tripsRepo';
@@ -534,4 +534,304 @@ test('importTrips rolls back a partial trip on segment creation failure and cont
 	const stored = kit.selectFrom(trips).where(eq(trips.owner_id, BigInt(u.id))).executeSync();
 	expect(stored).toHaveLength(1);
 	expect(stored[0]!.name).toBe('Good Trip');
+});
+
+test('json round-trip preserves tags and rejects tags that are not string arrays', () => {
+	const owner = makeUser('tags-json-owner@x.c');
+	const other = makeUser('tags-json-other@x.c');
+	const tags = ['work', 'a,b', 'say "hi"', '  keep spaces inside  '];
+	tripsRepo.createTrip(Number(owner.id), {
+		name: 'Tagged',
+		startDate: '2026-08-01',
+		endDate: '2026-08-10',
+		tags: JSON.stringify(tags)
+	});
+	const parsed = parseJson(exportTripsJson(Number(owner.id)));
+	const dry = importTrips(Number(other.id), parsed, true);
+	expect(dry.errors).toEqual([]);
+	expect(dry.preview).toHaveLength(1);
+	expect(dry.preview![0]!.tags).toEqual(['work', 'a,b', 'say "hi"', 'keep spaces inside']);
+	expect(tripsRepo.listTripsForUser(Number(other.id))).toHaveLength(0);
+
+	const result = importTrips(Number(other.id), parsed);
+	expect(result.imported).toBe(1);
+	expect(result.errors).toEqual([]);
+	const stored = tripsRepo.listTripsForUser(Number(other.id));
+	expect(stored).toHaveLength(1);
+	expect(JSON.parse(stored[0]!.tags)).toEqual(['work', 'a,b', 'say "hi"', 'keep spaces inside']);
+
+	const invalid = importTrips(Number(other.id), {
+		trips: [
+			{ name: 'Not array', tags: 'work, family' },
+			{ name: 'Not strings', tags: ['ok', 2] },
+			{ name: 'Too long', tags: ['x'.repeat(101)] },
+			{ name: 'Too many', tags: Array.from({ length: 51 }, (_, i) => `t${i}`) }
+		] as any
+	});
+	expect(invalid.imported).toBe(0);
+	expect(invalid.errors).toEqual([
+		{ row: 1, field: 'tags', message: 'tags must be an array of strings' },
+		{ row: 2, field: 'tags', message: 'tags must be an array of strings' },
+		{ row: 3, field: 'tags', message: 'each tag must be at most 100 characters' },
+		{ row: 4, field: 'tags', message: 'at most 50 tags are allowed' }
+	]);
+	expect(tripsRepo.listTripsForUser(Number(other.id))).toHaveLength(1);
+});
+
+test('csv round-trip preserves rich tags and still accepts legacy tag cells', () => {
+	const owner = makeUser('tags-csv-owner@x.c');
+	const other = makeUser('tags-csv-other@x.c');
+	const tags = ['work', 'a,b', '=1+1', '@cmd', 'say "hi"'];
+	const trip = tripsRepo.createTrip(Number(owner.id), {
+		name: 'Tagged',
+		startDate: '2026-08-01',
+		endDate: '2026-08-10',
+		tags: JSON.stringify(tags)
+	});
+	makeSegment(trip.id, 'flight', 'Out', '2026-08-01T10:00:00Z');
+	makeSegment(trip.id, 'hotel', 'Stay', '2026-08-02T10:00:00Z');
+	const exported = parseCsv(exportTripsCsv(Number(owner.id)));
+	expect(exported.trips).toHaveLength(1);
+	expect(exported.trips[0]!.tags).toEqual(tags);
+	expect(exported.trips[0]!.segments).toHaveLength(2);
+	const result = importTrips(Number(other.id), exported);
+	expect(result.imported).toBe(1);
+	expect(result.errors).toEqual([]);
+	expect(JSON.parse(tripsRepo.listTripsForUser(Number(other.id))[0]!.tags)).toEqual(tags);
+
+	const legacy = parseCsv(
+		[
+			'name,startDate,tags,segmentType,segmentTitle,segmentLocalStart,segmentStartTz',
+			'Family,2026-09-01,"work, family",,',
+			'Guarded,2026-09-02,\'@cmd,,',
+			'Later,2026-09-03,,flight,Out,2026-09-03T10:00,UTC',
+			'Later,2026-09-03,"[""late"",""a,b""]",hotel,Stay,2026-09-04T10:00,UTC'
+		].join('\n')
+	);
+	expect(legacy.trips.map((t) => t.tags)).toEqual([['work', 'family'], ['@cmd'], ['late', 'a,b']]);
+	const legacyResult = importTrips(Number(other.id), legacy);
+	expect(legacyResult.errors).toEqual([]);
+	expect(legacyResult.imported).toBe(3);
+	const stored = tripsRepo.listTripsForUser(Number(other.id));
+	expect(JSON.parse(stored.find((t) => t.name === 'Family')!.tags)).toEqual(['work', 'family']);
+	expect(JSON.parse(stored.find((t) => t.name === 'Guarded')!.tags)).toEqual(['@cmd']);
+	expect(JSON.parse(stored.find((t) => t.name === 'Later')!.tags)).toEqual(['late', 'a,b']);
+	expect(stored.find((t) => t.name === 'Later')).toBeTruthy();
+});
+
+test('parseCsv strips a leading UTF-8 BOM from quoted and unquoted headers', () => {
+	const unquoted = parseCsv('\uFEFFname,startDate\nBombed,2026-08-01');
+	expect(unquoted.trips).toHaveLength(1);
+	expect(unquoted.trips[0]!.name).toBe('Bombed');
+	expect(unquoted.trips[0]!.startDate).toBe('2026-08-01');
+
+	const quoted = parseCsv('\uFEFF"name","startDate"\n"Quoted",2026-08-02');
+	expect(quoted.trips).toHaveLength(1);
+	expect(quoted.trips[0]!.name).toBe('Quoted');
+	expect(quoted.trips[0]!.startDate).toBe('2026-08-02');
+});
+
+test('parseCsv rejects malformed quotes and still requires a data row', () => {
+	expect(() => parseCsv('name\n"unterminated')).toThrow('Malformed CSV: unterminated quoted field');
+	expect(() => parseCsv('name\nfoo"bar')).toThrow('Malformed CSV: unexpected quote in unquoted field');
+	expect(() => parseCsv('name\n"foo"bar')).toThrow('Malformed CSV: unexpected character after closing quote');
+	expect(() => parseCsv('name\n')).toThrow('CSV must have a header and at least one data row');
+	expect(() => parseCsv('name')).toThrow('CSV must have a header and at least one data row');
+});
+
+test('dry-run reports the same mail-hold errors as a real import and writes nothing', () => {
+	const payloads = [
+		{
+			name: 'Range',
+			mailHolds: [{ carrier: 'USPS', startDate: '2026-08-12', endDate: '2026-08-01', status: 'requested' }]
+		},
+		{
+			name: 'Status',
+			mailHolds: [{ carrier: 'USPS', startDate: '2026-08-01', endDate: '2026-08-10', status: 'nope' }]
+		},
+		{
+			name: 'Shape',
+			mailHolds: [null, 'nope', { carrier: 'USPS', startDate: '2026-08-01', endDate: '2026-08-02' }]
+		},
+		{
+			name: 'Container',
+			mailHolds: 'oops'
+		}
+	];
+	for (const [index, trip] of payloads.entries()) {
+		const user = makeUser(`holds-dry-${index}@x.c`);
+		const input = { trips: [{ ...trip, startDate: '2026-08-01' }] as any };
+		const dry = importTrips(Number(user.id), input, true);
+		const real = importTrips(Number(user.id), input, false);
+		expect(dry.errors, trip.name).toEqual(real.errors);
+		expect(dry.errors.length, trip.name).toBeGreaterThan(0);
+		expect(tripsRepo.listTripsForUser(Number(user.id)), trip.name).toHaveLength(1);
+		expect(listMailHoldsForTrip(tripsRepo.listTripsForUser(Number(user.id))[0]!.id), trip.name).toEqual(
+			trip.name === 'Shape' ? expect.any(Array) : []
+		);
+	}
+
+	const user = makeUser('holds-dry-valid@x.c');
+	const before = tripsRepo.listTripsForUser(Number(user.id)).length;
+	const dry = importTrips(
+		Number(user.id),
+		{
+			trips: [
+				{
+					name: 'Valid hold',
+					startDate: '2026-08-01',
+					mailHolds: [
+						{
+							carrier: 'USPS',
+							startDate: '2026-08-01',
+							endDate: '2026-08-10',
+							confirmationNumber: 'HOLDSECRET',
+							status: 'active'
+						}
+					]
+				}
+			]
+		},
+		true
+	);
+	expect(dry.errors).toEqual([]);
+	expect(dry.imported).toBe(1);
+	expect(tripsRepo.listTripsForUser(Number(user.id))).toHaveLength(before);
+
+	const rangeUser = makeUser('holds-dry-range@x.c');
+	const range = importTrips(
+		Number(rangeUser.id),
+		{
+			trips: [
+				{
+					name: 'Range',
+					startDate: '2026-08-01',
+					mailHolds: [{ startDate: '2026-08-12', endDate: '2026-08-01' }]
+				}
+			]
+		},
+		true
+	);
+	expect(range.errors).toEqual([
+		{ row: 1, field: 'mailHold.0', message: 'endDate must be on or after startDate' }
+	]);
+	expect(tripsRepo.listTripsForUser(Number(rangeUser.id))).toHaveLength(0);
+
+	const statusUser = makeUser('holds-dry-status@x.c');
+	const status = importTrips(
+		Number(statusUser.id),
+		{
+			trips: [
+				{
+					name: 'Status',
+					startDate: '2026-08-01',
+					mailHolds: [{ carrier: 'USPS', startDate: '2026-08-01', endDate: '2026-08-10', status: 'nope' }]
+				}
+			]
+		},
+		true
+	);
+	expect(status.errors[0]).toMatchObject({ row: 1, field: 'mailHold.0' });
+	expect(status.errors[0]!.message).toContain('status must be one of');
+	expect(tripsRepo.listTripsForUser(Number(statusUser.id))).toHaveLength(0);
+
+	const shapeUser = makeUser('holds-dry-shape@x.c');
+	const shape = importTrips(
+		Number(shapeUser.id),
+		{ trips: [{ name: 'Shape', startDate: '2026-08-01', mailHolds: [null, { startDate: '2026-08-01' }] }] as any },
+		true
+	);
+	expect(shape.errors[0]).toEqual({ row: 1, field: 'mailHold.0', message: 'Invalid mail hold' });
+	expect(shape.errors[1]!.field).toBe('mailHold.1');
+	expect(tripsRepo.listTripsForUser(Number(shapeUser.id))).toHaveLength(0);
+
+	const containerUser = makeUser('holds-dry-container@x.c');
+	const container = importTrips(
+		Number(containerUser.id),
+		{ trips: [{ name: 'Container', startDate: '2026-08-01', mailHolds: 'oops' }] as any },
+		true
+	);
+	expect(container.errors).toEqual([{ row: 1, field: 'mailHolds', message: 'Mail holds must be an array' }]);
+	expect(tripsRepo.listTripsForUser(Number(containerUser.id))).toHaveLength(0);
+});
+
+test('validateSegment rejects non-object details and end instants before localStart', () => {
+	const user = makeUser('segment-shape@x.c');
+	const rejected = importTrips(Number(user.id), {
+		trips: [
+			{
+				name: 'Bad details',
+				startDate: '2026-08-01',
+				segments: [
+					{ type: 'flight', title: 'Array', localStart: '2026-08-01T10:00', startTz: 'UTC', details: ['x'] },
+					{ type: 'flight', title: 'String', localStart: '2026-08-01T11:00', startTz: 'UTC', details: 'x' },
+					{ type: 'flight', title: 'Number', localStart: '2026-08-01T12:00', startTz: 'UTC', details: 4 }
+				]
+			},
+			{
+				name: 'Early end',
+				startDate: '2026-08-01',
+				segments: [
+					{
+						type: 'flight',
+						title: 'Too soon',
+						localStart: '2026-08-01T10:00',
+						startTz: 'America/New_York',
+						endAt: '2026-08-01T13:00:00Z'
+					}
+				]
+			}
+		] as any
+	});
+	expect(rejected.imported).toBe(2);
+	expect(rejected.segmentCount).toBe(0);
+	expect(rejected.errors).toEqual([
+		{ row: 1, field: 'segment.0.details', message: 'details must be an object' },
+		{ row: 1, field: 'segment.1.details', message: 'details must be an object' },
+		{ row: 1, field: 'segment.2.details', message: 'details must be an object' },
+		{ row: 2, field: 'segment.0.endAt', message: 'endAt must be on or after localStart' }
+	]);
+
+	const accepted = importTrips(Number(user.id), {
+		trips: [
+			{
+				name: 'On time',
+				startDate: '2026-08-01',
+				segments: [
+					{
+						type: 'flight',
+						title: 'Zoned',
+						localStart: '2026-08-01T10:00',
+						startTz: 'America/New_York',
+						endAt: '2026-08-01T15:00:00Z'
+					},
+					{
+						type: 'flight',
+						title: 'Same instant',
+						localStart: '2026-08-01T10:00',
+						startTz: 'America/New_York',
+						endAt: '2026-08-01T14:00:00Z'
+					},
+					{
+						type: 'hotel',
+						title: 'Wall clock',
+						localStart: '2026-08-01T10:00',
+						startTz: 'America/New_York',
+						endAt: '2026-08-01T15:00',
+						details: { room: '4' }
+					}
+				]
+			}
+		]
+	});
+	expect(accepted.errors).toEqual([]);
+	expect(accepted.imported).toBe(1);
+	expect(accepted.segmentCount).toBe(3);
+	const trip = tripsRepo.listTripsForUser(Number(user.id)).find((item) => item.name === 'On time');
+	const segs = segmentsRepo.listSegmentsForTrip(trip!.id);
+	const byTitle = (title: string) => segs.find((segment) => segment.title === title);
+	expect(byTitle('Zoned')!.endAt).toBe('2026-08-01T15:00:00.000Z');
+	expect(byTitle('Same instant')!.endAt).toBe('2026-08-01T14:00:00.000Z');
+	expect(byTitle('Wall clock')!.endAt).toBe('2026-08-01T19:00:00.000Z');
+	expect(byTitle('Wall clock')!.detailsJson).toBe('{"room":"4"}');
 });

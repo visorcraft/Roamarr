@@ -197,7 +197,11 @@ test('exportTripsCsv neutralizes formula-leading cells in every user-authored co
 	expect(cells).toHaveLength(16);
 	expect(cells[0]).toBe("'=1+1");
 	expect(cells[6]).toBe("'+2+2");
-	expect(cells[7]).toBe("'@cmd");
+	expect(cells[7]).toBe('"[""@cmd""]"');
+	expect(cells[7]!.startsWith('=')).toBe(false);
+	expect(cells[7]!.startsWith('+')).toBe(false);
+	expect(cells[7]!.startsWith('-')).toBe(false);
+	expect(cells[7]!.startsWith('@')).toBe(false);
 	expect(cells[10]).toBe("'-2+3");
 	expect(cells[14]).toBe("'=cmd|' /C calc'!A0");
 	expect(cells[15]).toBe("'\t=1+1");
@@ -206,6 +210,7 @@ test('exportTripsCsv neutralizes formula-leading cells in every user-authored co
 	expect(parsed.trips).toHaveLength(1);
 	expect(parsed.trips[0]!.name).toBe('=1+1');
 	expect(parsed.trips[0]!.notes).toBe('+2+2');
+	expect(parsed.trips[0]!.tags).toEqual(['@cmd']);
 	expect(parsed.trips[0]!.segments).toHaveLength(1);
 	expect(parsed.trips[0]!.segments![0]!.title).toBe('-2+3');
 	expect(parsed.trips[0]!.segments![0]!.location).toBe("=cmd|' /C calc'!A0");
@@ -243,4 +248,125 @@ test('exportTripsCsv guard composes with quoting', () => {
 	const parsed = parseCsv(csv);
 	expect(parsed.trips).toHaveLength(1);
 	expect(parsed.trips[0]!.notes).toBe('=HYPERLINK("http://evil.example","Open")');
+});
+
+test('exportTripsCsv keeps tags with commas, quotes, and formula triggers lossless and formula-safe', () => {
+	const owner = makeUser('tags@x.c');
+	const tags = ['work', 'a,b', '=1+1', '@cmd', 'say "hi"'];
+	makeTrip(Number(owner.id), 'Tagged', { tags: JSON.stringify(tags), startDate: '2026-08-01' });
+	const csv = exportTripsCsv(Number(owner.id));
+	const tagJson = JSON.stringify(tags);
+	expect(tagJson.startsWith('[')).toBe(true);
+	expect(csv).toContain('"' + tagJson.replace(/"/g, '""') + '"');
+	expect(csv).not.toMatch(/(^|\n)[=+\-@\t]/);
+
+	const parsed = parseCsv(csv);
+	expect(parsed.trips).toHaveLength(1);
+	expect(parsed.trips[0]!.tags).toEqual(tags);
+});
+
+test('export options omit private details and mail holds', () => {
+	const owner = makeUser('redact@x.c');
+	const trip = makeTrip(Number(owner.id), 'Secret trip', {
+		notes: 'NOTESECRET',
+		tags: '["work"]',
+		startDate: '2026-08-01',
+		endDate: '2026-08-20'
+	});
+	makeSegment(trip.id, 'flight', 'Secret flight', '2026-08-01T10:00:00Z', {
+		confirmation_number: 'CONFIRMSECRET',
+		details_json: JSON.stringify({ pnr: 'PNRSECRET', seat: '1A' }),
+		location: 'JFK'
+	});
+	const brokenOwner = makeUser('redact-broken@x.c');
+	const broken = makeTrip(Number(brokenOwner.id), 'Broken', { notes: 'BROKENNOTE' });
+	makeSegment(broken.id, 'hotel', 'Broken details', '2026-08-02T10:00:00Z', {
+		confirmation_number: 'OTHERSECRET',
+		details_json: '{not-json'
+	});
+	createMailHold({
+		tripId: trip.id,
+		carrier: 'USPS',
+		startDate: '2026-08-01',
+		endDate: '2026-08-10',
+		confirmationNumber: 'HOLDSECRET',
+		addressLabel: 'HOMEADDR',
+		notes: 'HOLDNOTE',
+		status: 'requested'
+	});
+
+	const redacted = exportTrips(Number(owner.id), { includePrivateDetails: false });
+	expect(redacted).toHaveLength(1);
+	expect(redacted[0]!.notes).toBeUndefined();
+	expect(redacted[0]!.tags).toEqual(['work']);
+	expect(redacted[0]!.segments).toHaveLength(1);
+	expect(redacted[0]!.segments![0]!.title).toBe('Secret flight');
+	expect(redacted[0]!.segments![0]!.location).toBe('JFK');
+	expect(redacted[0]!.segments![0]!.confirmationNumber).toBeUndefined();
+	expect(redacted[0]!.segments![0]!.details).toBeUndefined();
+	const brokenRedacted = exportTrips(Number(brokenOwner.id), { includePrivateDetails: false });
+	expect(brokenRedacted[0]!.notes).toBeUndefined();
+	expect(brokenRedacted[0]!.segments![0]!.confirmationNumber).toBeUndefined();
+	expect(brokenRedacted[0]!.segments![0]!.details).toBeUndefined();
+	expect(brokenRedacted[0]!.segments![0]!.title).toBe('Broken details');
+	expect(redacted[0]!.mailHolds).toEqual([
+		{
+			carrier: 'USPS',
+			startDate: '2026-08-01',
+			endDate: '2026-08-10',
+			confirmationNumber: undefined,
+			addressLabel: undefined,
+			notes: undefined,
+			status: 'requested'
+		}
+	]);
+
+	const redactedJson = exportTripsJson(Number(owner.id), { includePrivateDetails: false });
+	expect(redactedJson).not.toContain('NOTESECRET');
+	expect(redactedJson).not.toContain('CONFIRMSECRET');
+	expect(redactedJson).not.toContain('PNRSECRET');
+	expect(redactedJson).not.toContain('HOLDSECRET');
+	expect(redactedJson).not.toContain('HOMEADDR');
+	expect(redactedJson).not.toContain('HOLDNOTE');
+	expect(redactedJson).toContain('Secret flight');
+	expect(redactedJson).toContain('USPS');
+	const brokenJson = exportTripsJson(Number(brokenOwner.id), { includePrivateDetails: false });
+	expect(brokenJson).not.toContain('BROKENNOTE');
+	expect(brokenJson).not.toContain('OTHERSECRET');
+	expect(brokenJson).toContain('Broken details');
+
+	const redactedCsv = exportTripsCsv(Number(owner.id), { includePrivateDetails: false });
+	expect(redactedCsv).not.toContain('NOTESECRET');
+	expect(redactedCsv).not.toContain('CONFIRMSECRET');
+	expect(redactedCsv).toContain('Secret flight');
+	expect(redactedCsv).not.toContain('HOLDSECRET');
+
+	const noHolds = exportTrips(Number(owner.id), { includeMailHolds: false });
+	expect(noHolds[0]!.mailHolds).toBeUndefined();
+	expect(noHolds[0]!.notes).toBe('NOTESECRET');
+	expect(noHolds[0]!.segments![0]!.confirmationNumber).toBe('CONFIRMSECRET');
+	expect(noHolds[0]!.segments![0]!.details).toEqual({ pnr: 'PNRSECRET', seat: '1A' });
+	const noHoldsJson = exportTripsJson(Number(owner.id), { includeMailHolds: false });
+	expect(noHoldsJson).toContain('NOTESECRET');
+	expect(noHoldsJson).toContain('CONFIRMSECRET');
+	expect(noHoldsJson).toContain('PNRSECRET');
+	expect(noHoldsJson).not.toContain('HOLDSECRET');
+	expect(noHoldsJson).not.toContain('HOMEADDR');
+	expect(noHoldsJson).not.toContain('HOLDNOTE');
+	const noHoldsCsv = exportTripsCsv(Number(owner.id), { includeMailHolds: false });
+	expect(noHoldsCsv).toContain('NOTESECRET');
+	expect(noHoldsCsv).toContain('CONFIRMSECRET');
+	expect(noHoldsCsv).not.toContain('HOLDSECRET');
+
+	const stripped = exportTrips(Number(owner.id), { includePrivateDetails: false, includeMailHolds: false });
+	expect(stripped[0]!.notes).toBeUndefined();
+	expect(stripped[0]!.mailHolds).toBeUndefined();
+	expect(stripped[0]!.segments![0]!.details).toBeUndefined();
+	const strippedJson = exportTripsJson(Number(owner.id), {
+		includePrivateDetails: false,
+		includeMailHolds: false
+	});
+	expect(strippedJson).not.toContain('NOTESECRET');
+	expect(strippedJson).not.toContain('HOLDSECRET');
+	expect(strippedJson).not.toContain('PNRSECRET');
 });

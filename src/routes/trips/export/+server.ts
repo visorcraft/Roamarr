@@ -10,7 +10,8 @@ export const GET: RequestHandler = ({ url, locals }) => {
 		return new Response(csv, {
 			headers: {
 				'Content-Type': 'text/csv; charset=utf-8',
-				'Content-Disposition': 'attachment; filename="roamarr-trips.csv"'
+				'Content-Disposition': 'attachment; filename="roamarr-trips.csv"',
+				'Cache-Control': 'private, no-store'
 			}
 		});
 	}
@@ -18,7 +19,8 @@ export const GET: RequestHandler = ({ url, locals }) => {
 	return new Response(json, {
 		headers: {
 			'Content-Type': 'application/json; charset=utf-8',
-			'Content-Disposition': 'attachment; filename="roamarr-trips.json"'
+			'Content-Disposition': 'attachment; filename="roamarr-trips.json"',
+			'Cache-Control': 'private, no-store'
 		}
 	});
 };

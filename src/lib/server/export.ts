@@ -42,11 +42,24 @@ interface ExportedMailHold {
 	status: string;
 }
 
-export function exportTrips(userId: number): ExportedTrip[] {
+export interface ExportTripsOptions {
+	includePrivateDetails?: boolean;
+	includeMailHolds?: boolean;
+}
+
+function resolvedExportOptions(options?: ExportTripsOptions) {
+	return {
+		includePrivateDetails: options?.includePrivateDetails !== false,
+		includeMailHolds: options?.includeMailHolds !== false
+	};
+}
+
+export function exportTrips(userId: number, options?: ExportTripsOptions): ExportedTrip[] {
+	const { includePrivateDetails, includeMailHolds } = resolvedExportOptions(options);
 	const owned = tripsRepo.listTripsForUser(userId);
 	return owned.map((t) => {
 		const segs = listSegmentsForTrip(t.id);
-		const holds = listMailHoldsForTrip(t.id);
+		const holds = includeMailHolds ? listMailHoldsForTrip(t.id) : [];
 		return {
 			name: t.name,
 			destinationCountryCode: t.destinationCountryCode ?? undefined,
@@ -56,7 +69,7 @@ export function exportTrips(userId: number): ExportedTrip[] {
 			destinationCityLng: t.destinationCityLng ?? undefined,
 			startDate: t.startDate ?? undefined,
 			endDate: t.endDate ?? undefined,
-			notes: t.notes ?? undefined,
+			notes: includePrivateDetails ? (t.notes ?? undefined) : undefined,
 			tags: tripTags(t),
 			defaultVisibility: t.defaultVisibility,
 			segments: segs.map((s) => ({
@@ -66,24 +79,29 @@ export function exportTrips(userId: number): ExportedTrip[] {
 				startTz: s.startTz || 'UTC',
 				endAt: s.endAt ?? undefined,
 				location: s.location ?? undefined,
-				confirmationNumber: s.confirmationNumber ?? undefined,
-				details: s.detailsJson ? (JSON.parse(s.detailsJson) as Record<string, unknown>) : undefined
+				confirmationNumber: includePrivateDetails ? (s.confirmationNumber ?? undefined) : undefined,
+				details:
+					includePrivateDetails && s.detailsJson
+						? (JSON.parse(s.detailsJson) as Record<string, unknown>)
+						: undefined
 			})),
-			mailHolds: holds.map((hold) => ({
-				carrier: hold.carrier,
-				startDate: hold.startDate,
-				endDate: hold.endDate,
-				confirmationNumber: hold.confirmationNumber ?? undefined,
-				addressLabel: hold.addressLabel ?? undefined,
-				notes: hold.notes ?? undefined,
-				status: hold.status
-			}))
+			mailHolds: includeMailHolds
+				? holds.map((hold) => ({
+						carrier: hold.carrier,
+						startDate: hold.startDate,
+						endDate: hold.endDate,
+						confirmationNumber: includePrivateDetails ? (hold.confirmationNumber ?? undefined) : undefined,
+						addressLabel: includePrivateDetails ? (hold.addressLabel ?? undefined) : undefined,
+						notes: includePrivateDetails ? (hold.notes ?? undefined) : undefined,
+						status: hold.status
+					}))
+				: undefined
 		};
 	});
 }
 
-export function exportTripsJson(userId: number): string {
-	return JSON.stringify({ trips: exportTrips(userId) }, null, 2);
+export function exportTripsJson(userId: number, options?: ExportTripsOptions): string {
+	return JSON.stringify({ trips: exportTrips(userId, options) }, null, 2);
 }
 
 // Spreadsheet programs evaluate a cell that starts with one of these as a
@@ -103,8 +121,8 @@ function csvEscape(value: string | number | undefined): string {
 	return cell;
 }
 
-export function exportTripsCsv(userId: number): string {
-	const rows = exportTrips(userId);
+export function exportTripsCsv(userId: number, options?: ExportTripsOptions): string {
+	const rows = exportTrips(userId, options);
 	const headers = [
 		'name',
 		'destinationCountryCode',
@@ -135,7 +153,7 @@ export function exportTripsCsv(userId: number): string {
 				csvEscape(t.startDate),
 				csvEscape(t.endDate),
 				csvEscape(t.notes),
-				csvEscape((t.tags ?? []).join(',')),
+				csvEscape(t.tags?.length ? JSON.stringify(t.tags) : ''),
 				csvEscape(t.defaultVisibility),
 				csvEscape(s?.type),
 				csvEscape(s?.title),

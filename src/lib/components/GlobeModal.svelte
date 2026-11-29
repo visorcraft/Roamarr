@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { browser } from '$app/env';
+	import type { EarthCityGlobe } from '$lib/EarthCityGlobe.js';
 	import Icon from './Icon.svelte';
 
 	let {
@@ -18,22 +19,25 @@
 
 	let dialogEl = $state<HTMLDialogElement | null>(null);
 	let container = $state<HTMLDivElement | null>(null);
-	// EarthCityGlobe is a vendored JS module loaded only in the browser; keep it untyped.
-	let globe: { dispose?: () => void } | null = null;
+	let globe: EarthCityGlobe | null = null;
 	let unsubscribeSelect: (() => void) | null = null;
+	let mountGeneration = 0;
 	let loading = $state(false);
+	let loadError = $state<string | null>(null);
 	let readout = $state('');
-	// Set once Svelte tears the component down (e.g. SPA navigation while the
-	// dialog is open). Mount is async; this lets an in-flight create() dispose
-	// the instance it produces instead of leaking a live renderer + rAF loop.
 	let destroyed = false;
 
 	async function mountGlobe() {
-		if (!browser || !container || globe || destroyed) return;
+		if (!browser || !container || globe || destroyed || !open) return;
+		const gen = ++mountGeneration;
+		const isStale = () => destroyed || !open || gen !== mountGeneration || !dialogEl?.open;
 		loading = true;
+		loadError = null;
 		readout = '';
+		let pendingGlobe: EarthCityGlobe | undefined;
 		try {
 			const { EarthCityGlobe } = await import('$lib/EarthCityGlobe.js');
+			if (isStale()) return;
 			const g = await EarthCityGlobe.create({
 				container,
 				textures: { day: '/api/maps/texture' },
@@ -41,20 +45,27 @@
 				maxLabels: 200,
 				labelMinPopulation: 0
 			});
-			if (destroyed) {
+			if (isStale()) {
 				g.dispose();
 				return;
 			}
+			pendingGlobe = g;
+			let fetchedCities = [];
 			try {
 				const res = await fetch(`/api/cities/globe?lat=${lat}&lng=${lng}`);
-				if (res.ok) g.setCities((await res.json()).cities);
+				if (res.ok) {
+					const data = await res.json();
+					if (Array.isArray(data?.cities)) fetchedCities = data.cities;
+				}
 			} catch {
-				// Globe still renders (texture + borders) without city dots.
+				// The destination can still be shown without nearby cities.
 			}
-			if (destroyed) {
+			if (isStale()) {
 				g.dispose();
 				return;
 			}
+			const targetCity = { id: 0, name: cityName, lat, lon: lng, population: Infinity };
+			g.setCities([targetCity, ...fetchedCities]);
 			g.flyTo(lat, lng, 1.26);
 			unsubscribeSelect = g.on('select', (e: CustomEvent) => {
 				const d = e.detail;
@@ -64,15 +75,23 @@
 						: `${d.lat.toFixed(3)}, ${d.lon.toFixed(3)}`;
 			});
 			globe = g;
+		} catch {
+			if (!isStale()) {
+				pendingGlobe?.dispose();
+				loadError = 'Unable to load the globe.';
+			}
 		} finally {
-			loading = false;
+			if (gen === mountGeneration) loading = false;
 		}
 	}
 
 	function unmountGlobe() {
+		mountGeneration += 1;
+		loading = false;
+		loadError = null;
 		unsubscribeSelect?.();
 		unsubscribeSelect = null;
-		globe?.dispose?.();
+		globe?.dispose();
 		globe = null;
 	}
 
@@ -83,6 +102,7 @@
 			d.showModal();
 			void mountGlobe();
 		} else if (!open && d.open) {
+			unmountGlobe();
 			d.close();
 		}
 	});
@@ -98,7 +118,7 @@
 	});
 
 	function requestClose() {
-		dialogEl?.close();
+		open = false;
 	}
 </script>
 
@@ -106,7 +126,9 @@
 	bind:this={dialogEl}
 	class="globe-dialog"
 	aria-labelledby={titleId}
-	onclose={handleClose}
+	onclose={(e) => {
+		if (!e.currentTarget.open) handleClose();
+	}}
 	onclick={(e) => {
 		if (e.target === dialogEl) requestClose();
 	}}
@@ -117,9 +139,16 @@
 			<button class="btn btn-secondary" type="button" onclick={requestClose} aria-label="Close globe"><Icon name="close" class="h-4 w-4" /></button>
 		</div>
 		<div class="globe-modal-stage" bind:this={container}>
-			{#if loading}<p class="globe-modal-loading">Loading globe…</p>{/if}
+			{#if loading}
+				<p class="globe-modal-loading">Loading globe…</p>
+			{:else if loadError}
+				<div class="globe-modal-error">
+					<p role="alert">{loadError}</p>
+					<button class="btn btn-secondary" type="button" onclick={() => void mountGlobe()}>Retry</button>
+				</div>
+			{/if}
 		</div>
-		<p class="globe-modal-readout">
+		<p class="globe-modal-readout" aria-live="polite">
 			{readout || 'Drag to rotate · scroll to zoom · click a city or anywhere on Earth'}
 		</p>
 	</div>
@@ -173,13 +202,20 @@
 			1px 0 2px rgba(0, 0, 0, 0.9),
 			-1px 0 2px rgba(0, 0, 0, 0.9);
 	}
-	.globe-modal-loading {
+	.globe-modal-loading,
+	.globe-modal-error {
 		position: absolute;
 		inset: 0;
 		display: flex;
 		align-items: center;
 		justify-content: center;
 		font-size: 0.9rem;
+	}
+	.globe-modal-error {
+		flex-direction: column;
+		gap: 0.75rem;
+		color: var(--theme-ink);
+		background: var(--theme-surface);
 	}
 	.globe-modal-readout {
 		padding: 0.5rem 0.9rem;

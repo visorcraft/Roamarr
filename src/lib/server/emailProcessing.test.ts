@@ -17,11 +17,18 @@ vi.mock('nodemailer', () => ({
 	}
 }));
 
-import { buildEmailIngestionReply, clearAiTokenCacheForTests, findUserForEmailSender, getEmailProcessingConfig, matchTrip, MAX_AI_JSON_CHARS, MAX_AI_RESPONSE_BYTES, normalizeMailSecurity, parseAiJson, parseEmailForUser, parseMailSecurityStrict, parseOptionalPort, parseTravelEmailLocal, processInboxMessage, saveEmailProcessingConfig, shouldReplyToSender } from './emailProcessing';
+import {
+	buildEmailIngestionReply, clearAiTokenCacheForTests, extractEmailText, findUserForEmailSender,
+	getEmailProcessingConfig, ingestParsedEmail, matchTrip, MAX_AI_JSON_CHARS, MAX_AI_RESPONSE_BYTES,
+	MAX_EMAIL_HTML_CHARS, MAX_PARSED_EMAIL_ITEMS, normalizeMailSecurity, parseAiJson, parseEmailForUser,
+	parseMailSecurityStrict, parseOptionalPort, parseTravelEmailLocal, processInboxMessage,
+	saveEmailProcessingConfig, shouldReplyToSender, type ParsedTravelEmail
+} from './emailProcessing';
 import { sendMail } from './notify';
 import { updateSettings } from './settings';
 import { encrypt } from './crypto';
-import { emailIngestions, userEmailProcessingConfigs, users } from './db/mongrelSchema';
+import { auditLogs, emailIngestions, userEmailProcessingConfigs, users } from './db/mongrelSchema';
+import { segmentLocalDateTime } from '$lib/segmentDay';
 import { makeTrip, makeUser } from '../../../tests/helpers';
 import { listSegmentsForTrip } from './repositories/segmentsRepo';
 import * as tripsRepo from './repositories/tripsRepo';
@@ -59,7 +66,9 @@ test('global AI parser is used when user provider is unavailable', async () => {
 	const user = makeUser(db(), { email: 'global-ai@example.com' });
 	updateSettings({ globalAiEnabled: true, globalAiBaseUrl: 'https://ai.example/v1', globalAiModel: 'travel', globalAiToken: encrypt('token') });
 	vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ isTravel: true, tripName: 'Paris', type: 'flight', title: 'Flight', startAt: '2027-05-03T10:00:00Z' }) } }] }), { status: 200 }));
-	await expect(parseEmailForUser(user.id, 'Flight', 'May 3, 2027')).resolves.toMatchObject({ tripName: 'Paris' });
+	const parsed = await parseEmailForUser(user.id, 'Flight', 'May 3, 2027');
+	expect(parsed).toMatchObject({ isTravel: true, tripName: 'Paris', type: 'flight', title: 'Flight', startAt: '2027-05-03T10:00:00Z' });
+	expect(parsed.items).toBeUndefined();
 });
 
 test('OAuth client credentials exchange supplies the parser bearer token', async () => {
@@ -122,15 +131,95 @@ test.each(['\n', '\r\n'])('local parser prefers table pickup and return dates ov
 	const parsed = parseTravelEmailLocal('Enterprise Rent-A-Car Confirmation', body);
 	expect(parsed).toMatchObject({
 		isTravel: true, type: 'rental_car',
-		startAt: new Date('Oct 3 2026 9:00 AM').toISOString(),
-		endAt: new Date('Oct 12 2026 9:00 AM').toISOString()
+		startAt: '2026-10-03T09:00:00',
+		endAt: '2026-10-12T09:00:00'
 	});
 });
 
 test('local parser keeps same-line labelled dates ahead of forwarded headers', () => {
 	const parsed = parseTravelEmailLocal('Hotel confirmation', 'Date: Sep 24 2026\nCheck-in: Oct 3 2026 3:00 PM\nCheck-out: Oct 12 2026 11:00 AM');
-	expect(parsed.startAt).toBe(new Date('Oct 3 2026 3:00 PM').toISOString());
-	expect(parsed.endAt).toBe(new Date('Oct 12 2026 11:00 AM').toISOString());
+	expect(parsed.startAt).toBe('2026-10-03T15:00:00');
+	expect(parsed.endAt).toBe('2026-10-12T11:00:00');
+});
+
+test.each([
+	['14 June 2026', '2026-06-14T00:00:00'],
+	['14 Jun 2026', '2026-06-14T00:00:00'],
+	['14 June, 2026', '2026-06-14T00:00:00'],
+	['14 June 2026 at 10:30 AM', '2026-06-14T10:30:00'],
+	['14 June 2026 14:30', '2026-06-14T14:30:00'],
+	['Sep 24, 2026 14:30', '2026-09-24T14:30:00'],
+	['2026-06-14', '2026-06-14T00:00:00'],
+	['2026-06-14 10:30', '2026-06-14T10:30:00'],
+	['2026-06-14T10:30:42Z', '2026-06-14T10:30:42.000Z'],
+	['2026-06-14 10:30 +0200', '2026-06-14T10:30:00.000+02:00']
+])('local parser reads %s without using the host timezone', (date, startAt) => {
+	expect(parseTravelEmailLocal('Flight', `Departure: ${date}`)).toMatchObject({ isTravel: true, startAt });
+});
+
+test.each(['31 February 2026', '2026-02-30', 'February 29, 2027'])('local parser rejects impossible date %s', (date) => {
+	expect(parseTravelEmailLocal('Flight', `Departure: ${date}`).isTravel).toBe(false);
+});
+
+test('local parser drops an arrival whose instant precedes departure', () => {
+	const parsed = parseTravelEmailLocal('Flight', 'Departure: 2026-06-14T10:30:00Z\nArrival: 2026-06-14T11:30:00+02:00');
+	expect(parsed.isTravel).toBe(true);
+	expect(parsed.endAt).toBeUndefined();
+});
+
+const parsedFlight: ParsedTravelEmail = {
+	isTravel: true, tripName: 'Chicago trip', type: 'flight', title: 'Outbound',
+	startAt: '2026-06-14T10:30:00'
+};
+
+test.each(['not-a-date', '2026-02-30', '2026-06-13T10:30:00'])('ingestion drops invalid or inverted end %s', (endAt) => {
+	const user = makeUser(db());
+	const result = ingestParsedEmail(user.id, { ...parsedFlight, endAt });
+	expect(result).not.toBeNull();
+	expect(listSegmentsForTrip(result!.tripId)).toMatchObject([{ endAt: null, endTz: null }]);
+	expect(tripsRepo.getTripById(result!.tripId)).toMatchObject({ startDate: '2026-06-14', endDate: '2026-06-14' });
+});
+
+test('ingestion rejects an invalid start without creating a trip', () => {
+	const user = makeUser(db());
+	expect(ingestParsedEmail(user.id, { ...parsedFlight, startAt: '2026-02-30' })).toBeNull();
+	expect(tripsRepo.listTripsForUser(user.id)).toEqual([]);
+});
+
+test.each([
+	['America/New_York', '2026-06-14T10:30:00', '2026-06-14T14:30:00.000Z', 'America/New_York'],
+	['', '2026-06-14T10:30:00', '2026-06-14T10:30:00.000Z', 'UTC'],
+	['Unknown/Zone', '2026-06-14T10:30:00', '2026-06-14T10:30:00.000Z', 'UTC'],
+	['America/New_York', '2026-06-14T10:30:00+02:00', '2026-06-14T08:30:00.000Z', 'UTC+2'],
+	['America/New_York', ' 2026-06-14 10:30:00 +0200 ', '2026-06-14T08:30:00.000Z', 'UTC+2'],
+	['America/New_York', '2026-06-14T10:30:00Z', '2026-06-14T10:30:00.000Z', 'UTC']
+])('ingestion with timezone %j stores %s as %s in %s', (timezone, rawStart, startAt, startTz) => {
+	const user = makeUser(db(), { timezone });
+	const result = ingestParsedEmail(user.id, { ...parsedFlight, startAt: rawStart });
+	expect(result).not.toBeNull();
+	const [segment] = listSegmentsForTrip(result!.tripId);
+	expect(segment).toMatchObject({ startAt, startTz });
+	expect(segmentLocalDateTime(segment.startAt, segment.startTz)?.toFormat('HH:mm')).toBe('10:30');
+});
+
+test('ingestion matches the first valid leg and expands the trip to cover every leg', () => {
+	const user = makeUser(db(), { timezone: 'America/New_York' });
+	const trip = makeTrip(db(), user.id, { startDate: '2026-06-14', endDate: '2026-06-15' });
+	const result = ingestParsedEmail(user.id, {
+		...parsedFlight, items: [
+			{ ...parsedFlight, startAt: 'invalid' },
+			{ ...parsedFlight, startAt: '2026-06-14T23:30:00' },
+			{ ...parsedFlight, startAt: '2026-06-12T10:30:00', title: ' ' },
+			{ ...parsedFlight, startAt: '2026-06-16T10:30:00', endAt: '2026-06-17T10:30:00-04:00' }
+		]
+	});
+	expect(result).toEqual({ tripId: trip.id, created: false });
+	expect(tripsRepo.getTripById(trip.id)).toMatchObject({ startDate: '2026-06-12', endDate: '2026-06-17' });
+	expect(listSegmentsForTrip(trip.id)).toMatchObject([
+		{ title: 'Outbound', startAt: '2026-06-12T14:30:00.000Z' },
+		{ startAt: '2026-06-15T03:30:00.000Z' },
+		{ endAt: '2026-06-17T14:30:00.000Z', endTz: 'UTC-4' }
+	]);
 });
 
 test('normalizeMailSecurity returns valid values and falls back otherwise', () => {
@@ -269,6 +358,37 @@ function syntheticMail(over: Partial<ParsedMail> = {}): ParsedMail {
 	} as ParsedMail;
 }
 
+test('email text prefers the unchanged plain-text MIME part', () => {
+	expect(extractEmailText(syntheticMail({ text: '  Departure\r\n', html: '<p>Different</p>' }))).toBe('  Departure\r\n');
+	expect(extractEmailText(syntheticMail({ text: ' \t', html: '<p>Fallback</p>' }))).toBe('Fallback');
+});
+
+test.each([false as const, '', ' \r\n'])('email text handles missing or empty HTML %j', (html) => {
+	expect(extractEmailText(syntheticMail({ html }))).toBe('');
+});
+
+test('email text strips scripts, style, comments and encoded tags and decodes entities once', () => {
+	const html = [
+		'<STYLE media="screen">\n.fake { content: "Hotel 31 February 2026"; }\n</STYLE>',
+		'<ScRiPt type="text/javascript">\nflight = "2025-12-31";\n</ScRiPt>',
+		'<!-- Departure: May 1, 2026 -->',
+		'<h2>\t Paris&nbsp;&amp; Lyon </h2>\r\n',
+		'<div>&quot;O&#39;Hare&quot; &apos;airport&apos; &#65;&#x1F6EB;</div><br /><hr>',
+		'&lt;script&gt;alert(1)&lt;/script&gt;&#60;style&#62;fake CSS&#60;/style&#62;&lt;b&gt;Visible&lt;/b&gt;<br>',
+		'5 &gt; 3 &amp;lt; &#x110000; &#55296;'
+	].join('');
+	expect(extractEmailText(syntheticMail({ html }))).toBe(
+		'Paris & Lyon\n\n"O\'Hare" \'airport\' A🛫\n\nVisible\n5 > 3 &lt; � �'
+	);
+});
+
+test.each(['<script', '<style>fake date: 2027-04-01'])('email text caps raw HTML and drops a truncated %s block', (opening) => {
+	const prefix = '<p>Retained</p>';
+	const padding = ' '.repeat(MAX_EMAIL_HTML_CHARS - prefix.length - opening.length);
+	const html = `${prefix}${padding}${opening}>Departure: 2027-05-03</script></style><p>Beyond cap</p>`;
+	expect(extractEmailText(syntheticMail({ html }))).toBe('Retained');
+});
+
 function userByEmail(email: string) {
 	const existing = db().selectFrom(users).executeSync().find((row) => row.email === email);
 	if (existing) return { id: Number(existing.id), email: existing.email };
@@ -306,6 +426,131 @@ function travelMime(from: string, extra: string[] = []): string {
 function mailedText(message: Record<string, unknown> | undefined): string {
 	return `${message?.subject ?? ''}\n${message?.text ?? ''}\n${message?.html ?? ''}`;
 }
+
+test.each([
+	{
+		kind: 'user' as const, timezone: 'America/Chicago', subject: 'Flight confirmation', type: 'flight',
+		html: '<table><tr><td>Departure:</td><td>14 June 2026 at 10:30 AM</td></tr><tr><td>Destination:</td><td>Paris</td></tr><tr><td>Confirmation:</td><td>FLY123</td></tr></table>',
+		destination: 'Paris', confirmationNumber: 'FLY123', startDate: '2026-06-14', endDate: '2026-06-14',
+		startAt: '2026-06-14T15:30:00.000Z', endAt: null
+	},
+	{
+		kind: 'global' as const, timezone: 'UTC', subject: 'Hotel booking confirmation', type: 'hotel',
+		html: '<table><tr><th>Check-in Date</th></tr><tr><td>Oct 3 2026 3:00 PM</td></tr><tr><th>Check-out Date</th></tr><tr><td>Oct 12 2026 11:00 AM</td></tr><tr><th>Confirmation Number</th></tr><tr><td>STAY123</td></tr></table><p>Destination: Rome</p>',
+		destination: 'Rome', confirmationNumber: 'STAY123', startDate: '2026-10-03', endDate: '2026-10-12',
+		startAt: '2026-10-03T15:00:00.000Z', endAt: '2026-10-12T11:00:00.000Z'
+	}
+])('HTML-only $type confirmation is ingested on a $kind inbox', async ({
+	kind, timezone, subject, type, html, destination, confirmationNumber, startDate, endDate, startAt, endAt
+}) => {
+	enableOutboundMail();
+	const user = makeUser(db(), { timezone });
+	const messageId = `html-${type}`;
+	const mail = await simpleParser(mime([
+		`From: ${user.email}`, `Subject: ${subject}`, 'Content-Type: text/html; charset=utf-8'
+	], html), { skipHtmlToText: true });
+	expect(mail.text).toBeFalsy();
+	expect(await processInboxMessage(user.id, kind === 'user' ? userInbox() : null, mail, messageId, kind)).toBe(true);
+	const tripId = Number(ingestionRow(messageId)?.trip_id);
+	expect(tripsRepo.getTripById(tripId)).toMatchObject({ destination, startDate, endDate });
+	expect(listSegmentsForTrip(tripId)).toMatchObject([{ type, confirmationNumber, startAt, startTz: timezone, endAt, location: destination }]);
+	expect(sentMail[0]?.headers).toEqual({ 'Auto-Submitted': 'auto-replied' });
+	expect(mailedText(sentMail[0])).not.toContain(confirmationNumber);
+});
+
+function aiResponse(itinerary: object): Response {
+	return Response.json({ choices: [{ message: { content: JSON.stringify(itinerary) } }] });
+}
+
+test.each([
+	{ ...parsedFlight, tripName: ' ' },
+	{ ...parsedFlight, items: [{ ...parsedFlight, title: ' ' }] },
+	{ ...parsedFlight, startAt: 'May 3, 2027' }
+])('AI falls back to the local parser for invalid itinerary data %#', async (itinerary) => {
+	const user = makeUser(db());
+	updateSettings({ globalAiEnabled: true, globalAiBaseUrl: 'https://ai.example/v1', globalAiModel: 'travel', globalAiToken: encrypt('token') });
+	const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(aiResponse(itinerary));
+	try {
+		await expect(parseEmailForUser(user.id, 'Flight', 'Departure: June 15, 2026')).resolves.toMatchObject({
+			isTravel: true, tripName: 'Flight', startAt: '2026-06-15T00:00:00'
+		});
+	} finally {
+		fetchMock.mockRestore();
+	}
+});
+
+test('AI imports outbound and return legs with one confirmation and deduplicates by instant', async () => {
+	enableOutboundMail();
+	const user = makeUser(db());
+	updateSettings({ globalAiEnabled: true, globalAiBaseUrl: 'https://ai.example/v1', globalAiModel: 'travel', globalAiToken: encrypt('token') });
+	const outbound = { type: 'flight', title: 'Outbound ABC123', startAt: '2027-05-03T10:00:00Z', location: 'Chicago', endAt: 'invalid' };
+	const returning = { type: 'flight', title: 'Return', startAt: '2027-05-08T10:00:00Z', endAt: '2027-05-07T10:00:00Z' };
+	const itinerary = {
+		isTravel: true, tripName: 'Tokyo ABC123', destination: 'Tokyo', confirmationNumber: 'ABC123',
+		items: [null, { ...outbound, title: ' ' }, { ...outbound, startAt: '2027-02-30' }, outbound,
+			{ ...outbound, startAt: '2027-05-03T10:00:00.000Z', confirmationNumber: 'abc123' }, returning]
+	};
+	const fetchMock = vi.spyOn(globalThis, 'fetch')
+		.mockResolvedValueOnce(aiResponse(itinerary))
+		.mockResolvedValueOnce(aiResponse(itinerary))
+		.mockResolvedValueOnce(aiResponse({ ...itinerary, items: [outbound, { ...returning, startAt: '2027-05-08T12:00:00+02:00', confirmationNumber: 'abc123' }] }));
+	try {
+		const parsed = await parseEmailForUser(user.id, 'Flight', '');
+		expect(parsed).toMatchObject({
+			type: 'flight', title: outbound.title, startAt: outbound.startAt, endAt: undefined,
+			destination: 'Tokyo', location: 'Chicago', confirmationNumber: 'ABC123'
+		});
+		expect(parsed.items).toHaveLength(3);
+		expect(parsed.items?.[2]?.endAt).toBeUndefined();
+		const mail = await simpleParser(mime([`From: ${user.email}`, 'Subject: Flight booking ABC123'], TRAVEL_BODY));
+		expect(await processInboxMessage(user.id, null, mail, 'multi-first', 'global')).toBe(true);
+		const tripId = Number(ingestionRow('multi-first')?.trip_id);
+		expect(tripsRepo.getTripById(tripId)).toMatchObject({
+			name: 'Tokyo', destination: 'Tokyo', startDate: '2027-05-03', endDate: '2027-05-08'
+		});
+		const segments = listSegmentsForTrip(tripId);
+		expect(segments).toMatchObject([
+			{ type: 'flight', title: 'Outbound', confirmationNumber: 'ABC123', startAt: '2027-05-03T10:00:00.000Z', endAt: null },
+			{ type: 'flight', title: 'Return', confirmationNumber: 'ABC123', startAt: '2027-05-08T10:00:00.000Z', endAt: null }
+		]);
+		expect(await processInboxMessage(user.id, null, mail, 'multi-retry', 'global')).toBe(true);
+		expect(Number(ingestionRow('multi-retry')?.trip_id)).toBe(tripId);
+		expect(listSegmentsForTrip(tripId)).toEqual(segments);
+		expect(ingestionRow('multi-first')?.subject).toBe('Flight booking');
+		expect(sentMail).toHaveLength(2);
+		for (const message of sentMail) expect(mailedText(message)).not.toMatch(/ABC123/i);
+		const audits = db().selectFrom(auditLogs).executeSync().filter((row) => row.user_id === BigInt(user.id) && row.action === 'email_ingest');
+		expect(audits).toHaveLength(2);
+		for (const row of audits) expect(row.meta_json).not.toMatch(/ABC123/i);
+	} finally {
+		fetchMock.mockRestore();
+	}
+});
+
+test('AI and ingestion each cap multi-item itineraries at 20 legs', async () => {
+	const user = makeUser(db());
+	updateSettings({ globalAiEnabled: true, globalAiBaseUrl: 'https://ai.example/v1', globalAiModel: 'travel', globalAiToken: encrypt('token') });
+	const items = Array.from({ length: 25 }, (_, index) => ({
+		type: 'flight' as const, title: `Leg ${index + 1}`, startAt: `2027-05-${String(index + 1).padStart(2, '0')}T10:00:00Z`
+	}));
+	const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(aiResponse({
+		isTravel: true, tripName: 'Long trip', items: [{ ...items[0], type: 'unknown' }, ...items.slice(1)]
+	}));
+	try {
+		const parsed = await parseEmailForUser(user.id, 'Flight', '');
+		expect(parsed.items).toHaveLength(MAX_PARSED_EMAIL_ITEMS);
+		expect(parsed.type).toBe('note');
+		const result = ingestParsedEmail(user.id, parsed);
+		expect(result).not.toBeNull();
+		expect(listSegmentsForTrip(result!.tripId)).toHaveLength(MAX_PARSED_EMAIL_ITEMS);
+		expect(tripsRepo.getTripById(result!.tripId)?.endDate).toBe('2027-05-20');
+		const direct = ingestParsedEmail(makeUser(db()).id, { ...parsed, items });
+		expect(direct).not.toBeNull();
+		expect(listSegmentsForTrip(direct!.tripId)).toHaveLength(MAX_PARSED_EMAIL_ITEMS);
+	} finally {
+		fetchMock.mockRestore();
+	}
+});
 
 test.each(['auto-replied', 'auto-generated; reason=confirm'])('shouldReplyToSender rejects Auto-Submitted %s', async (value) => {
 	const mail = await simpleParser(mime(['From: alice@example.com', `Auto-Submitted: ${value}`, 'Subject: Hi']));

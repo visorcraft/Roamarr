@@ -116,6 +116,11 @@ describe('mongrelSchema', () => {
 			expect(names).toContain('settings');
 			expect(names).toContain('benefit_templates');
 			expect(names).toContain('users');
+			expect(names).toContain('api_keys');
+			expect(names).toContain('trip_mail_holds');
+			expect(kit.nativeDb.tableColumnSpecs('settings').map((col) => col.name)).toContain(
+				'embeddings_config'
+			);
 		});
 	});
 });

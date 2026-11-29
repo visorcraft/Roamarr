@@ -32,7 +32,6 @@ import {
 	schema
 } from '../src/lib/server/db/mongrelSchema';
 import { migrations } from '../src/lib/server/db/mongrelMigrations';
-import { migrations as initialMigrations } from '../src/lib/server/db/mongrelMigrations/0001_initial';
 
 let userCounter = 0;
 let tripCounter = 0;
@@ -75,13 +74,11 @@ function encryptedTemplate(): string {
 
 function plainTemplate(): string {
 	if (!plainTemplateDir) {
-		// Match the established makeDbDir pattern: openSync on a path that does
-		// not exist yet creates an unencrypted database there. Only 0001_initial
-		// is applied — openKitDatabase (mongrel.ts) migrates with that list and
-		// rejects databases that record later migrations it does not know about.
+		// openSync creates an unencrypted database at a new path. Apply the
+		// same migrations as encryptedTemplate() and openKitDatabase().
 		plainTemplateDir = uniqueDbDir('roamarr-kit-plain-template-');
 		const kit = KitDatabase.openSync(plainTemplateDir, schema);
-		kit.migrateSync(schema, initialMigrations);
+		kit.migrateSync(schema, migrations);
 		kit.close();
 		removeOnExit(plainTemplateDir);
 	}
@@ -104,9 +101,8 @@ export function freshDbDir(destDir?: string): string {
 }
 
 /**
- * Unencrypted counterpart of {@link freshDbDir} for tests that need a valid
- * MongrelDB directory on disk without a passphrase (restore, auto-backup).
- * Migrated with 0001_initial only, matching the previous makeDbDir helpers.
+ * Fully migrated, unencrypted counterpart of {@link freshDbDir} for tests
+ * that need a MongrelDB directory on disk without a passphrase.
  */
 export function freshPlainDbDir(destDir?: string): string {
 	return copyTemplate(plainTemplate(), 'roamarr-kit-plain-test-', destDir);

@@ -55,6 +55,21 @@ describe('mongrelMigrations', () => {
 		);
 	});
 
+	test('openKitDatabase records every migration as applied', () => {
+		const db = kit.nativeDb;
+		const migrationLog = db.table('__kit_schema_migrations');
+		const statusColumn = db
+			.tableColumnSpecs('__kit_schema_migrations')
+			.find((col) => col.name === 'status')!;
+
+		expect(migrationLog.count()).toBe(BigInt(migrations.length));
+		for (const { version } of migrations) {
+			const row = migrationLog.getByPkInt64(BigInt(version));
+			const status = row?.cells.find((cell) => cell.columnId === statusColumn.id)?.text;
+			expect(status, `migration ${version}`).toBe('applied');
+		}
+	});
+
 	test('migrations include the invitation upgrade for existing databases', () => {
 		expect(migrations.map((migration) => migration.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
 		// Clone the fully migrated template; the assertion only needs the

@@ -112,6 +112,32 @@ describe('bump-version', () => {
 		expect(lock).toContain('"version": "1.2.4"');
 	});
 
+	it.each([
+		['"1.2.3"', '"1.2.3"'],
+		['"0.9.0"', '"1.2.\\u0032"']
+	])('changes only the root version literals %s and %s', (rootVersion, workspaceVersion) => {
+		const lockWithVersions = (root, workspace) => String.raw`{
+  "packages" : {
+    "node_modules/some-dep": {
+      "version": "1.2.3",
+      "extra": [{"version": "1.2.3", "text": "escaped quote: \" and slash: \\"}]
+    },
+    "node_modules/a/node_modules/b": { "version": "1.2.3" },
+    "" : { "name": "fixture", "vers\u0069on" : ${workspace} }
+  },
+  "extra": [{"packages":{"":{"version": "1.2.3"}}}],
+  "version" :  ${root},
+  "lockfileVersion": 3
+}
+`.replaceAll('\n', '\r\n');
+		const lockPath = join(dir, 'package-lock.json');
+		writeFileSync(lockPath, lockWithVersions(rootVersion, workspaceVersion));
+
+		const r = run(dir, 'patch');
+		expect(r.status, r.stderr).toBe(0);
+		expect(readFileSync(lockPath)).toEqual(Buffer.from(lockWithVersions('"1.2.4"', '"1.2.4"')));
+	});
+
 	it('regenerates licenseData.generated.json packageVersion', () => {
 		const r = run(dir, 'patch');
 		expect(r.status, r.stderr).toBe(0);

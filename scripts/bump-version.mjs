@@ -34,13 +34,48 @@ if (/^\d+\.\d+\.\d+(?:[-+].*)?$/.test(arg)) {
 pkg.version = next;
 writeFileSync(packagePath, `${JSON.stringify(pkg, null, '\t')}\n`);
 
-// Sync the lockfile root version. Both occurrences (top-level + "": entry)
-// hold the same version string we just wrote into package.json, so a global
-// replace on that single value is safe — and avoids spawning npm install
-// which would risk unwanted transitive churn.
+function updateLockVersions(raw, version) {
+	// The optional colon distinguishes property names from string values.
+	const tokens = /("(?:[^"\\]|\\[\s\S])*")([\t\r\n ]*:)?|[{}\[\],]/g;
+	const parentKeys = [];
+	const replacement = JSON.stringify(version);
+	let key;
+	let updated = '';
+	let offset = 0;
+
+	for (const match of raw.matchAll(tokens)) {
+		const [token, literal, colon] = match;
+		if (colon) {
+			key = JSON.parse(literal);
+			continue;
+		}
+
+		if (token === '{' || token === '[') {
+			// Array elements cannot match an object property in either path.
+			parentKeys.push(token === '{' ? key : undefined);
+		} else if (token === '}' || token === ']') {
+			parentKeys.pop();
+		} else if (literal && key === 'version') {
+			const atRoot = parentKeys.length === 1;
+			const atRootPackage =
+				parentKeys.length === 3 && parentKeys[1] === 'packages' && parentKeys[2] === '';
+			if (atRoot || atRootPackage) {
+				const { index } = match;
+				updated += raw.slice(offset, index) + replacement;
+				offset = index + literal.length;
+			}
+		}
+		key = undefined;
+	}
+
+	return updated + raw.slice(offset);
+}
+
+// Rewrite only the string values at version and packages[""].version so
+// dependency versions and the rest of the lockfile stay byte-for-byte intact.
 if (existsSync(lockPath)) {
 	const lockRaw = readFileSync(lockPath, 'utf8');
-	const replaced = lockRaw.split(`"version": "${current}"`).join(`"version": "${next}"`);
+	const replaced = updateLockVersions(lockRaw, next);
 	if (replaced !== lockRaw) {
 		writeFileSync(lockPath, replaced);
 	}

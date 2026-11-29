@@ -2,7 +2,7 @@ import { error, json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { requireUser } from '$lib/server/auth';
 import { checkRateLimit } from '$lib/server/rateLimit';
-import * as tripsRepo from '$lib/server/repositories/tripsRepo';
+import { listViewableTrips } from '$lib/server/sharing';
 import { parseTableParams } from '$lib/tableParams';
 
 export const GET: RequestHandler = async ({ url, locals, getClientAddress }) => {
@@ -12,14 +12,16 @@ export const GET: RequestHandler = async ({ url, locals, getClientAddress }) => 
 
 	const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
 	const { page, limit: pageLimit } = parseTableParams(url);
-	const all = tripsRepo.listTripsForUser(u.id);
+	const all = listViewableTrips(u.id);
 	const filtered = q
-		? all.filter(
-				(t) =>
+		? all.filter((t) => {
+				const destination = 'destination' in t ? (t.destination ?? '') : '';
+				return (
 					t.name.toLowerCase().includes(q) ||
-					(t.destination ?? '').toLowerCase().includes(q) ||
+					destination.toLowerCase().includes(q) ||
 					(t.destinationCityName ?? '').toLowerCase().includes(q)
-			)
+				);
+			})
 		: all;
 	const trips = filtered.slice((page - 1) * pageLimit, page * pageLimit).map((t) => ({
 		id: t.id,

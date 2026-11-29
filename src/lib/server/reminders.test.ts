@@ -9,7 +9,7 @@ vi.mock('./db', async () => {
 });
 import { kit } from './db';
 
-import { makeUser, makeTrip, makeSegment, makeReminder, makeTravelDocument } from '../../../tests/helpers';
+import { makeUser, makeTrip, makeSegment, makeReminder, makeTravelDocument, makeShare } from '../../../tests/helpers';
 
 const delivered = vi.hoisted(() => [] as Array<{ uid: number; m: any }>);
 const deliverState = vi.hoisted(() => ({ fail: false }));
@@ -24,12 +24,16 @@ import {
 	upsertRemindersForSegment,
 	upsertRemindersForDocument,
 	upsertCustomReminder,
+	safeUpdateCustomReminder,
 	safeUpdateReminderFields,
 	cancelRemindersFor,
 	listRemindersForUser,
 	cancelReminder,
 	runDueReminders
 } from './reminders';
+import { deleteShare } from './repositories/tripsRepo';
+import { createMailHold } from './repositories/tripMiscRepo';
+import { createTravelDocument } from './repositories/profileRepo';
 import { users, trips, segments, reminders } from './db/mongrelSchema';
 
 let owner: any;
@@ -318,4 +322,290 @@ test('runDueReminders does not count permanently failed reminders as sent', asyn
 	const row = kit.selectFrom(reminders).executeSync()[0]!;
 	expect(row.status).toBe('sent');
 	expect(row.attempts).toBe(6n);
+});
+
+test('changing a flight to a non-flight drops flight check-in and keeps a custom reminder', () => {
+	const seg = makeSegment(kit, trip.id, {
+		type: 'flight',
+		title: 'UA1',
+		startAt: '2099-01-02T00:00:00.000Z',
+		startTz: 'UTC'
+	});
+	upsertRemindersForSegment(seg as any);
+	makeReminder(kit, {
+		userId: owner.id,
+		kind: 'custom',
+		refType: 'segment',
+		refId: seg.id,
+		fireAt: '2099-01-01T00:00:00Z'
+	});
+	upsertRemindersForSegment({ ...seg, type: 'hotel' } as any);
+	const rows = kit.selectFrom(reminders).executeSync();
+	expect(rows.map((r) => r.kind)).toEqual(['custom']);
+	cancelRemindersFor('segment', seg.id);
+	expect(kit.selectFrom(reminders).executeSync()).toHaveLength(0);
+});
+
+test('safeUpdateCustomReminder retimes trip and segment reminders by id without touching scheduler state', () => {
+	const dated = makeTrip(kit, owner.id, { name: 'Dated', startDate: '2099-06-01' });
+	const tripReminder = makeReminder(kit, {
+		userId: owner.id,
+		kind: 'custom',
+		refType: 'trip',
+		refId: dated.id,
+		fireAt: '2099-01-01T00:00:00.000Z',
+		status: 'sent',
+		sentAt: '2099-01-01T00:00:05.000Z',
+		attempts: 2
+	});
+	safeUpdateCustomReminder(owner.id, tripReminder.id, { offsetMinutes: 1440, title: 'Pack' });
+	const tripRow = kit.selectFrom(reminders).where(eq(reminders.id, BigInt(tripReminder.id))).executeSync()[0]!;
+	expect(tripRow.fire_at).toBe('2099-05-31T09:00:00.000Z');
+	expect(tripRow.name).toBe('Pack');
+	expect(tripRow.status).toBe('sent');
+	expect(tripRow.sent_at).toBe('2099-01-01T00:00:05.000Z');
+	expect(tripRow.attempts).toBe(2n);
+
+	const seg = makeSegment(kit, trip.id, {
+		type: 'hotel',
+		title: 'Inn',
+		startAt: '2099-07-10T15:00:00.000Z',
+		startTz: 'UTC'
+	});
+	const segReminder = makeReminder(kit, {
+		userId: owner.id,
+		kind: 'custom',
+		refType: 'segment',
+		refId: seg.id,
+		fireAt: '2099-01-01T00:00:00.000Z',
+		status: 'sent',
+		sentAt: '2099-01-02T00:00:05.000Z',
+		attempts: 4
+	});
+	safeUpdateCustomReminder(owner.id, segReminder.id, { offsetMinutes: 60, customNote: 'Leave early' });
+	const segRow = kit.selectFrom(reminders).where(eq(reminders.id, BigInt(segReminder.id))).executeSync()[0]!;
+	expect(segRow.fire_at).toBe('2099-07-10T14:00:00.000Z');
+	expect(segRow.description).toBe('Leave early');
+	expect(segRow.status).toBe('sent');
+	expect(segRow.sent_at).toBe('2099-01-02T00:00:05.000Z');
+	expect(segRow.attempts).toBe(4n);
+});
+
+test('safeUpdateCustomReminder does not overwrite another user and ignores a revoked share', () => {
+	const host = makeUser(kit, { email: 'host-off@x.c', passwordHash: 'x', displayName: 'H' });
+	const guest = makeUser(kit, { email: 'guest-off@x.c', passwordHash: 'x', displayName: 'G' });
+	const shared = makeTrip(kit, host.id, { name: 'Shared', startDate: '2099-08-15', notes: 'PRIVATENOTES' });
+	const share = makeShare(kit, { tripId: shared.id, sharedWithUserId: guest.id });
+	const hostReminder = makeReminder(kit, {
+		userId: host.id,
+		kind: 'custom',
+		refType: 'trip',
+		refId: shared.id,
+		fireAt: '2098-01-01T00:00:00.000Z',
+		status: 'pending',
+		attempts: 1
+	});
+	const guestReminder = makeReminder(kit, {
+		userId: guest.id,
+		kind: 'custom',
+		refType: 'trip',
+		refId: shared.id,
+		fireAt: '2098-06-01T00:00:00.000Z',
+		status: 'sent',
+		sentAt: '2098-06-01T00:00:05.000Z',
+		attempts: 3
+	});
+
+	safeUpdateCustomReminder(guest.id, guestReminder.id, { offsetMinutes: 1440, title: 'Guest label' });
+	const guestRow = kit.selectFrom(reminders).where(eq(reminders.id, BigInt(guestReminder.id))).executeSync()[0]!;
+	expect(guestRow.fire_at).toBe('2099-08-14T09:00:00.000Z');
+	expect(guestRow.name).toBe('Guest label');
+	expect(guestRow.status).toBe('sent');
+	expect(guestRow.sent_at).toBe('2098-06-01T00:00:05.000Z');
+	expect(guestRow.attempts).toBe(3n);
+	const hostRow = kit.selectFrom(reminders).where(eq(reminders.id, BigInt(hostReminder.id))).executeSync()[0]!;
+	expect(hostRow.fire_at).toBe('2098-01-01T00:00:00.000Z');
+	expect(hostRow.status).toBe('pending');
+	expect(hostRow.attempts).toBe(1n);
+
+	deleteShare(share.id);
+	safeUpdateCustomReminder(guest.id, guestReminder.id, { offsetMinutes: 60, title: 'After revoke' });
+	const after = kit.selectFrom(reminders).where(eq(reminders.id, BigInt(guestReminder.id))).executeSync()[0]!;
+	expect(after.fire_at).toBe('2099-08-14T09:00:00.000Z');
+	expect(after.name).toBe('After revoke');
+	expect(after.status).toBe('sent');
+	expect(after.sent_at).toBe('2098-06-01T00:00:05.000Z');
+	expect(after.attempts).toBe(3n);
+	const hostAfter = kit.selectFrom(reminders).where(eq(reminders.id, BigInt(hostReminder.id))).executeSync()[0]!;
+	expect(hostAfter.fire_at).toBe('2098-01-01T00:00:00.000Z');
+	expect(hostAfter.status).toBe('pending');
+});
+
+function expectGenericCopy(message: { title: string; body: string; link: string }, link: string) {
+	if (message.title === 'Check-in reminder') {
+		expect(message.body).toBe('A flight you track is departing soon.');
+	} else if (message.title === 'Mail hold ending') {
+		expect(message.body).toBe('A mail hold ends soon. Renew it if you will still be away.');
+	} else {
+		expect(message.title).toBe('Reminder');
+		expect(message.body).toBe('A scheduled reminder is due.');
+	}
+	expect(message.link).toBe(link);
+	expect(message.link).not.toBe('/trips/0');
+}
+
+test('runDueReminders links authorized flight and segment reminders to the trip', async () => {
+	const seg = makeSegment(kit, trip.id, {
+		type: 'flight',
+		title: 'UA999 SECRET',
+		startAt: '2099-01-02T00:00:00.000Z',
+		startTz: 'UTC',
+		confirmationNumber: 'CONF-998877'
+	});
+	makeReminder(kit, {
+		userId: owner.id,
+		kind: 'flight_checkin',
+		refType: 'segment',
+		refId: seg.id,
+		fireAt: '2000-01-01T00:00:00Z'
+	});
+	makeReminder(kit, {
+		userId: owner.id,
+		kind: 'custom',
+		refType: 'segment',
+		refId: seg.id,
+		fireAt: '2000-01-01T01:00:00Z'
+	});
+	await runDueReminders(new Date('2026-01-01T00:00:00Z'));
+	expect(delivered).toHaveLength(2);
+	for (const item of delivered) expectGenericCopy(item.m, `/trips/${trip.id}`);
+	expect(JSON.stringify(delivered)).not.toContain('CONF-998877');
+	expect(JSON.stringify(delivered)).not.toContain('UA999');
+});
+
+test('runDueReminders links an unlinked custom reminder to /trips', async () => {
+	makeReminder(kit, {
+		userId: owner.id,
+		kind: 'custom',
+		refType: 'trip',
+		refId: 0,
+		fireAt: '2000-01-01T00:00:00Z'
+	});
+	await runDueReminders(new Date('2026-01-01T00:00:00Z'));
+	expect(delivered).toHaveLength(1);
+	expectGenericCopy(delivered[0].m, '/trips');
+});
+
+test('runDueReminders links a shared trip and segment while shared, then falls back', async () => {
+	const host = makeUser(kit, { email: 'host-link@x.c', passwordHash: 'x', displayName: 'H' });
+	const guest = makeUser(kit, { email: 'guest-link@x.c', passwordHash: 'x', displayName: 'G' });
+	const shared = makeTrip(kit, host.id, { name: 'PRIVATENAME', notes: 'PRIVATENOTES', startDate: '2099-04-01' });
+	const seg = makeSegment(kit, shared.id, {
+		type: 'train',
+		title: 'SECRET TRAIN',
+		startAt: '2099-04-02T10:00:00Z',
+		startTz: 'UTC',
+		confirmationNumber: 'CONF-SECRET'
+	});
+	const share = makeShare(kit, { tripId: shared.id, sharedWithUserId: guest.id });
+	makeReminder(kit, {
+		userId: guest.id,
+		kind: 'custom',
+		refType: 'trip',
+		refId: shared.id,
+		fireAt: '2000-01-01T00:00:00Z'
+	});
+	makeReminder(kit, {
+		userId: guest.id,
+		kind: 'custom',
+		refType: 'segment',
+		refId: seg.id,
+		fireAt: '2000-01-01T01:00:00Z'
+	});
+	await runDueReminders(new Date('2026-01-01T00:00:00Z'));
+	expect(delivered).toHaveLength(2);
+	for (const item of delivered) expectGenericCopy(item.m, `/trips/${shared.id}`);
+	expect(JSON.stringify(delivered)).not.toContain('PRIVATENAME');
+	expect(JSON.stringify(delivered)).not.toContain('PRIVATENOTES');
+	expect(JSON.stringify(delivered)).not.toContain('CONF-SECRET');
+
+	deleteShare(share.id);
+	kit.updateTable(reminders).set({ status: 'pending' }).executeSync();
+	delivered.length = 0;
+	await runDueReminders(new Date('2026-01-01T00:00:00Z'));
+	expect(delivered).toHaveLength(2);
+	for (const item of delivered) expectGenericCopy(item.m, '/trips');
+	expect(JSON.stringify(delivered)).not.toContain('PRIVATENOTES');
+});
+
+test('runDueReminders falls back when a segment or mail hold is missing or no longer viewable', async () => {
+	const host = makeUser(kit, { email: 'host-hold@x.c', passwordHash: 'x', displayName: 'H' });
+	const guest = makeUser(kit, { email: 'guest-hold@x.c', passwordHash: 'x', displayName: 'G' });
+	const shared = makeTrip(kit, host.id, { name: 'Away', notes: 'NOTESECRET', startDate: '2099-03-01' });
+	const share = makeShare(kit, { tripId: shared.id, sharedWithUserId: guest.id });
+	const hold = createMailHold({
+		tripId: shared.id,
+		carrier: 'USPS',
+		startDate: '2099-03-01',
+		endDate: '2099-03-08',
+		confirmationNumber: 'HOLDSECRET'
+	});
+	makeReminder(kit, {
+		userId: guest.id,
+		kind: 'mail_hold',
+		refType: 'mail_hold',
+		refId: hold.id,
+		fireAt: '2000-01-01T00:00:00Z'
+	});
+	await runDueReminders(new Date('2026-01-01T00:00:00Z'));
+	expect(delivered).toHaveLength(1);
+	expectGenericCopy(delivered[0].m, `/trips/${shared.id}`);
+	expect(JSON.stringify(delivered)).not.toContain('HOLDSECRET');
+	expect(JSON.stringify(delivered)).not.toContain('NOTESECRET');
+
+	deleteShare(share.id);
+	kit.updateTable(reminders).set({ status: 'pending' }).executeSync();
+	delivered.length = 0;
+	makeReminder(kit, {
+		userId: owner.id,
+		kind: 'flight_checkin',
+		refType: 'segment',
+		refId: 42424241,
+		fireAt: '2000-01-01T02:00:00Z'
+	});
+	makeReminder(kit, {
+		userId: owner.id,
+		kind: 'custom',
+		refType: 'segment',
+		refId: 42424242,
+		fireAt: '2000-01-01T03:00:00Z'
+	});
+	makeReminder(kit, {
+		userId: owner.id,
+		kind: 'mail_hold',
+		refType: 'mail_hold',
+		refId: 42424243,
+		fireAt: '2000-01-01T04:00:00Z'
+	});
+	await runDueReminders(new Date('2026-01-01T00:00:00Z'));
+	expect(delivered).toHaveLength(4);
+	for (const item of delivered) expectGenericCopy(item.m, '/trips');
+	expect(JSON.stringify(delivered)).not.toContain('HOLDSECRET');
+});
+
+test('runDueReminders links an owned custom document reminder to documents', async () => {
+	const doc = createTravelDocument(owner.id, { type: 'passport', number: 'DOCSECRET' });
+	makeReminder(kit, {
+		userId: owner.id,
+		kind: 'custom',
+		refType: 'document',
+		refId: doc.id,
+		fireAt: '2000-01-01T00:00:00Z'
+	});
+	await runDueReminders(new Date('2026-01-01T00:00:00Z'));
+	expect(delivered).toHaveLength(1);
+	expect(delivered[0].m.title).toBe('Reminder');
+	expect(delivered[0].m.body).toBe('A scheduled reminder is due.');
+	expect(delivered[0].m.link).toBe('/profile/documents');
+	expect(JSON.stringify(delivered)).not.toContain('DOCSECRET');
 });

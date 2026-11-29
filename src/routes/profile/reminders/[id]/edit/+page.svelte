@@ -26,6 +26,15 @@
 	const reminderType = $derived(reminder.refType === 'document' ? 'document' : 'trip');
 	const isSystem = $derived(reminder.kind !== 'custom');
 	const isFired = $derived(reminder.status === 'sent');
+	const kindLabel = $derived(
+		reminder.kind === 'flight_checkin'
+			? 'Flight check-in'
+			: reminder.kind === 'document_expiry'
+				? 'Document expiry'
+				: reminder.kind === 'mail_hold'
+					? 'Mail hold'
+					: 'Custom'
+	);
 
 	async function fetchTrips(q: string): Promise<AutocompleteSuggestion[]> {
 		const res = await fetch(`/api/trips/autocomplete?q=${encodeURIComponent(q)}`);
@@ -47,7 +56,7 @@
 		<h1 class="page-title">Edit reminder</h1>
 		<p class="page-subtitle">
 			{#if reminder.name}{reminder.name}{:else}(unnamed){/if}
-			· {reminder.kind === 'flight_checkin' ? 'Flight check-in' : reminder.kind === 'document_expiry' ? 'Document expiry' : 'Custom'}
+			· {kindLabel}
 		</p>
 	</div>
 </header>
@@ -89,7 +98,7 @@
 				disabled={submitting || isSystem}
 				errors={form?.errors ?? {}}
 			/>
-		{:else}
+		{:else if reminder.refType === 'trip'}
 			<Autocomplete
 				name="refId"
 				label="Trip (optional)"
@@ -100,10 +109,29 @@
 				disabled={submitting || isSystem}
 				errors={form?.errors ?? {}}
 			/>
+		{:else}
+			<div class="field">
+				<label class="label" for="reminder-link">{reminder.refType === 'segment' ? 'Segment' : 'Mail hold'}</label>
+				<input
+					id="reminder-link"
+					class="input"
+					value={linkedName ?? (reminder.refId ? `#${reminder.refId}` : '')}
+					disabled
+					readonly
+				/>
+			</div>
 		{/if}
 		{#if isSystem}
 			<p class="mt-1 field-help">
-				System-managed link (from a {reminderType}). Cannot be re-pointed.
+				System-managed link (from a {reminder.refType === 'segment'
+					? 'segment'
+					: reminder.refType === 'mail_hold'
+						? 'mail hold'
+						: reminderType}). Cannot be re-pointed.
+			</p>
+		{:else if reminder.refType === 'segment' || reminder.refType === 'mail_hold'}
+			<p class="mt-1 field-help">
+				Stays linked to this {reminder.refType === 'segment' ? 'segment' : 'mail hold'}. Saving does not change the link.
 			</p>
 		{/if}
 	</div>

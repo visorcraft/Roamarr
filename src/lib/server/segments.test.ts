@@ -8,11 +8,11 @@ vi.mock('./db', async () => {
 });
 import { kit } from './db';
 
-import { makeUser, makeTrip, makeSegment, makeCard } from '../../../tests/helpers';
+import { makeUser, makeTrip, makeSegment, makeCard, makeReminder } from '../../../tests/helpers';
 
 
 import { addSegment, updateSegment, hasOverlappingSegment, duplicateSegment, updateSegmentStatus, setSegmentStatus, deleteSegments, moveSegmentToDate, patchSegment } from './segments';
-import { segments, auditLogs } from './db/mongrelSchema';
+import { segments, auditLogs, reminders } from './db/mongrelSchema';
 import { eq } from '@visorcraft/mongreldb-kit';
 import * as tripsRepo from './repositories/tripsRepo';
 import { getSegmentById } from './repositories/segmentsRepo';
@@ -1003,4 +1003,122 @@ test('shared editor cannot set the owner card and read-only viewer and stranger 
 	).toThrow();
 	const row2 = kit.selectFrom(segments).where(eq(segments.id, BigInt(s.id))).executeSync()[0]!;
 	expect(Number(row2.card_id)).toBe(ownerCard.id);
+});
+
+function segmentReminderKinds(segId: number): string[] {
+	return kit
+		.selectFrom(reminders)
+		.executeSync()
+		.filter((r) => r.ref_type === 'segment' && Number(r.ref_id) === segId)
+		.map((r) => r.kind)
+		.sort();
+}
+
+test('deleteSegments cancels reminders only for segments that were actually deleted', () => {
+	const u = makeUser(kit, { email: 'bulk-scope@x.c', passwordHash: 'x', displayName: 'O' });
+	const other = makeUser(kit, { email: 'bulk-foreign@x.c', passwordHash: 'x', displayName: 'F' });
+	const t = makeTrip(kit, u.id, { name: 'T' });
+	const foreignTrip = makeTrip(kit, other.id, { name: 'Foreign' });
+	const s1 = makeSegment(kit, t.id, { type: 'flight', title: 'A', startAt: '2026-01-01T10:00:00Z', startTz: 'UTC' });
+	const s2 = makeSegment(kit, t.id, { type: 'hotel', title: 'B', startAt: '2026-01-01T14:00:00Z', startTz: 'UTC' });
+	const s3 = makeSegment(kit, t.id, { type: 'food', title: 'C', startAt: '2026-01-01T18:00:00Z', startTz: 'UTC' });
+	const foreign = makeSegment(kit, foreignTrip.id, {
+		type: 'flight',
+		title: 'Other',
+		startAt: '2026-01-02T10:00:00Z',
+		startTz: 'UTC'
+	});
+	makeReminder(kit, { userId: u.id, kind: 'flight_checkin', refType: 'segment', refId: s1.id, fireAt: '2026-01-01T00:00:00Z' });
+	makeReminder(kit, { userId: u.id, kind: 'custom', refType: 'segment', refId: s1.id, fireAt: '2026-01-01T01:00:00Z' });
+	makeReminder(kit, { userId: u.id, kind: 'flight_checkin', refType: 'segment', refId: s2.id, fireAt: '2026-01-01T02:00:00Z' });
+	makeReminder(kit, { userId: u.id, kind: 'custom', refType: 'segment', refId: s3.id, fireAt: '2026-01-01T03:00:00Z' });
+	makeReminder(kit, { userId: other.id, kind: 'flight_checkin', refType: 'segment', refId: foreign.id, fireAt: '2026-01-01T04:00:00Z' });
+	makeReminder(kit, { userId: other.id, kind: 'custom', refType: 'segment', refId: foreign.id, fireAt: '2026-01-01T05:00:00Z' });
+
+	expect(deleteSegments(u.id, t.id, [s1.id, s2.id, foreign.id, 999999])).toBe(2);
+
+	const remaining = kit.selectFrom(segments).executeSync().map((r) => Number(r.id));
+	expect(remaining).toContain(s3.id);
+	expect(remaining).toContain(foreign.id);
+	expect(remaining).not.toContain(s1.id);
+	expect(remaining).not.toContain(s2.id);
+	expect(getSegmentById(foreign.id)?.title).toBe('Other');
+	expect(segmentReminderKinds(s1.id)).toEqual([]);
+	expect(segmentReminderKinds(s2.id)).toEqual([]);
+	expect(segmentReminderKinds(s3.id)).toEqual(['custom']);
+	expect(segmentReminderKinds(foreign.id)).toEqual(['custom', 'flight_checkin']);
+
+	const logs = kit
+		.selectFrom(auditLogs)
+		.executeSync()
+		.filter((l) => l.action === 'delete_many' && Number(l.entity_id) === t.id);
+	expect(logs).toHaveLength(1);
+	expect(JSON.parse(String(logs[0].meta_json))).toEqual({ count: 2 });
+
+	expect(deleteSegments(u.id, t.id, [foreign.id, 999999])).toBe(0);
+	const logsAfter = kit
+		.selectFrom(auditLogs)
+		.executeSync()
+		.filter((l) => l.action === 'delete_many' && Number(l.entity_id) === t.id);
+	expect(logsAfter).toHaveLength(1);
+	expect(segmentReminderKinds(foreign.id)).toEqual(['custom', 'flight_checkin']);
+});
+
+test('editing, moving, or patching a non-flight keeps custom reminders and drops flight check-in', () => {
+	const u = makeUser(kit, { email: 'keep-custom@x.c', passwordHash: 'x', displayName: 'U' });
+	const t = makeTrip(kit, u.id, { name: 'T' });
+	const hotel = makeSegment(kit, t.id, {
+		type: 'hotel',
+		title: 'Inn',
+		startAt: '2026-08-01T15:00:00Z',
+		startTz: 'UTC'
+	});
+	const armBoth = (segId: number) => {
+		makeReminder(kit, { userId: u.id, kind: 'custom', refType: 'segment', refId: segId, fireAt: '2026-08-01T12:00:00Z' });
+		makeReminder(kit, {
+			userId: u.id,
+			kind: 'flight_checkin',
+			refType: 'segment',
+			refId: segId,
+			fireAt: '2026-07-31T15:00:00Z'
+		});
+	};
+	armBoth(hotel.id);
+
+	updateSegment(u.id, t.id, hotel.id, {
+		title: 'Inn',
+		localStart: '2026-08-01T15:00:00',
+		startTz: 'UTC'
+	});
+	expect(segmentReminderKinds(hotel.id)).toEqual(['custom']);
+
+	makeReminder(kit, {
+		userId: u.id,
+		kind: 'flight_checkin',
+		refType: 'segment',
+		refId: hotel.id,
+		fireAt: '2026-07-31T15:00:00Z'
+	});
+	moveSegmentToDate(u.id, t.id, hotel.id, '2026-08-05');
+	expect(segmentReminderKinds(hotel.id)).toEqual(['custom']);
+
+	makeReminder(kit, {
+		userId: u.id,
+		kind: 'flight_checkin',
+		refType: 'segment',
+		refId: hotel.id,
+		fireAt: '2026-07-31T15:00:00Z'
+	});
+	patchSegment(u.id, hotel.id, { title: 'Inn renamed' });
+	expect(segmentReminderKinds(hotel.id)).toEqual(['custom']);
+
+	const flight = makeSegment(kit, t.id, {
+		type: 'flight',
+		title: 'UA1',
+		startAt: '2026-09-01T10:00:00Z',
+		startTz: 'UTC'
+	});
+	armBoth(flight.id);
+	patchSegment(u.id, flight.id, { type: 'hotel' });
+	expect(segmentReminderKinds(flight.id)).toEqual(['custom']);
 });

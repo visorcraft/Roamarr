@@ -15,6 +15,9 @@ vi.mock('$lib/server/db', async () => {
 beforeEach(() => {
 	ctx.kit.deleteFrom(reminders).executeSync();
 	ctx.kit.deleteFrom(auditLogs).executeSync();
+	ctx.kit.deleteFrom(segments).executeSync();
+	ctx.kit.deleteFrom(tripShares).executeSync();
+	ctx.kit.deleteFrom(travelDocuments).executeSync();
 	ctx.kit.deleteFrom(trips).executeSync();
 	ctx.kit.deleteFrom(users).executeSync();
 	resetRateLimit();
@@ -25,9 +28,10 @@ afterAll(() => {
 });
 
 import { load, actions } from './+page.server';
-import { reminders, auditLogs, trips, users } from '$lib/server/db/mongrelSchema';
+import { reminders, auditLogs, trips, users, segments, tripShares, travelDocuments } from '$lib/server/db/mongrelSchema';
 import { eq as kitEq } from '@visorcraft/mongreldb-kit';
-import { makeUser } from '../../../../../../tests/helpers';
+import { makeUser, makeTrip, makeShare, makeSegment, makeTravelDocument } from '../../../../../../tests/helpers';
+import { deleteShare } from '$lib/server/repositories/tripsRepo';
 
 function insertReminder(userId: number, over: any = {}) {
 	return ctx.kit.insertInto(reminders).values({
@@ -222,4 +226,174 @@ test('update action rate limits', async () => {
 		data: { error: string };
 	};
 	expect(result.status).toBe(429);
+});
+
+test('load resolves linked names for shared trips, documents, and segments', () => {
+	const user = makeUser(ctx.kit);
+	const owner = makeUser(ctx.kit);
+	const shared = makeTrip(ctx.kit, owner.id, { name: 'Alps' });
+	const share = makeShare(ctx.kit, { tripId: shared.id, sharedWithUserId: user.id });
+	const tripReminder = insertReminder(user.id, { refType: 'trip', refId: shared.id, name: 'Pack' });
+	const sharedLoad = load(event({ id: user.id }, { id: String(tripReminder.id) })) as { linkedName: string | null };
+	expect(sharedLoad.linkedName).toBe('Alps');
+
+	const doc = makeTravelDocument(ctx.kit, user.id, { type: 'passport' });
+	const docReminder = insertReminder(user.id, { refType: 'document', refId: doc.id, name: 'Renew' });
+	const docLoad = load(event({ id: user.id }, { id: String(docReminder.id) })) as { linkedName: string | null };
+	expect(docLoad.linkedName).toBe('passport');
+
+	const seg = makeSegment(ctx.kit, shared.id, {
+		type: 'train',
+		title: 'Glacier Express',
+		startAt: '2026-08-01T09:00:00Z',
+		startTz: 'UTC'
+	});
+	const segReminder = insertReminder(user.id, { refType: 'segment', refId: seg.id, name: 'Board' });
+	const segLoad = load(event({ id: user.id }, { id: String(segReminder.id) })) as { linkedName: string | null };
+	expect(segLoad.linkedName).toBe('Glacier Express (Alps)');
+
+	deleteShare(share.id);
+	const revokedTrip = load(event({ id: user.id }, { id: String(tripReminder.id) })) as { linkedName: string | null };
+	const revokedSeg = load(event({ id: user.id }, { id: String(segReminder.id) })) as { linkedName: string | null };
+	expect(revokedTrip.linkedName).toBeNull();
+	expect(revokedSeg.linkedName).toBeNull();
+});
+
+test('update action rejects foreign trips, documents, and segments', async () => {
+	const user = makeUser(ctx.kit, { timezone: 'UTC' });
+	const other = makeUser(ctx.kit, { timezone: 'UTC' });
+	const foreignTrip = makeTrip(ctx.kit, other.id, { name: 'Secret' });
+	const foreignDoc = makeTravelDocument(ctx.kit, other.id, { type: 'passport' });
+	const foreignSeg = makeSegment(ctx.kit, foreignTrip.id, {
+		type: 'flight',
+		title: 'Hidden',
+		startAt: '2026-08-01T09:00:00Z',
+		startTz: 'UTC'
+	});
+
+	const tripReminder = insertReminder(user.id, { kind: 'custom', refType: 'trip', refId: 0, name: 'Trip reminder' });
+	const tripForm = new FormData();
+	tripForm.set('name', 'Hijack');
+	tripForm.set('fireAt', '2026-09-01T08:00');
+	tripForm.set('refId', String(foreignTrip.id));
+	await expect(
+		actions.update(event({ id: user.id, timezone: 'UTC' }, { id: String(tripReminder.id) }, tripForm))
+	).rejects.toMatchObject({ status: 404 });
+
+	const docReminder = insertReminder(user.id, { kind: 'custom', refType: 'document', refId: 0, name: 'Doc reminder' });
+	const docForm = new FormData();
+	docForm.set('name', 'Hijack');
+	docForm.set('fireAt', '2026-09-01T08:00');
+	docForm.set('refId', String(foreignDoc.id));
+	await expect(
+		actions.update(event({ id: user.id, timezone: 'UTC' }, { id: String(docReminder.id) }, docForm))
+	).rejects.toMatchObject({ status: 404 });
+
+	const ownSeg = makeSegment(ctx.kit, makeTrip(ctx.kit, user.id, { name: 'Mine' }).id, {
+		type: 'hotel',
+		title: 'Stay',
+		startAt: '2026-08-02T15:00:00Z',
+		startTz: 'UTC'
+	});
+	const segReminder = insertReminder(user.id, {
+		kind: 'custom',
+		refType: 'segment',
+		refId: ownSeg.id,
+		name: 'Segment reminder'
+	});
+	const segForm = new FormData();
+	segForm.set('name', 'Hijack');
+	segForm.set('fireAt', '2026-09-01T08:00');
+	segForm.set('refId', String(foreignSeg.id));
+	await expect(
+		actions.update(event({ id: user.id, timezone: 'UTC' }, { id: String(segReminder.id) }, segForm))
+	).rejects.toMatchObject({ status: 404 });
+
+	const tripRow = ctx.kit.selectFrom(reminders).where(kitEq(reminders.id, BigInt(tripReminder.id))).executeSync()[0]!;
+	expect(tripRow.name).toBe('Trip reminder');
+	expect(Number(tripRow.ref_id)).toBe(0);
+	const docRow = ctx.kit.selectFrom(reminders).where(kitEq(reminders.id, BigInt(docReminder.id))).executeSync()[0]!;
+	expect(docRow.name).toBe('Doc reminder');
+	expect(Number(docRow.ref_id)).toBe(0);
+	const segRow = ctx.kit.selectFrom(reminders).where(kitEq(reminders.id, BigInt(segReminder.id))).executeSync()[0]!;
+	expect(segRow.name).toBe('Segment reminder');
+	expect(Number(segRow.ref_id)).toBe(ownSeg.id);
+});
+
+test('update action accepts owned and shared trips and an owned document', async () => {
+	const user = makeUser(ctx.kit, { timezone: 'UTC' });
+	const owner = makeUser(ctx.kit, { timezone: 'UTC' });
+	const owned = makeTrip(ctx.kit, user.id, { name: 'Mine' });
+	const shared = makeTrip(ctx.kit, owner.id, { name: 'Shared' });
+	makeShare(ctx.kit, { tripId: shared.id, sharedWithUserId: user.id });
+	const doc = makeTravelDocument(ctx.kit, user.id, { type: 'visa' });
+
+	const tripReminder = insertReminder(user.id, { kind: 'custom', refType: 'trip', refId: 0, name: 'Trip' });
+	const ownForm = new FormData();
+	ownForm.set('name', 'Own');
+	ownForm.set('fireAt', '2026-09-01T08:00');
+	ownForm.set('refId', String(owned.id));
+	await expect(
+		actions.update(event({ id: user.id, timezone: 'UTC' }, { id: String(tripReminder.id) }, ownForm))
+	).rejects.toEqual(expect.objectContaining({ status: 303 }));
+	expect(Number(ctx.kit.selectFrom(reminders).where(kitEq(reminders.id, BigInt(tripReminder.id))).executeSync()[0]!.ref_id)).toBe(
+		owned.id
+	);
+
+	const sharedReminder = insertReminder(user.id, { kind: 'custom', refType: 'trip', refId: 0, name: 'Shared reminder' });
+	const sharedForm = new FormData();
+	sharedForm.set('name', 'Shared ok');
+	sharedForm.set('fireAt', '2026-09-02T08:00');
+	sharedForm.set('refId', String(shared.id));
+	await expect(
+		actions.update(event({ id: user.id, timezone: 'UTC' }, { id: String(sharedReminder.id) }, sharedForm))
+	).rejects.toEqual(expect.objectContaining({ status: 303 }));
+	expect(
+		Number(ctx.kit.selectFrom(reminders).where(kitEq(reminders.id, BigInt(sharedReminder.id))).executeSync()[0]!.ref_id)
+	).toBe(shared.id);
+
+	const docReminder = insertReminder(user.id, { kind: 'custom', refType: 'document', refId: 0, name: 'Doc' });
+	const docForm = new FormData();
+	docForm.set('name', 'Visa');
+	docForm.set('fireAt', '2026-09-03T08:00');
+	docForm.set('refId', String(doc.id));
+	await expect(
+		actions.update(event({ id: user.id, timezone: 'UTC' }, { id: String(docReminder.id) }, docForm))
+	).rejects.toEqual(expect.objectContaining({ status: 303 }));
+	expect(Number(ctx.kit.selectFrom(reminders).where(kitEq(reminders.id, BigInt(docReminder.id))).executeSync()[0]!.ref_id)).toBe(
+		doc.id
+	);
+});
+
+test('update action keeps a custom segment link when refId is omitted or blank', async () => {
+	const user = makeUser(ctx.kit, { timezone: 'UTC' });
+	const trip = makeTrip(ctx.kit, user.id, { name: 'Mine' });
+	const seg = makeSegment(ctx.kit, trip.id, {
+		type: 'hotel',
+		title: 'Inn',
+		startAt: '2026-08-01T15:00:00Z',
+		startTz: 'UTC'
+	});
+	const r = insertReminder(user.id, { kind: 'custom', refType: 'segment', refId: seg.id, name: 'Old' });
+
+	const omitted = new FormData();
+	omitted.set('name', 'Renamed');
+	omitted.set('fireAt', '2026-09-01T08:00');
+	await expect(actions.update(event({ id: user.id, timezone: 'UTC' }, { id: String(r.id) }, omitted))).rejects.toEqual(
+		expect.objectContaining({ status: 303 })
+	);
+	let row = ctx.kit.selectFrom(reminders).where(kitEq(reminders.id, BigInt(r.id))).executeSync()[0]!;
+	expect(row.name).toBe('Renamed');
+	expect(Number(row.ref_id)).toBe(seg.id);
+
+	const blank = new FormData();
+	blank.set('name', 'Renamed again');
+	blank.set('fireAt', '2026-09-01T08:00');
+	blank.set('refId', '   ');
+	await expect(actions.update(event({ id: user.id, timezone: 'UTC' }, { id: String(r.id) }, blank))).rejects.toEqual(
+		expect.objectContaining({ status: 303 })
+	);
+	row = ctx.kit.selectFrom(reminders).where(kitEq(reminders.id, BigInt(r.id))).executeSync()[0]!;
+	expect(row.name).toBe('Renamed again');
+	expect(Number(row.ref_id)).toBe(seg.id);
 });

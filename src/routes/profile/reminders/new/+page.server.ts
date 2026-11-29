@@ -5,6 +5,7 @@ import { logAudit } from '$lib/server/audit';
 import { Validator } from '$lib/server/validation';
 import { DateTime } from 'luxon';
 import { createReminder } from '$lib/server/repositories/remindersRepo';
+import { assertAuthorizedReminderRef } from '$lib/server/reminders';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = ({ locals }) => {
@@ -62,6 +63,10 @@ export const actions: Actions = {
 				}
 			});
 		}
+
+		assertAuthorizedReminderRef(u.id, reminderType === 'trip' ? 'trip' : 'document', refId, {
+			allowZero: true
+		});
 
 		const reminder = createReminder({
 			userId: u.id,

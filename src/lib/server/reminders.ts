@@ -7,6 +7,7 @@ import {
 	upsertReminderBySource,
 	deleteReminder,
 	deleteRemindersForRef,
+	deleteRemindersForRefByKind,
 	listPendingRemindersBefore,
 	markReminderSent,
 	updateReminder,
@@ -16,6 +17,7 @@ import {
 	type ReminderRow
 } from './repositories/remindersRepo';
 import { requireViewableTrip } from './ownership';
+import { canView } from './sharing';
 import { deliver } from './notify';
 import { error } from '@sveltejs/kit';
 import { nowIso } from './tz';
@@ -77,7 +79,7 @@ function arm(
 
 export function upsertRemindersForSegment(seg: Segment) {
 	if (seg.type !== 'flight') {
-		cancelRemindersFor('segment', seg.id);
+		deleteRemindersForRefByKind('segment', seg.id, 'flight_checkin');
 		return;
 	}
 	const trip = tripsRepo.getTripById(seg.tripId);
@@ -187,21 +189,64 @@ export function safeUpdateCustomReminder(
 	}
 	// ReminderRow uses `name`, not `title`. The MCP-facing `title` arg
 	// maps to the row's `name` column so the user-visible label is updated.
-	const safePatch: { name?: string; description?: string | null } = {};
+	const safePatch: { name?: string; description?: string | null; fireAt?: string } = {};
 	if (patch.title !== undefined) safePatch.name = patch.title;
 	if (patch.customNote !== undefined) {
 		// customNote rides on the description column for custom reminders.
 		safePatch.description = patch.customNote;
 	}
-	updateReminder(reminderId, safePatch as Parameters<typeof updateReminder>[1]);
-	if (newOffset !== null && r.refType === 'trip') {
-		// Re-arm with the trip's start date so the new offset is honored.
-		const trip = tripsRepo.getTripById(r.refId);
-		if (trip?.startDate) {
-			const startAt = `${trip.startDate}T09:00:00Z`;
-			arm(userId, 'custom', 'trip', r.refId, computeFireAt('custom', startAt, { customOffsetMinutes: newOffset }));
-		}
+	if (newOffset !== null && r.refId > 0) {
+		const fireAt = fireAtForCustomOffset(userId, r, newOffset);
+		if (fireAt) safePatch.fireAt = fireAt;
 	}
+	// Update this row by id. Do not re-arm through the source upsert: that
+	// would reset scheduler state and could collide with another user's row.
+	updateReminderUserFields(reminderId, safePatch);
+}
+
+function fireAtForCustomOffset(userId: number, r: Reminder, offsetMinutes: number): string | null {
+	if (r.refId <= 0) return null;
+	if (r.refType === 'trip') {
+		const trip = tripsRepo.getTripById(r.refId);
+		if (!trip || !canView(userId, trip) || !trip.startDate) return null;
+		return computeFireAt('custom', `${trip.startDate}T09:00:00Z`, { customOffsetMinutes: offsetMinutes });
+	}
+	if (r.refType === 'segment') {
+		const seg = segmentsRepo.getSegmentById(r.refId);
+		if (!seg) return null;
+		const trip = tripsRepo.getTripById(seg.tripId);
+		if (!trip || !canView(userId, trip)) return null;
+		return computeFireAt('custom', seg.startAt, { customOffsetMinutes: offsetMinutes });
+	}
+	return null;
+}
+
+// refId 0 is the web form's unlinked sentinel. MCP updates leave allowZero unset.
+export function assertAuthorizedReminderRef(
+	userId: number,
+	refType: ReminderRef,
+	refId: number,
+	opts?: { allowZero?: boolean }
+): void {
+	if (opts?.allowZero && refId === 0) return;
+	if (!Number.isSafeInteger(refId) || refId <= 0) {
+		throw error(400, 'refId must be a positive integer');
+	}
+	if (refType === 'trip') {
+		requireViewableTrip(userId, refId);
+		return;
+	}
+	if (refType === 'segment') {
+		const segment = segmentsRepo.getSegmentById(refId);
+		if (!segment) throw error(404, 'Not found');
+		requireViewableTrip(userId, segment.tripId);
+		return;
+	}
+	if (refType === 'document') {
+		if (!profileRepo.getTravelDocumentById(refId, userId)) throw error(404, 'Not found');
+		return;
+	}
+	throw error(400, 'refId cannot be changed for this reminder type');
 }
 
 // Raw-field reminder update for MCP clients. Validates the shape of
@@ -242,21 +287,7 @@ export function safeUpdateReminderFields(
 		normalizedFireAt = iso;
 	}
 	if (patch.refId !== undefined && r.kind === 'custom') {
-		const n = patch.refId;
-		if (!Number.isSafeInteger(n) || n <= 0) {
-			throw error(400, 'refId must be a positive integer');
-		}
-		if (r.refType === 'trip') {
-			requireViewableTrip(userId, n);
-		} else if (r.refType === 'segment') {
-			const segment = segmentsRepo.getSegmentById(n);
-			if (!segment) throw error(404, 'Not found');
-			requireViewableTrip(userId, segment.tripId);
-		} else if (r.refType === 'document') {
-			if (!profileRepo.getTravelDocumentById(n, userId)) throw error(404, 'Not found');
-		} else {
-			throw error(400, 'refId cannot be changed for this reminder type');
-		}
+		assertAuthorizedReminderRef(userId, r.refType, patch.refId);
 	}
 	updateReminderUserFields(reminderId, {
 		name: patch.name == null ? r.name : patch.name.trim() || null,
@@ -301,32 +332,53 @@ export async function runDueReminders(now: Date): Promise<{ processed: number; s
 	return { processed: claimed.length, sent };
 }
 
+function reminderTargetPath(r: Reminder): string {
+	if (r.refId <= 0) return '/trips';
+	if (r.refType === 'trip') {
+		const trip = tripsRepo.getTripById(r.refId);
+		return trip && canView(r.userId, trip) ? `/trips/${trip.id}` : '/trips';
+	}
+	if (r.refType === 'segment') {
+		const seg = segmentsRepo.getSegmentById(r.refId);
+		const trip = seg ? tripsRepo.getTripById(seg.tripId) : null;
+		return trip && canView(r.userId, trip) ? `/trips/${trip.id}` : '/trips';
+	}
+	if (r.refType === 'mail_hold') {
+		const hold = getMailHoldById(r.refId);
+		const trip = hold ? tripsRepo.getTripById(hold.tripId) : null;
+		return trip && canView(r.userId, trip) ? `/trips/${trip.id}` : '/trips';
+	}
+	if (r.refType === 'document') {
+		return profileRepo.getTravelDocumentById(r.refId, r.userId) ? '/profile/documents' : '/trips';
+	}
+	return '/trips';
+}
+
 function messageFor(r: Reminder): { title: string; body: string; link: string } {
 	if (r.kind === 'flight_checkin') {
 		return {
 			title: 'Check-in reminder',
 			body: 'A flight you track is departing soon.',
-			link: `/trips`
+			link: reminderTargetPath(r)
 		};
 	}
 	if (r.kind === 'document_expiry') {
 		return {
 			title: 'Document expiring',
 			body: 'A travel document is expiring soon.',
-			link: `/profile/documents`
+			link: '/profile/documents'
 		};
 	}
 	if (r.kind === 'mail_hold') {
-		const hold = getMailHoldById(r.refId);
 		return {
 			title: 'Mail hold ending',
 			body: 'A mail hold ends soon. Renew it if you will still be away.',
-			link: hold ? `/trips/${hold.tripId}` : '/trips'
+			link: reminderTargetPath(r)
 		};
 	}
 	return {
 		title: 'Reminder',
 		body: 'A scheduled reminder is due.',
-		link: r.refType === 'trip' ? `/trips/${r.refId}` : `/trips`
+		link: reminderTargetPath(r)
 	};
 }

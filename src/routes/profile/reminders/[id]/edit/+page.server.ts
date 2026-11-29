@@ -9,19 +9,36 @@ import {
 	updateReminderUserFields
 } from '$lib/server/repositories/remindersRepo';
 import * as tripsRepo from '$lib/server/repositories/tripsRepo';
-import { listTravelDocuments } from '$lib/server/repositories/profileRepo';
+import { getTravelDocumentById } from '$lib/server/repositories/profileRepo';
+import { getSegmentById } from '$lib/server/repositories/segmentsRepo';
+import { getMailHoldById } from '$lib/server/repositories/tripMiscRepo';
+import { canView } from '$lib/server/sharing';
+import { assertAuthorizedReminderRef } from '$lib/server/reminders';
 import type { PageServerLoad } from './$types';
 import { requirePositiveId } from '$lib/server/params';
 
 function resolveLinkedName(refType: string, refId: number, userId: number): string | null {
 	if (!refId) return null;
 	if (refType === 'trip') {
-		const t = tripsRepo.listTripsForUser(userId).find((x) => x.id === refId);
-		return t?.name ?? null;
+		const trip = tripsRepo.getTripById(refId);
+		return trip && canView(userId, trip) ? trip.name : null;
 	}
 	if (refType === 'document') {
-		const d = listTravelDocuments(userId).find((x) => x.id === refId);
+		const d = getTravelDocumentById(refId, userId);
 		return d ? d.type : null;
+	}
+	if (refType === 'segment') {
+		const seg = getSegmentById(refId);
+		if (!seg) return null;
+		const trip = tripsRepo.getTripById(seg.tripId);
+		if (!trip || !canView(userId, trip)) return null;
+		return seg.title ? `${seg.title} (${trip.name})` : seg.title;
+	}
+	if (refType === 'mail_hold') {
+		const hold = getMailHoldById(refId);
+		if (!hold) return null;
+		const trip = tripsRepo.getTripById(hold.tripId);
+		return trip && canView(userId, trip) ? trip.name : null;
 	}
 	return null;
 }
@@ -72,8 +89,15 @@ export const actions: Actions = {
 		const isSystem = existing.kind !== 'custom';
 		let refId = existing.refId;
 		const refIdRaw = f.get('refId');
+		const refBlank = refIdRaw == null || String(refIdRaw).trim() === '';
+		const segmentLike = existing.refType === 'segment' || existing.refType === 'mail_hold';
 		if (!isSystem) {
-			if (refIdRaw == null || String(refIdRaw) === '') {
+			if (segmentLike) {
+				if (!refBlank) {
+					const parsed = v.positiveId(refIdRaw, 'refId');
+					if (parsed != null) refId = parsed;
+				}
+			} else if (refBlank) {
 				refId = 0;
 			} else {
 				const parsed = v.positiveId(refIdRaw, 'refId');
@@ -92,6 +116,14 @@ export const actions: Actions = {
 					refId: String(f.get('refId') || '')
 				}
 			});
+		}
+
+		if (!isSystem) {
+			if (segmentLike && !refBlank) {
+				assertAuthorizedReminderRef(u.id, existing.refType, refId);
+			} else if (existing.refType === 'trip' || existing.refType === 'document') {
+				assertAuthorizedReminderRef(u.id, existing.refType, refId, { allowZero: true });
+			}
 		}
 
 		// Safe update: never touches status / sent_at / attempts, so a fired

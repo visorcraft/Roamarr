@@ -175,6 +175,70 @@ test('deleteRemindersForRef removes rows by ref', () => {
 	expect(repo.getReminderBySource('custom', 'trip', 10)).toBeNull();
 });
 
+test('upsertReminderBySource and getReminderBySource scope by userId', () => {
+	const a = makeUser('scope-a@x.c');
+	const b = makeUser('scope-b@x.c');
+	const first = repo.upsertReminderBySource({
+		userId: Number(a.id),
+		kind: 'custom',
+		refType: 'trip',
+		refId: 7,
+		fireAt: '2026-01-01T00:00:00Z'
+	});
+	const second = repo.upsertReminderBySource({
+		userId: Number(b.id),
+		kind: 'custom',
+		refType: 'trip',
+		refId: 7,
+		fireAt: '2026-02-01T00:00:00Z'
+	});
+	expect(second.id).not.toBe(first.id);
+	expect(repo.getReminderBySource('custom', 'trip', 7, Number(a.id))?.fireAt).toBe('2026-01-01T00:00:00Z');
+	expect(repo.getReminderBySource('custom', 'trip', 7, Number(b.id))?.fireAt).toBe('2026-02-01T00:00:00Z');
+
+	const updated = repo.upsertReminderBySource({
+		userId: Number(a.id),
+		kind: 'custom',
+		refType: 'trip',
+		refId: 7,
+		fireAt: '2026-03-01T00:00:00Z'
+	});
+	expect(updated.id).toBe(first.id);
+	expect(updated.fireAt).toBe('2026-03-01T00:00:00Z');
+	expect(repo.getReminderBySource('custom', 'trip', 7, Number(b.id))?.fireAt).toBe('2026-02-01T00:00:00Z');
+	expect(repo.listRemindersForUser(Number(a.id))).toHaveLength(1);
+	expect(repo.listRemindersForUser(Number(b.id))).toHaveLength(1);
+});
+
+test('deleteRemindersForRefByKind removes only the targeted kind', () => {
+	const u = makeUser('kind-del@x.c');
+	repo.createReminder({
+		userId: Number(u.id),
+		kind: 'flight_checkin',
+		refType: 'segment',
+		refId: 4,
+		fireAt: '2026-01-01T00:00:00Z'
+	});
+	repo.createReminder({
+		userId: Number(u.id),
+		kind: 'custom',
+		refType: 'segment',
+		refId: 4,
+		fireAt: '2026-01-02T00:00:00Z'
+	});
+	repo.createReminder({
+		userId: Number(u.id),
+		kind: 'custom',
+		refType: 'segment',
+		refId: 5,
+		fireAt: '2026-01-03T00:00:00Z'
+	});
+	expect(repo.deleteRemindersForRefByKind('segment', 4, 'flight_checkin')).toBe(1n);
+	expect(repo.getReminderBySource('flight_checkin', 'segment', 4)).toBeNull();
+	expect(repo.getReminderBySource('custom', 'segment', 4)?.fireAt).toBe('2026-01-02T00:00:00Z');
+	expect(repo.getReminderBySource('custom', 'segment', 5)?.fireAt).toBe('2026-01-03T00:00:00Z');
+});
+
 // Notifications
 
 test('create/list/count/get/mark-read/delete notification', () => {

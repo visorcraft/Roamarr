@@ -171,17 +171,17 @@ export function deleteSegment(id: number): boolean {
 	return deleted > 0n;
 }
 
-export function deleteSegmentsForTrip(tripId: number, ids?: number[]): bigint {
-	if (ids && ids.length === 0) return 0n;
+export function deleteSegmentsForTrip(tripId: number, ids?: number[]): number[] {
+	if (ids && ids.length === 0) return [];
 	// Delete by primary key after resolving membership via listSegmentsForTrip so
 	// we do not rely on a possibly-desynced trip_id secondary index for the WHERE.
 	const members = listSegmentsForTrip(tripId);
 	const toDelete = ids?.length ? members.filter((s) => ids.includes(s.id)) : members;
-	let n = 0n;
+	const deletedIds: number[] = [];
 	for (const seg of toDelete) {
-		if (deleteSegment(seg.id)) n += 1n;
+		if (deleteSegment(seg.id)) deletedIds.push(seg.id);
 	}
-	return n;
+	return deletedIds;
 }
 
 export function countOverlappingSegments(

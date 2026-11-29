@@ -224,18 +224,23 @@ export function getReminderById(id: number): ReminderRow | null {
 export function getReminderBySource(
 	kind: string,
 	refType: string,
-	refId: number
+	refId: number,
+	userId?: number
 ): ReminderRow | null {
-	const rows = kit
-		.selectFrom(kitReminders)
-		.where(
-			kitAnd(
-				kitEq(kitReminders.kind, kind),
-				kitEq(kitReminders.ref_type, refType),
-				kitEq(kitReminders.ref_id, toBigInt(refId))
-			)
-		)
-		.executeSync();
+	const where =
+		userId !== undefined
+			? kitAnd(
+					kitEq(kitReminders.kind, kind),
+					kitEq(kitReminders.ref_type, refType),
+					kitEq(kitReminders.ref_id, toBigInt(refId)),
+					kitEq(kitReminders.user_id, toBigInt(userId))
+				)
+			: kitAnd(
+					kitEq(kitReminders.kind, kind),
+					kitEq(kitReminders.ref_type, refType),
+					kitEq(kitReminders.ref_id, toBigInt(refId))
+				);
+	const rows = kit.selectFrom(kitReminders).where(where).executeSync();
 	return rows[0] ? toReminderRow(rows[0]) : null;
 }
 
@@ -259,7 +264,7 @@ export function createReminder(input: CreateReminderInput): ReminderRow {
 }
 
 export function upsertReminderBySource(input: CreateReminderInput): ReminderRow {
-	const existing = getReminderBySource(input.kind, input.refType, input.refId);
+	const existing = getReminderBySource(input.kind, input.refType, input.refId, input.userId);
 	if (existing) {
 		return updateReminder(existing.id, {
 			fireAt: input.fireAt,
@@ -347,6 +352,19 @@ export function deleteRemindersForRef(refType: string, refId: number): bigint {
 		.deleteFrom(kitReminders)
 		.where(
 			kitAnd(kitEq(kitReminders.ref_type, refType), kitEq(kitReminders.ref_id, toBigInt(refId)))
+		)
+		.executeSync();
+}
+
+export function deleteRemindersForRefByKind(refType: string, refId: number, kind: string): bigint {
+	return kit
+		.deleteFrom(kitReminders)
+		.where(
+			kitAnd(
+				kitEq(kitReminders.ref_type, refType),
+				kitEq(kitReminders.ref_id, toBigInt(refId)),
+				kitEq(kitReminders.kind, kind)
+			)
 		)
 		.executeSync();
 }

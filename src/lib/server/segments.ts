@@ -136,12 +136,14 @@ export function deleteSegments(userId: number, tripId: number, segIds: number[])
 	requireEditableTrip(userId, tripId);
 	const unique = Array.from(new Set(segIds.filter((id) => Number.isInteger(id) && id > 0)));
 	if (unique.length === 0) return 0;
-	deleteSegmentsForTrip(tripId, unique);
-	for (const id of unique) {
+	const deletedIds = deleteSegmentsForTrip(tripId, unique);
+	for (const id of deletedIds) {
 		cancelRemindersFor('segment', id);
 	}
-	logAudit(userId, 'delete_many', 'segment', tripId, { count: unique.length });
-	return unique.length;
+	if (deletedIds.length > 0) {
+		logAudit(userId, 'delete_many', 'segment', tripId, { count: deletedIds.length });
+	}
+	return deletedIds.length;
 }
 
 export function updateSegment(

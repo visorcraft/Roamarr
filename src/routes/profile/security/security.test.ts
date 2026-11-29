@@ -23,6 +23,7 @@ import {
 } from '$lib/server/db/mongrelSchema';
 import { makeUser } from '../../../../tests/helpers';
 import { getSettings, updateSettings } from '$lib/server/settings';
+import { resetRateLimit } from '$lib/server/rateLimit';
 
 function kitDb(): KitDatabase {
 	return (ctx as { kit: KitDatabase }).kit;
@@ -43,6 +44,7 @@ function validToken(secret: string): string {
 }
 
 beforeEach(() => {
+	resetRateLimit();
 	const kit = kitDb();
 	kit.deleteFrom(oauthTokens).executeSync();
 	kit.deleteFrom(oauthClients).executeSync();
@@ -302,7 +304,7 @@ test('createClient, deleteClient and revokeToken actions manage OAuth clients an
 		} as any)
 	).rejects.toMatchObject({
 		status: 303,
-		location: '/profile/security?tab=api-clients'
+		location: '/profile/mcp-clients'
 	});
 
 	const deleteForm = new FormData();
@@ -315,7 +317,7 @@ test('createClient, deleteClient and revokeToken actions manage OAuth clients an
 		} as any)
 	).rejects.toMatchObject({
 		status: 303,
-		location: '/profile/security?tab=api-clients'
+		location: '/profile/mcp-clients'
 	});
 });
 
@@ -428,4 +430,154 @@ test('updatePassword keeps thrown messages as a form-level failure', async () =>
 	expect(typeof result.data.error).toBe('string');
 	expect(result.data.error.length).toBeGreaterThan(0);
 	expect(result.data.errors).toEqual({});
+});
+
+test('MCP client actions on the security page are hidden when disabled', async () => {
+	updateSettings({ allowUserMcpClients: false });
+	const u = makeUser(kitDb(), { email: 'mcp-off@x.c' });
+	const form = new FormData();
+	const event = { request: { formData: async () => form }, locals: { user: u }, cookies: cookiesMock() };
+	await expect(actions.createClient(event as any)).rejects.toMatchObject({ status: 404, body: { message: 'MCP Clients are disabled by the administrator.' } });
+	await expect(actions.deleteClient(event as any)).rejects.toMatchObject({ status: 404 });
+	await expect(actions.revokeToken(event as any)).rejects.toMatchObject({ status: 404 });
+	expect(kitDb().selectFrom(oauthClients).executeSync()).toHaveLength(0);
+});
+
+test('createClient rejects unsafe redirect URIs and strips admin scopes', async () => {
+	const kit = kitDb();
+	const u = makeUser(kit, { email: 'oauth-validate@x.c' });
+	const run = async (fill: (form: FormData) => void) => {
+		const form = new FormData();
+		form.set('clientName', 'Checked');
+		fill(form);
+		return (await actions.createClient({
+			request: { formData: async () => form },
+			locals: { user: u },
+			cookies: cookiesMock()
+		} as any)) as { status?: number; data?: { error: string }; clientId?: string };
+	};
+
+	for (const uri of ['javascript:alert(1)', 'http://evil.example/cb', 'com.example.app:/oauth']) {
+		const result = await run((form) => {
+			form.set('redirectUris', uri);
+			form.append('scopes', 'trips:read');
+		});
+		expect(result.status, uri).toBe(400);
+		expect(result.data?.error).toMatch(/redirect/i);
+	}
+	const tooMany = await run((form) => {
+		form.set('redirectUris', Array.from({ length: 11 }, (_, i) => `https://app.example/cb/${i}`).join('\n'));
+		form.append('scopes', 'trips:read');
+	});
+	expect(tooMany.status).toBe(400);
+
+	const adminOnly = await run((form) => {
+		form.set('redirectUris', 'https://app.example/cb');
+		form.append('scopes', 'admin:read');
+		form.append('scopes', 'admin:write');
+	});
+	expect(adminOnly.status).toBe(400);
+	expect(adminOnly.data?.error).toBe('At least one scope is required');
+
+	const mixed = await run((form) => {
+		form.set('redirectUris', 'https://app.example/cb');
+		form.append('scopes', 'trips:read');
+		form.append('scopes', 'admin:write');
+	});
+	expect(mixed.clientId).toBeTruthy();
+	const row = kit.selectFrom(oauthClients).executeSync()[0];
+	expect(JSON.parse(row.scopes as string)).toEqual(['trips:read']);
+	expect(kit.selectFrom(oauthClients).executeSync()).toHaveLength(1);
+});
+
+test('password and 2FA actions are rate limited per IP', async () => {
+	const u = makeUser(kitDb(), { email: 'limited@x.c', passwordHash: 'x' });
+	const cookies = { set: vi.fn(), get: () => 'current-token' };
+
+	const passwordForm = new FormData();
+	passwordForm.set('oldPassword', 'oldsecret');
+	passwordForm.set('newPassword', 'short');
+	passwordForm.set('confirmPassword', 'short');
+	for (let i = 0; i < 10; i++) {
+		const result = (await actions.updatePassword({
+			request: { formData: async () => passwordForm },
+			locals: { user: u },
+			cookies,
+			getClientAddress: () => '198.51.100.1'
+		} as any)) as { status: number };
+		expect(result.status).toBe(400);
+	}
+	const passwordBlocked = (await actions.updatePassword({
+		request: { formData: async () => passwordForm },
+		locals: { user: u },
+		cookies,
+		getClientAddress: () => '198.51.100.1'
+	} as any)) as { status: number; data: { error: string; retryAfter: number; errors: Record<string, string> } };
+	expect(passwordBlocked.status).toBe(429);
+	expect(passwordBlocked.data.error).toBe('Too many attempts. Try again later.');
+	expect(passwordBlocked.data.retryAfter).toBeGreaterThan(0);
+	expect(passwordBlocked.data.errors).toEqual({});
+
+	const enableForm = new FormData();
+	enableForm.set('secret', 'ABC');
+	enableForm.set('token', 'nope');
+	for (let i = 0; i < 10; i++) {
+		const result = (await actions.enable({
+			request: { formData: async () => enableForm },
+			locals: { user: u },
+			cookies,
+			getClientAddress: () => '198.51.100.2'
+		} as any)) as { status: number };
+		expect(result.status).toBe(400);
+	}
+	const enableBlocked = (await actions.enable({
+		request: { formData: async () => enableForm },
+		locals: { user: u },
+		cookies,
+		getClientAddress: () => '198.51.100.2'
+	} as any)) as { status: number; data: { error: string; retryAfter: number } };
+	expect(enableBlocked.status).toBe(429);
+	expect(enableBlocked.data.error).toBe('Too many attempts. Try again later.');
+
+	const disableForm = new FormData();
+	disableForm.set('password', 'nope');
+	disableForm.set('totpCode', '000000');
+	for (let i = 0; i < 10; i++) {
+		const result = (await actions.disable({
+			request: { formData: async () => disableForm },
+			locals: { user: u },
+			cookies,
+			getClientAddress: () => '198.51.100.3'
+		} as any)) as { status: number };
+		expect(result.status).toBe(401);
+	}
+	const disableBlocked = (await actions.disable({
+		request: { formData: async () => disableForm },
+		locals: { user: u },
+		cookies,
+		getClientAddress: () => '198.51.100.3'
+	} as any)) as { status: number; data: { error: string } };
+	expect(disableBlocked.status).toBe(429);
+	expect(disableBlocked.data.error).toBe('Too many attempts. Try again later.');
+
+	const regenerateForm = new FormData();
+	regenerateForm.set('token', 'nope');
+	for (let i = 0; i < 10; i++) {
+		const result = (await actions.regenerate({
+			request: { formData: async () => regenerateForm },
+			locals: { user: u },
+			cookies,
+			getClientAddress: () => '198.51.100.4'
+		} as any)) as { status: number };
+		expect(result.status).toBe(400);
+	}
+	const regenerateBlocked = (await actions.regenerate({
+		request: { formData: async () => regenerateForm },
+		locals: { user: u },
+		cookies,
+		getClientAddress: () => '198.51.100.4'
+	} as any)) as { status: number; data: { error: string; retryAfter: number } };
+	expect(regenerateBlocked.status).toBe(429);
+	expect(regenerateBlocked.data.error).toBe('Too many attempts. Try again later.');
+	expect(regenerateBlocked.data.retryAfter).toBeGreaterThan(0);
 });

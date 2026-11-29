@@ -13,11 +13,14 @@ import { load, actions } from './authorize/+page.server';
 import { POST as tokenPost } from './token/+server';
 import { POST as revokePost } from './revoke/+server';
 import { POST as registerPost } from './register/+server';
+import { GET as discoveryGet } from '../.well-known/oauth-authorization-server/+server';
 import {
 	createClient,
 	claimDynamicClient,
 	createAuthorizationCode,
 	verifyAccessToken,
+	getAvailableScopes,
+	getClient,
 	type Scope
 } from '$lib/server/oauth';
 import { eq as kitEq } from '@visorcraft/mongreldb-kit';
@@ -151,6 +154,100 @@ describe('oauth routes', () => {
 			const response = await registerPost({ request, getClientAddress: () => '127.0.0.1' } as any);
 			expect(response.status).toBe(403);
 		});
+
+		test('omitted scope strips admin scopes and returns the stored list', async () => {
+			const response = await registerPost({
+				request: new Request('http://localhost/oauth/register', {
+					method: 'POST', headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ client_name: 'Wide', redirect_uris: ['https://app.example/cb'] })
+				}),
+				getClientAddress: () => '127.0.0.1'
+			} as any);
+			expect(response.status).toBe(201);
+			const body = await response.json();
+			const stored = getClient(body.client_id);
+			const expected = getAvailableScopes().filter((scope) => !scope.startsWith('admin:'));
+			expect(stored?.scopes).toEqual(expected);
+			expect(body.scope).toBe(expected.join(' '));
+			expect(body.scope.split(' ')).not.toContain('admin:read');
+			expect(body.scope.split(' ')).not.toContain('admin:write');
+			expect(body.redirect_uris).toEqual(['https://app.example/cb']);
+		});
+
+		test('mixed scope strips admin scopes and returns the remainder', async () => {
+			const response = await registerPost({
+				request: new Request('http://localhost/oauth/register', {
+					method: 'POST', headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						redirect_uris: ['https://app.example/cb'],
+						scope: 'trips:read admin:write segments:read admin:read'
+					})
+				}),
+				getClientAddress: () => '127.0.0.1'
+			} as any);
+			expect(response.status).toBe(201);
+			const body = await response.json();
+			expect(body.scope).toBe('trips:read segments:read');
+			expect(getClient(body.client_id)?.scopes).toEqual(['trips:read', 'segments:read']);
+		});
+
+		test('admin-only scope is rejected', async () => {
+			const response = await registerPost({
+				request: new Request('http://localhost/oauth/register', {
+					method: 'POST', headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						redirect_uris: ['https://app.example/cb'],
+						scope: 'admin:read admin:write'
+					})
+				}),
+				getClientAddress: () => '127.0.0.1'
+			} as any);
+			expect(response.status).toBe(400);
+			expect(await response.json()).toMatchObject({
+				error: 'invalid_client_metadata',
+				error_description: 'At least one scope is required'
+			});
+		});
+
+		test('accepts client_secret_basic and rejects a custom-scheme redirect', async () => {
+			const ok = await registerPost({
+				request: new Request('http://localhost/oauth/register', {
+					method: 'POST', headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						client_name: 'Basic client',
+						redirect_uris: ['https://app.example/cb'],
+						token_endpoint_auth_method: 'client_secret_basic',
+						scope: 'trips:read'
+					})
+				}),
+				getClientAddress: () => '127.0.0.1'
+			} as any);
+			expect(ok.status).toBe(201);
+			const body = await ok.json();
+			expect(body.client_secret).toBeTruthy();
+			expect(body.token_endpoint_auth_method).toBe('client_secret_basic');
+			expect(getClient(body.client_id)?.isConfidential).toBe(true);
+
+			const rejected = await registerPost({
+				request: new Request('http://localhost/oauth/register', {
+					method: 'POST', headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						redirect_uris: ['com.example.app:/oauth'],
+						token_endpoint_auth_method: 'client_secret_basic'
+					})
+				}),
+				getClientAddress: () => '127.0.0.1'
+			} as any);
+			expect(rejected.status).toBe(400);
+			expect(await rejected.json()).toMatchObject({ error: 'invalid_redirect_uri' });
+		});
+	});
+
+	test('discovery advertises client_secret_basic', async () => {
+		const res = await discoveryGet({ url: new URL('https://roamarr.example/.well-known/oauth-authorization-server') } as any);
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		expect(body.token_endpoint_auth_methods_supported).toEqual(['client_secret_post', 'client_secret_basic', 'none']);
 	});
 
 	describe('authorize', () => {
@@ -302,7 +399,11 @@ describe('oauth routes', () => {
 			{ role: 'admin', expected: ['trips:read', 'admin:read', 'admin:write'] }
 		])('consent limits admin scopes for role $role', async ({ role, expected }) => {
 			const scopes: Scope[] = ['trips:read', 'admin:read', 'admin:write'];
-			const { client } = makeClient({ scopes });
+			const { client } = createClient(makeUser(ctx.kit, { role: 'admin' }).id, {
+				clientName: 'Admin registered',
+				redirectUris: ['https://app.example/cb'],
+				scopes
+			});
 			const { challenge } = pkcePair();
 			const params = {
 				client_id: client.clientId,
@@ -653,6 +754,169 @@ describe('oauth routes', () => {
 			expect(verifyAccessToken(body.access_token)?.userId).toBe(user.id);
 		});
 
+		function expectNoStore(res: Response) {
+			expect(res.headers.get('cache-control')).toBe('no-store');
+			expect(res.headers.get('pragma')).toBe('no-cache');
+		}
+
+		function basicHeader(clientId: string, clientSecret: string) {
+			return `Basic ${Buffer.from(`${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`).toString('base64')}`;
+		}
+
+		test('token responses send no-store and no-cache', async () => {
+			const { client, plaintextSecret, verifier, code } = issueCode();
+			const ok = await tokenPost({
+				request: new Request('http://localhost/oauth/token', {
+					method: 'POST',
+					body: new URLSearchParams({
+						grant_type: 'authorization_code',
+						code,
+						client_id: client.clientId,
+						client_secret: plaintextSecret!,
+						code_verifier: verifier
+					})
+				}),
+				getClientAddress: () => '127.0.0.1'
+			} as any);
+			expect(ok.status).toBe(200);
+			expectNoStore(ok);
+
+			const bad = await tokenPost({
+				request: new Request('http://localhost/oauth/token', {
+					method: 'POST',
+					body: new URLSearchParams({ grant_type: 'nope' })
+				}),
+				getClientAddress: () => '127.0.0.1'
+			} as any);
+			expect(bad.status).toBe(400);
+			expect(await bad.json()).toEqual({ error: 'unsupported_grant_type' });
+			expectNoStore(bad);
+		});
+
+		test('a non-form body is invalid_request', async () => {
+			const res = await tokenPost({
+				request: new Request('http://localhost/oauth/token', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: '{}'
+				}),
+				getClientAddress: () => '127.0.0.1'
+			} as any);
+			expect(res.status).toBe(400);
+			expect(await res.json()).toEqual({ error: 'invalid_request' });
+			expectNoStore(res);
+		});
+
+		test('Basic client authentication exchanges and refreshes URL-encoded credentials', async () => {
+			const { client, plaintextSecret } = createClient(user.id, {
+				clientId: 'app id',
+				clientName: 'Basic',
+				redirectUris: ['https://app.example/cb'],
+				scopes: ['trips:read']
+			});
+			const { verifier, challenge } = pkcePair();
+			const { code } = createAuthorizationCode({
+				userId: user.id,
+				clientId: client.clientId,
+				scopes: ['trips:read'],
+				codeChallenge: challenge,
+				redirectUri: client.redirectUris[0]
+			});
+			const exchanged = await tokenPost({
+				request: new Request('http://localhost/oauth/token', {
+					method: 'POST',
+					headers: { authorization: basicHeader(client.clientId, plaintextSecret!) },
+					body: new URLSearchParams({
+						grant_type: 'authorization_code',
+						code,
+						client_id: client.clientId,
+						code_verifier: verifier
+					})
+				}),
+				getClientAddress: () => '127.0.0.1'
+			} as any);
+			expect(exchanged.status).toBe(200);
+			expectNoStore(exchanged);
+			const first = await exchanged.json();
+			expect(verifyAccessToken(first.access_token)?.userId).toBe(user.id);
+
+			const plusHeader = `Basic ${Buffer.from(`app+id:${plaintextSecret}`).toString('base64')}`;
+			const refreshed = await tokenPost({
+				request: new Request('http://localhost/oauth/token', {
+					method: 'POST',
+					headers: { authorization: plusHeader },
+					body: new URLSearchParams({
+						grant_type: 'refresh_token',
+						refresh_token: first.refresh_token
+					})
+				}),
+				getClientAddress: () => '127.0.0.1'
+			} as any);
+			expect(refreshed.status).toBe(200);
+			expectNoStore(refreshed);
+			const second = await refreshed.json();
+			expect(verifyAccessToken(second.access_token)?.userId).toBe(user.id);
+			expect(verifyAccessToken(first.access_token)).toBeNull();
+		});
+
+		test('rejects mismatched or duplicated client authentication', async () => {
+			const { client, plaintextSecret, verifier, code } = issueCode();
+			const mismatch = await tokenPost({
+				request: new Request('http://localhost/oauth/token', {
+					method: 'POST',
+					headers: { authorization: basicHeader(client.clientId, plaintextSecret!) },
+					body: new URLSearchParams({
+						grant_type: 'authorization_code',
+						code,
+						client_id: 'other-client',
+						code_verifier: verifier
+					})
+				}),
+				getClientAddress: () => '127.0.0.1'
+			} as any);
+			expect(mismatch.status).toBe(400);
+			expect(await mismatch.json()).toEqual({ error: 'invalid_request' });
+			expectNoStore(mismatch);
+
+			const both = await tokenPost({
+				request: new Request('http://localhost/oauth/token', {
+					method: 'POST',
+					headers: { authorization: basicHeader(client.clientId, plaintextSecret!) },
+					body: new URLSearchParams({
+						grant_type: 'authorization_code',
+						code,
+						client_id: client.clientId,
+						client_secret: plaintextSecret!,
+						code_verifier: verifier
+					})
+				}),
+				getClientAddress: () => '127.0.0.1'
+			} as any);
+			expect(both.status).toBe(400);
+			expect(await both.json()).toEqual({ error: 'invalid_request' });
+			expectNoStore(both);
+		});
+
+		test('rejects a malformed Basic header', async () => {
+			for (const authorization of [
+				'Basic !!!',
+				`Basic ${Buffer.from('nocolon').toString('base64')}`,
+				'Basic'
+			]) {
+				const res = await tokenPost({
+					request: new Request('http://localhost/oauth/token', {
+						method: 'POST',
+						headers: { authorization },
+						body: new URLSearchParams({ grant_type: 'authorization_code' })
+					}),
+					getClientAddress: () => '127.0.0.1'
+				} as any);
+				expect(res.status, authorization).toBe(400);
+				expect(await res.json()).toEqual({ error: 'invalid_request' });
+				expectNoStore(res);
+			}
+		});
+
 		test('rate limiting blocks repeated requests', async () => {
 			const ip = '9.9.9.9';
 			for (let i = 0; i < 12; i++) {
@@ -871,6 +1135,124 @@ describe('oauth routes', () => {
 				getClientAddress: () => '127.0.0.1'
 			} as any);
 			expect(res.status).toBe(401);
+		});
+
+		test('revoking a refresh token revokes the access token too', async () => {
+			const { client, plaintextSecret, verifier, code } = (() => {
+				const { client: c, plaintextSecret: s } = createClient(user.id, {
+					clientName: 'Revoke Refresh',
+					redirectUris: ['https://app.example/cb'],
+					scopes: ['trips:read']
+				});
+				const ver = randomBytes(32).toString('base64url');
+				const chal = createHash('sha256').update(ver).digest('base64url');
+				const { code: cd } = createAuthorizationCode({
+					userId: user.id,
+					clientId: c.clientId,
+					scopes: ['trips:read'],
+					codeChallenge: chal,
+					redirectUri: c.redirectUris[0]
+				});
+				return { client: c, plaintextSecret: s, verifier: ver, code: cd };
+			})();
+			const tokenRes = await tokenPost({
+				request: new Request('http://localhost/oauth/token', {
+					method: 'POST',
+					body: new URLSearchParams({
+						grant_type: 'authorization_code',
+						code,
+						client_id: client.clientId,
+						client_secret: plaintextSecret!,
+						code_verifier: verifier
+					})
+				}),
+				getClientAddress: () => '127.0.0.1'
+			} as any);
+			const { access_token: accessToken, refresh_token: refreshToken } = await tokenRes.json();
+			const form = new FormData();
+			form.set('token', refreshToken);
+			const res = await revokePost({
+				request: new Request('http://localhost/oauth/revoke', { method: 'POST', body: form }),
+				locals: makeLocals(user),
+				getClientAddress: () => '127.0.0.1'
+			} as any);
+			expect(res.status).toBe(200);
+			expect(verifyAccessToken(accessToken)).toBeNull();
+			const again = await tokenPost({
+				request: new Request('http://localhost/oauth/token', {
+					method: 'POST',
+					body: new URLSearchParams({
+						grant_type: 'refresh_token',
+						refresh_token: refreshToken,
+						client_id: client.clientId,
+						client_secret: plaintextSecret!
+					})
+				}),
+				getClientAddress: () => '127.0.0.1'
+			} as any);
+			expect(again.status).toBe(400);
+			expect(await again.json()).toEqual({ error: 'invalid_grant' });
+		});
+
+		test('accepts a case-insensitive bearer header', async () => {
+			const { client, plaintextSecret, verifier, code } = (() => {
+				const { client: c, plaintextSecret: s } = createClient(user.id, {
+					clientName: 'Revoke Case',
+					redirectUris: ['https://app.example/cb'],
+					scopes: ['trips:read']
+				});
+				const ver = randomBytes(32).toString('base64url');
+				const chal = createHash('sha256').update(ver).digest('base64url');
+				const { code: cd } = createAuthorizationCode({
+					userId: user.id,
+					clientId: c.clientId,
+					scopes: ['trips:read'],
+					codeChallenge: chal,
+					redirectUri: c.redirectUris[0]
+				});
+				return { client: c, plaintextSecret: s, verifier: ver, code: cd };
+			})();
+			const tokenRes = await tokenPost({
+				request: new Request('http://localhost/oauth/token', {
+					method: 'POST',
+					body: new URLSearchParams({
+						grant_type: 'authorization_code',
+						code,
+						client_id: client.clientId,
+						client_secret: plaintextSecret!,
+						code_verifier: verifier
+					})
+				}),
+				getClientAddress: () => '127.0.0.1'
+			} as any);
+			const { access_token: accessToken, refresh_token: refreshToken } = await tokenRes.json();
+			const form = new FormData();
+			form.set('token', refreshToken);
+			const res = await revokePost({
+				request: new Request('http://localhost/oauth/revoke', {
+					method: 'POST',
+					headers: { authorization: `bearer ${accessToken}` },
+					body: form
+				}),
+				locals: {},
+				getClientAddress: () => '127.0.0.1'
+			} as any);
+			expect(res.status).toBe(200);
+			expect(verifyAccessToken(accessToken)).toBeNull();
+		});
+
+		test('a malformed body returns 400', async () => {
+			const res = await revokePost({
+				request: new Request('http://localhost/oauth/revoke', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: '{"token":"x"}'
+				}),
+				locals: makeLocals(user),
+				getClientAddress: () => '127.0.0.1'
+			} as any);
+			expect(res.status).toBe(400);
+			expect(await res.json()).toEqual({ error: 'Invalid request body' });
 		});
 	});
 });

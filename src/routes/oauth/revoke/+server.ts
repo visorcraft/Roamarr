@@ -5,9 +5,9 @@ import { logAudit } from '$lib/server/audit';
 import type { RequestHandler } from '@sveltejs/kit';
 
 function extractBearer(request: Request): string | null {
-	const auth = request.headers.get('authorization') ?? '';
-	if (!auth.startsWith('Bearer ')) return null;
-	return auth.slice(7);
+	const match = request.headers.get('authorization')?.match(/^Bearer\s+(.+)$/i);
+	const token = match?.[1]?.trim();
+	return token || null;
 }
 
 export const POST: RequestHandler = async ({ request, locals, getClientAddress }) => {
@@ -27,7 +27,12 @@ export const POST: RequestHandler = async ({ request, locals, getClientAddress }
 		actingUserId = auth.userId;
 	}
 
-	const body = await request.formData();
+	let body: FormData;
+	try {
+		body = await request.formData();
+	} catch {
+		return json({ error: 'Invalid request body' }, { status: 400 });
+	}
 	const token = String(body.get('token') ?? '');
 	if (!token) return json({ error: 'token is required' }, { status: 400 });
 

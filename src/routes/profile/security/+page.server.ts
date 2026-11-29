@@ -1,6 +1,8 @@
-import { fail, redirect, type Actions } from '@sveltejs/kit';
+import { error, fail, redirect, type Actions } from '@sveltejs/kit';
 import QRCode from 'qrcode';
 import { requireUser, verifyPassword } from '$lib/server/auth';
+import { checkRateLimit } from '$lib/server/rateLimit';
+import { getSettings } from '$lib/server/settings';
 import { setFlash } from '$lib/server/flash';
 import {
 	getTwoFactorState,
@@ -35,6 +37,22 @@ function securityUrl(tab: string) {
 	return `/profile/security?tab=${tab}`;
 }
 
+function clientIp(getClientAddress?: () => string): string {
+	try {
+		return getClientAddress?.() ?? 'unknown';
+	} catch {
+		return 'unknown';
+	}
+}
+
+function rateLimited(limit: { retryAfter?: number }, errors?: Record<string, string>) {
+	return fail(429, {
+		error: 'Too many attempts. Try again later.',
+		retryAfter: limit.retryAfter,
+		...(errors ? { errors } : {})
+	});
+}
+
 export const load: PageServerLoad = async ({ locals, url }) => {
 	if (url.searchParams.get('tab') === 'api-clients') throw redirect(303, '/profile/mcp-clients');
 	const u = requireUser(locals);
@@ -56,8 +74,10 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 };
 
 export const actions: Actions = {
-	updatePassword: async ({ cookies, request, locals }) => {
+	updatePassword: async ({ cookies, request, locals, getClientAddress }) => {
 		const u = requireUser(locals);
+		const limit = checkRateLimit(clientIp(getClientAddress), 'profile_security:update_password');
+		if (!limit.allowed) return rateLimited(limit, {});
 		const f = await request.formData();
 		const oldPassword = String(f.get('oldPassword') ?? '');
 		const newPassword = String(f.get('newPassword') ?? '');
@@ -82,8 +102,10 @@ export const actions: Actions = {
 		throw redirect(303, securityUrl('password'));
 	},
 
-	enable: async ({ request, locals, cookies }) => {
+	enable: async ({ request, locals, cookies, getClientAddress }) => {
 		const u = requireUser(locals);
+		const limit = checkRateLimit(clientIp(getClientAddress), 'profile_security:2fa_enable');
+		if (!limit.allowed) return rateLimited(limit);
 		const f = await request.formData();
 		const secret = String(f.get('secret') ?? '');
 		const token = String(f.get('token') ?? '').trim();
@@ -96,8 +118,10 @@ export const actions: Actions = {
 		return { backupCodes: result.backupCodes };
 	},
 
-	disable: async ({ request, locals, cookies }) => {
+	disable: async ({ request, locals, cookies, getClientAddress }) => {
 		const u = requireUser(locals);
+		const limit = checkRateLimit(clientIp(getClientAddress), 'profile_security:2fa_disable');
+		if (!limit.allowed) return rateLimited(limit);
 		const f = await request.formData();
 		const password = String(f.get('password') ?? '');
 		const totpCode = String(f.get('totpCode') ?? '').trim();
@@ -112,8 +136,10 @@ export const actions: Actions = {
 		throw redirect(303, securityUrl('2fa'));
 	},
 
-	regenerate: async ({ request, locals, cookies }) => {
+	regenerate: async ({ request, locals, cookies, getClientAddress }) => {
 		const u = requireUser(locals);
+		const limit = checkRateLimit(clientIp(getClientAddress), 'profile_security:2fa_regenerate');
+		if (!limit.allowed) return rateLimited(limit);
 		const f = await request.formData();
 		const token = String(f.get('token') ?? '').trim();
 		if (!/^\d{6}$/.test(token)) {
@@ -157,6 +183,7 @@ export const actions: Actions = {
 
 	createClient: async ({ request, locals, cookies }) => {
 		const u = requireUser(locals);
+		if (!getSettings().allowUserMcpClients) throw error(404, 'MCP Clients are disabled by the administrator.');
 		const f = await request.formData();
 		const clientName = String(f.get('clientName') ?? '').trim();
 		const redirectUris = String(f.get('redirectUris') ?? '')
@@ -180,21 +207,23 @@ export const actions: Actions = {
 
 	deleteClient: async ({ request, locals, cookies }) => {
 		const u = requireUser(locals);
+		if (!getSettings().allowUserMcpClients) throw error(404, 'MCP Clients are disabled by the administrator.');
 		const f = await request.formData();
 		const clientId = String(f.get('clientId') ?? '');
 		deleteClient(u.id, clientId);
 		setFlash(cookies, 'Client and all its tokens deleted.');
-		throw redirect(303, securityUrl('api-clients'));
+		throw redirect(303, '/profile/mcp-clients');
 	},
 
 	revokeToken: async ({ request, locals, cookies }) => {
 		const u = requireUser(locals);
+		if (!getSettings().allowUserMcpClients) throw error(404, 'MCP Clients are disabled by the administrator.');
 		const f = await request.formData();
 		const tokenId = Number(f.get('tokenId') ?? '');
 		if (!Number.isFinite(tokenId) || tokenId <= 0) return fail(400, { error: 'Token ID is required' });
 		const revoked = revokeTokenByIdForUser(u.id, tokenId);
 		if (!revoked) return fail(400, { error: 'Token not found or not owned by you' });
 		setFlash(cookies, 'Token revoked.');
-		throw redirect(303, securityUrl('api-clients'));
+		throw redirect(303, '/profile/mcp-clients');
 	}
 };

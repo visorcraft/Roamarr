@@ -17,7 +17,7 @@ routes.
 | `GET /oauth/authorize` | Browser login and consent. |
 | `POST /oauth/register` | Optional Dynamic Client Registration. |
 | `POST /oauth/token` | Authorization-code exchange and refresh. |
-| `POST /oauth/revoke` | Revoke an owned access-token row. |
+| `POST /oauth/revoke` | Revoke an owned access token or refresh token. |
 | `POST /mcp` | Bearer-protected Streamable HTTP MCP. |
 
 Discovery is built from `ORIGIN`. Clients should fetch it instead of
@@ -46,7 +46,14 @@ An empty list permits registered clients normally. A nonempty list:
 
 - allows authorization only for listed IDs;
 - disables Dynamic Client Registration;
-- requires manual creation with an ID that the policy permits.
+- requires manual creation with an ID that the policy permits;
+- rejects active access tokens, authorization-code exchange, and refresh for
+  any client that is not listed.
+
+Exchange and refresh return `invalid_client` for an unlisted client. The
+authorization code is not consumed, and the refresh grant is not rotated.
+Access-token verification fails closed for an unlisted client and for a token
+whose client row is missing.
 
 Because the normal manual form generates an ID, operators may need to clear the
 list, create the client, add its generated ID, then restore the restriction.
@@ -57,19 +64,28 @@ Plan this change so an intended client is never locked out.
 Open **Profile → MCP Clients**. Provide:
 
 - client name;
-- 1 or more exact redirect URIs;
+- 1 to 10 exact redirect URIs;
 - explicit scopes;
 - public or confidential client type.
 
 Public clients receive no secret and rely on PKCE. Use this for desktop,
-mobile, browser, and other clients that cannot protect a secret.
+mobile, browser, and other clients that cannot protect a secret. Public
+clients may register a reverse-DNS custom scheme.
 
-Confidential clients use `client_secret_post`. The generated secret is shown
-once and only its SHA-256 hash is stored. If it is lost, delete and recreate
-the client.
+Confidential clients authenticate with `client_secret_post` or
+`client_secret_basic`. The generated secret is shown once and only its
+SHA-256 hash is stored. If it is lost, delete and recreate the client.
 
-Redirect URIs must match exactly during authorization and exchange. Include the
-correct scheme, case-normalized host, port, path, query, and trailing slash.
+Redirect URIs must match exactly during authorization and exchange. Manual
+registration uses the same rules as dynamic registration: each URI is at most
+2048 characters, has no username, password, or fragment, and is HTTPS or
+loopback HTTP (`localhost`, `127.0.0.1`, or `[::1]`). Custom schemes are
+accepted only for public PKCE clients. Include the correct scheme,
+case-normalized host, port, path, query, and trailing slash.
+
+`admin:read` and `admin:write` are stored only when the creating user is an
+active administrator. Other creators have those scopes removed. If no scopes
+remain, creation fails.
 
 ## Dynamic Client Registration
 
@@ -102,10 +118,18 @@ Rules:
 - redirects cannot contain credentials or fragments;
 - `authorization_code` is required; `refresh_token` is optional;
 - response type must be exactly `code`;
-- auth method is `none` or `client_secret_post`.
+- auth method is `none`, `client_secret_post`, or `client_secret_basic`.
 
-If `scope` is omitted, registration receives every scope currently available
-under administrator policy. Clients should always send a narrow explicit scope
+`client_secret_post` and `client_secret_basic` both register a confidential
+client and receive a `client_secret`. Custom-scheme redirect URIs are rejected
+for both. `none` registers a public PKCE client.
+
+If `scope` is omitted, registration starts from every scope currently available
+under administrator policy. Dynamic registration has no user, so `admin:read`
+and `admin:write` are removed from omitted and explicit scope lists. A request
+that contains only those scopes returns HTTP `400` with
+`invalid_client_metadata`. The response `scope` and `redirect_uris` are the
+values actually stored. Clients should always send a narrow explicit scope
 string.
 
 A dynamic client begins without an owning user. The first user who approves it
@@ -165,7 +189,16 @@ curl -sS -X POST https://travel.example.com/oauth/token \
   -d redirect_uri='<exact-registered-uri>'
 ```
 
-Add `client_secret` for a confidential client.
+Add `client_secret` for a confidential client using `client_secret_post`.
+`client_secret_basic` sends the same credentials in `Authorization: Basic`
+as base64 of the form-urlencoded `client_id:client_secret` (RFC 6749 §2.3.1).
+Do not send a form `client_secret` together with Basic authentication. If the
+form also includes `client_id`, it must match the Basic client id. A mismatch,
+a malformed Basic header, or a body that is not form data returns
+`invalid_request`.
+
+Every token JSON response, success or error, sends `Cache-Control: no-store`
+and `Pragma: no-cache`.
 
 Response:
 
@@ -192,31 +225,40 @@ curl -sS -X POST https://travel.example.com/oauth/token \
   -d client_id='<client-id>'
 ```
 
-Add `client_secret` for a confidential client. A successful refresh issues a
-new pair and immediately revokes the old access/refresh pair. Retrying the old
-refresh token returns `invalid_grant`.
+Add `client_secret` for a confidential client, either as a form field or as
+`client_secret_basic`. Refresh uses the same cache headers and the same
+`invalid_request` rules as code exchange. A successful refresh issues a new
+pair and immediately revokes the old access/refresh pair. Retrying the old
+refresh token returns `invalid_grant`. An allow-list rejection returns
+`invalid_client` and leaves the current grant in place.
 
 ## Revocation
 
 `POST /oauth/revoke` requires either:
 
 - a signed-in browser session; or
-- a valid access token in `Authorization: Bearer`.
+- a valid access token in `Authorization`. The `Bearer` scheme match is
+  case-insensitive.
 
-Then submit an access token:
+Then submit either the access token or the refresh token. Revoking either one
+marks the grant revoked, so both tokens stop working:
 
 ```sh
 curl -sS -X POST https://travel.example.com/oauth/revoke \
   -H 'Authorization: Bearer <acting-access-token>' \
-  -d token='<access-token-to-revoke>'
+  -d token='<access-token-or-refresh-token>'
 ```
+
+A malformed body returns HTTP `400` with `Invalid request body`.
 
 Current behavior is narrower than RFC 7009:
 
-- the `token` lookup accepts an access token, not a refresh token;
 - `token_type_hint` is ignored;
-- an absent, unknown, already removed, or other-user token returns HTTP `400`;
-- the operation is therefore not idempotent.
+- an absent, unknown, or other-user token returns HTTP `400`;
+- the operation is therefore not idempotent for unknown tokens.
+
+Revoking an owned token that is already revoked succeeds and keeps the
+original revocation time.
 
 The Profile MCP-client/security UI can revoke a grant by its database row
 without needing plaintext token material. Deleting a client revokes all of its
@@ -320,9 +362,11 @@ Token errors use:
 {"error":"invalid_grant"}
 ```
 
-Expected codes include `invalid_client`, `invalid_grant`, and
-`unsupported_grant_type`. Registration errors include an
-`error_description`. Rate limits return HTTP `429`.
+Expected codes include `invalid_request`, `invalid_client`, `invalid_grant`,
+and `unsupported_grant_type`. `invalid_request` covers a non-form token body,
+a malformed Basic credential, and a body/header client-authentication
+mismatch. Registration errors include an `error_description`. Rate limits
+return HTTP `429`.
 
 Authorization-page validation can return human-readable HTTP `400` errors for
 unknown client, redirect mismatch, missing challenge, unsupported response
@@ -339,8 +383,15 @@ type, or non-S256 PKCE.
 - Disabled/deleted users cannot authenticate.
 - A client marked for reauthorization cannot use existing tokens until a new
   successful authorization.
+- A nonempty client allow-list blocks verification, code exchange, and refresh
+  for every client that is not listed. A missing client row also fails closed.
+- Expired authorization codes are deleted. Revoked token rows older than 30
+  days are deleted. Unrevoked grants are kept even when `expires_at` is in
+  the past. Unclaimed dynamic clients older than 24 hours are deleted when
+  they have no unexpired code and no unrevoked token.
 - Client, consent, token revocation, and related changes are audit-logged.
-- OAuth and MCP endpoints are rate-limited.
+- OAuth and MCP endpoints are rate-limited. Profile password and 2FA changes
+  are rate-limited per client IP.
 
 Treat both access and refresh tokens as long-lived bearer secrets. Never put
 them in URLs, browser storage available to unrelated scripts, logs, or support

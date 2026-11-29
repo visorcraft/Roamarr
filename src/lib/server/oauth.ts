@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { eq as kitEq, and as kitAnd, isNull as kitIsNull, lt as kitLt } from '@visorcraft/mongreldb-kit';
+import { eq as kitEq, and as kitAnd, or as kitOr, isNull as kitIsNull, isNotNull as kitIsNotNull, lt as kitLt, gte as kitGte } from '@visorcraft/mongreldb-kit';
 import { kit } from './db';
 import { oauthClients, oauthCodes, oauthTokens } from './db/mongrelSchema';
 import { logAudit } from './audit';
@@ -235,9 +235,57 @@ export function assertClientAllowed(clientId: string): void {
 	}
 }
 
+export const MAX_REDIRECT_URIS = 10;
+
+// Schemes that must never be accepted as a redirect target regardless of form.
+const BLOCKED_REDIRECT_SCHEMES = new Set([
+	'http', 'https', 'ws', 'wss', 'javascript', 'data', 'file', 'ftp', 'blob', 'about'
+]);
+
+function validHttpsOrLoopbackUri(value: unknown): value is string {
+	if (typeof value !== 'string' || value.length > 2048) return false;
+	try {
+		const url = new URL(value);
+		if (url.hash || url.username || url.password) return false;
+		if (url.protocol === 'https:') return true;
+		return url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+	} catch { return false; }
+}
+
+// Public native clients (RFC 8252) redirect through a claimed custom URL scheme
+// such as `com.roamarr.mobile:/oauth`. Require reverse-DNS form (at least one
+// dot) so generic names like `myapp` cannot be registered, and reject any URI
+// carrying credentials or a fragment. PKCE — mandatory for every client —
+// limits the blast radius if another app claims the same scheme.
+function validCustomSchemeUri(value: unknown): value is string {
+	if (typeof value !== 'string' || value.length > 2048) return false;
+	try {
+		const url = new URL(value);
+		if (url.hash || url.username || url.password) return false;
+		const scheme = url.protocol.replace(/:$/, '').toLowerCase();
+		if (BLOCKED_REDIRECT_SCHEMES.has(scheme)) return false;
+		if (!/^[a-z][a-z0-9+.-]*$/i.test(scheme)) return false;
+		if (!scheme.includes('.')) return false;
+		return true;
+	} catch { return false; }
+}
+
+export function isValidRedirectUri(value: unknown, allowCustomScheme = false): value is string {
+	if (validHttpsOrLoopbackUri(value)) return true;
+	if (allowCustomScheme && validCustomSchemeUri(value)) return true;
+	return false;
+}
+
 export function createClient(userId: number | null, input: CreateClientInput): { client: OAuthClient; plaintextSecret: string | null } {
 	const clientId = input.clientId ?? randomToken(16);
 	assertClientAllowed(clientId);
+	const allowCustomScheme = Boolean(input.isPublic);
+	if (!Array.isArray(input.redirectUris) || input.redirectUris.length < 1 || input.redirectUris.length > MAX_REDIRECT_URIS) {
+		throw new Error(`Provide 1 to ${MAX_REDIRECT_URIS} redirect URIs`);
+	}
+	if (!input.redirectUris.every((uri) => isValidRedirectUri(uri, allowCustomScheme))) {
+		throw new Error('Invalid redirect URI');
+	}
 	// Reject empty scope arrays. The previous behavior of "empty = ALL_SCOPES"
 	// was a privilege-inflation hazard once ALL_SCOPES grew. A client with
 	// no scopes gets no permission; the consent UI surfaces this.
@@ -251,6 +299,12 @@ export function createClient(userId: number | null, input: CreateClientInput): {
 	if (invalid.length > 0) {
 		throw new Error(`Unknown scope(s): ${invalid.join(', ')}`);
 	}
+	const creator = userId != null ? getUserById(userId) : null;
+	const isAdminCreator = Boolean(creator && !creator.disabled && creator.role === 'admin');
+	const allowedScopes = isAdminCreator ? input.scopes : input.scopes.filter((scope) => !scope.startsWith('admin:'));
+	if (allowedScopes.length === 0) {
+		throw new Error('At least one scope is required');
+	}
 	const isConfidential = !input.isPublic;
 	const plaintextSecret = isConfidential ? randomToken(32) : null;
 
@@ -259,7 +313,7 @@ export function createClient(userId: number | null, input: CreateClientInput): {
 		client_name: input.clientName,
 		client_secret_hash: plaintextSecret ? sha256(plaintextSecret) : null,
 		redirect_uris: JSON.stringify(input.redirectUris),
-		scopes: JSON.stringify(input.scopes),
+		scopes: JSON.stringify(allowedScopes),
 		created_at: nowIso(),
 		created_by_user_id: userId == null ? null : BigInt(userId)
 	} as any).executeSync();
@@ -339,6 +393,7 @@ function verifyPkce(verifier: string, challenge: string): boolean {
 // Confidential clients must present their secret at the token endpoint; public
 // (PKCE-only) clients authenticate via the code_verifier alone.
 function authenticateClient(clientId: string, clientSecret: string | null): { ok: true } | { error: string } {
+	if (!isClientAllowed(clientId)) return { error: 'invalid_client' };
 	const client = getClient(clientId);
 	if (!client) return { error: 'invalid_client' };
 	if (client.requiresReauth) return { error: 'invalid_client' };
@@ -495,13 +550,15 @@ export function verifyAccessToken(token: string): AuthenticatedToken | null {
 
 	// Enforce the re-auth gate set by the scope-hardening migration. Existing
 	// tokens issued before re-authorization must not be honored after the
-	// client is flagged. This catches the case where a client was rotated to
-	// requires_reauth=1 but old tokens still exist in oauth_tokens.
+	// client is flagged. A missing client row fails closed too.
+	const clientId = row.client_id as string;
+	if (!isClientAllowed(clientId)) return null;
+
 	const clientRow = kit
 		.selectFrom(oauthClients)
-		.where(kitEq(oauthClients.client_id, row.client_id as string))
+		.where(kitEq(oauthClients.client_id, clientId))
 		.executeSync()[0];
-	if (clientRow?.requires_reauth) return null;
+	if (!clientRow || clientRow.requires_reauth) return null;
 
 	const lastUsedRaw = row.last_used_at as string | null | undefined;
 	const lastUsedParsed = lastUsedRaw ? Date.parse(lastUsedRaw) : NaN;
@@ -531,27 +588,59 @@ export function revokeTokensForUser(userId: number): number {
 }
 
 /**
- * Delete expired one-time authorization codes. Bearer grants remain until
- * explicit revocation.
+ * Delete expired authorization codes, revoked token rows older than 30 days,
+ * and unclaimed dynamic clients older than 24 hours that have no live grant.
+ * Unrevoked tokens stay, even when expires_at is in the past.
  */
-export function purgeExpiredOauth(): { codes: number; tokens: number } {
+export function purgeExpiredOauth(): { codes: number; tokens: number; clients: number } {
 	const now = nowIso();
 	const codes = kit.deleteFrom(oauthCodes).where(kitLt(oauthCodes.expires_at, now)).executeSync();
-	return { codes: Number(codes), tokens: 0 };
+	const tokens = kit.deleteFrom(oauthTokens).where(kitAnd(
+		kitIsNotNull(oauthTokens.revoked_at),
+		kitLt(oauthTokens.revoked_at, utcIsoAfter({ days: -30 }))
+	)).executeSync();
+
+	const staleClients = kit.selectFrom(oauthClients).where(kitAnd(
+		kitIsNull(oauthClients.created_by_user_id),
+		kitLt(oauthClients.created_at, utcIsoAfter({ hours: -24 }))
+	)).executeSync();
+	let clients = 0;
+	for (const candidate of staleClients) {
+		const cid = candidate.client_id as string;
+		const liveCode = kit.selectFrom(oauthCodes).where(kitAnd(
+			kitEq(oauthCodes.client_id, cid),
+			kitGte(oauthCodes.expires_at, now)
+		)).limit(1).executeSync()[0];
+		if (liveCode) continue;
+		const liveToken = kit.selectFrom(oauthTokens).where(kitAnd(
+			kitEq(oauthTokens.client_id, cid),
+			kitIsNull(oauthTokens.revoked_at)
+		)).limit(1).executeSync()[0];
+		if (liveToken) continue;
+		const removed = kit.deleteFrom(oauthClients).where(kitAnd(
+			kitEq(oauthClients.client_id, cid),
+			kitIsNull(oauthClients.created_by_user_id)
+		)).executeSync();
+		if (Number(removed) > 0) clients += 1;
+	}
+
+	return { codes: Number(codes), tokens: Number(tokens), clients };
 }
 
 export function revokeTokenForUser(userId: number, token: string): boolean {
+	const hash = sha256(token);
 	const row = kit
 		.selectFrom(oauthTokens)
-		.where(kitEq(oauthTokens.access_token_hash, sha256(token)))
+		.where(kitOr(kitEq(oauthTokens.access_token_hash, hash), kitEq(oauthTokens.refresh_token_hash, hash)))
 		.executeSync()[0];
-	if (!row) return false;
-	if (Number(row.user_id) !== userId) return false;
-	kit
-		.updateTable(oauthTokens)
-		.set({ revoked_at: nowIso() })
-		.where(kitEq(oauthTokens.id, row.id))
-		.executeSync();
+	if (!row || Number(row.user_id) !== userId) return false;
+	if (!row.revoked_at) {
+		kit
+			.updateTable(oauthTokens)
+			.set({ revoked_at: nowIso() })
+			.where(kitEq(oauthTokens.id, row.id))
+			.executeSync();
+	}
 	return true;
 }
 

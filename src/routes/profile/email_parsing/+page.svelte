@@ -1,14 +1,10 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { untrack } from 'svelte';
 	import EmailProcessingTabs from '$lib/components/EmailProcessingTabs.svelte';
 	let { data, form } = $props();
 	const config = $derived(data.config);
-	let aiEnabled = $state(false);
-	let aiAuthMode = $state<'token' | 'oauth'>('token');
-	onMount(() => {
-		aiEnabled = config?.aiEnabled ?? false;
-		aiAuthMode = config?.aiTokenUrl || config?.aiClientId ? 'oauth' : 'token';
-	});
+	let aiEnabled = $state(untrack(() => data.config?.aiEnabled ?? false));
+	let aiAuthMode = $state<'token' | 'oauth'>(untrack(() => data.config?.aiTokenUrl || data.config?.aiClientId ? 'oauth' : 'token'));
 </script>
 
 <header class="page-header"><div><h1 class="page-title">Email Settings</h1><p class="page-subtitle">Import travel confirmations and control notification delivery.</p></div></header>
@@ -37,7 +33,16 @@
 					{/if}
 				</div>
 			{:else}<p class="field-help mt-3">Without AI, parsing matches are best effort but may fall short on accuracy.</p>{/if}
-			<div class="mt-6 flex justify-end"><button class="btn btn-primary">Save</button></div>
+			{#if form?.parserTest?.ok === true}
+				<p class="notice notice-success mt-4">The saved parser processed the sample email.</p>
+				<pre class="mt-2 overflow-x-auto text-sm">{JSON.stringify(form.parserTest.result, null, 2)}</pre>
+			{:else if form?.parserTest?.ok === false}
+				<p class="notice notice-error mt-4">{form.parserTest.error}</p>
+			{/if}
+			<div class="mt-6 flex justify-end gap-2">
+				{#if aiEnabled}<button class="btn btn-ghost" formaction="?/testParser" formnovalidate>Test parser</button>{/if}
+				<button class="btn btn-primary">Save</button>
+			</div>
 		</section>
 	</form>
 {:else}<p class="notice mt-6">Per-user parsing providers are disabled. Global or default parsing will be used.</p>{/if}

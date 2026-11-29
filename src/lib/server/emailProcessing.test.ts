@@ -1,8 +1,23 @@
-import { beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { simpleParser, type ParsedMail } from 'mailparser';
+import type { ComponentProps } from 'svelte';
+import { render } from 'svelte/server';
+import { eq } from '@visorcraft/mongreldb-kit';
 
 const context = vi.hoisted(() => ({ kit: null as never }));
 const sentMail = vi.hoisted(() => [] as Array<Record<string, unknown>>);
+const imap = vi.hoisted(() => ({
+	usable: true,
+	connect: vi.fn(),
+	getMailboxLock: vi.fn(),
+	search: vi.fn(),
+	fetchOne: vi.fn(),
+	messageFlagsAdd: vi.fn(),
+	logout: vi.fn(),
+	close: vi.fn()
+}));
+vi.mock('imapflow', () => ({ ImapFlow: class { constructor() { return imap; } } }));
+vi.mock('$app/state', () => ({ page: { url: new URL('https://roamarr.test/profile/email_processing') } }));
 vi.mock('./db', async () => {
 	const { freshDb } = await import('../../../tests/helpers');
 	Object.assign(context, freshDb());
@@ -18,21 +33,28 @@ vi.mock('nodemailer', () => ({
 }));
 
 import {
-	buildEmailIngestionReply, clearAiTokenCacheForTests, extractEmailText, findUserForEmailSender,
-	getEmailProcessingConfig, ingestParsedEmail, matchTrip, MAX_AI_JSON_CHARS, MAX_AI_RESPONSE_BYTES,
+	buildEmailIngestionReply, clearAiTokenCacheForTests, deleteEmailIngestion, extractEmailText, findUserForEmailSender,
+	getEmailProcessingConfig, IMAP_POLL_DEADLINE_MS, ingestParsedEmail, listRecentEmailIngestions, matchTrip, MAX_AI_JSON_CHARS, MAX_AI_RESPONSE_BYTES,
 	MAX_EMAIL_HTML_CHARS, MAX_PARSED_EMAIL_ITEMS, normalizeMailSecurity, parseAiJson, parseEmailForUser,
-	parseMailSecurityStrict, parseOptionalPort, parseTravelEmailLocal, processInboxMessage,
-	saveEmailProcessingConfig, shouldReplyToSender, type ParsedTravelEmail
+	parseMailSecurityStrict, parseOptionalPort, parseTravelEmailLocal, pollGlobalInbox, pollUserInbox, processInboxMessage,
+	safeAiErrorMessage, saveEmailProcessingConfig, shouldReplyToSender, testUserAiParser, type EmailProcessingPatch, type ParsedTravelEmail
 } from './emailProcessing';
 import { sendMail } from './notify';
-import { updateSettings } from './settings';
+import { getSettings, updateSettings } from './settings';
 import { encrypt } from './crypto';
-import { auditLogs, emailIngestions, userEmailProcessingConfigs, users } from './db/mongrelSchema';
+import { auditLogs, emailIngestions, segments, trips, userEmailProcessingConfigs, users } from './db/mongrelSchema';
+import { validateOAuthUser } from './auth';
+import { checkRateLimit, DEFAULT_MAX_ATTEMPTS, resetRateLimit } from './rateLimit';
 import { segmentLocalDateTime } from '$lib/segmentDay';
 import { makeTrip, makeUser } from '../../../tests/helpers';
 import { listSegmentsForTrip } from './repositories/segmentsRepo';
 import * as tripsRepo from './repositories/tripsRepo';
 import type { KitDatabase } from '@visorcraft/mongreldb-kit';
+import { actions, load } from '../../routes/profile/email_processing/+page.server';
+import { PATCH } from '../../routes/api/mobile/email-processing/+server';
+import InboundPage from '../../routes/profile/email_processing/+page.svelte';
+import ParsingPage from '../../routes/profile/email_parsing/+page.svelte';
+import SenderPage from '../../routes/profile/email_sender/+page.svelte';
 
 const db = () => (context as { kit: KitDatabase }).kit;
 
@@ -40,6 +62,11 @@ beforeEach(() => {
 	clearAiTokenCacheForTests();
 	db().deleteFrom(userEmailProcessingConfigs).executeSync();
 	sentMail.length = 0;
+});
+
+afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
 });
 
 test('local parser extracts a dated flight and matches an overlapping trip', () => {
@@ -789,4 +816,390 @@ test('sendMail omits headers unless a non-empty headers bag is passed', async ()
 	expect(sentMail.at(-1)).not.toHaveProperty('headers');
 	await sendMail('person@example.com', { title: 'Ingestion', body: 'Added' }, undefined, { headers: { 'Auto-Submitted': 'auto-replied' } });
 	expect(sentMail.at(-1)?.headers).toEqual({ 'Auto-Submitted': 'auto-replied' });
+});
+
+const inboundConfig: EmailProcessingPatch = {
+	enabled: true, imapHost: 'imap.example.com', imapPort: 993, imapSecurity: 'ssl/tls',
+	imapUsername: 'inbound@example.com', imapPassword: 'stored-password', imapMailbox: 'INBOX',
+	useImapForSmtp: false, smtpHost: null, smtpPort: null, smtpSecurity: 'starttls', smtpUsername: null, smtpFrom: null,
+	aiEnabled: false, aiBaseUrl: null, aiModel: null, aiTokenUrl: null, aiClientId: null, aiScope: null
+};
+
+const parserConfig = { aiEnabled: true, aiBaseUrl: 'https://parser.example/v1', aiModel: 'travel', aiToken: 'private-key' };
+
+test.each([
+	{ imapHost: 'other.example.com' }, { imapUsername: 'other@example.com' }, { imapMailbox: 'Travel' }
+])('user IMAP cursor resets when the inbox changes (%j)', (change) => {
+	const user = makeUser(db());
+	saveEmailProcessingConfig(user.id, inboundConfig);
+	db().updateTable(userEmailProcessingConfigs).set({ last_uid: 45000n }).executeSync();
+	expect(saveEmailProcessingConfig(user.id, { ...inboundConfig, ...change }).lastUid).toBeNull();
+});
+
+test('user IMAP saves preserve the cursor when the inbox stays the same', () => {
+	const user = makeUser(db());
+	saveEmailProcessingConfig(user.id, inboundConfig);
+	db().updateTable(userEmailProcessingConfigs).set({ last_uid: 45000n }).executeSync();
+	for (const change of [{ imapPassword: 'replacement' }, { imapPort: 1993 }, { imapSecurity: 'starttls' as const },
+		{ enabled: false }, { smtpHost: 'smtp.example.com' }, parserConfig, { imapMailbox: '' }]) {
+		expect(saveEmailProcessingConfig(user.id, { ...inboundConfig, ...change }).lastUid).toBe(45000);
+	}
+});
+
+function pollingInbox(kind: 'user' | 'global', lastUid = 0) {
+	const user = makeUser(db());
+	updateSettings({ allowUserImap: true, allowUserParsingProviders: false, globalAiEnabled: false });
+	if (kind === 'user') {
+		saveEmailProcessingConfig(user.id, inboundConfig);
+		db().updateTable(userEmailProcessingConfigs).set({ last_uid: BigInt(lastUid) }).executeSync();
+	} else {
+		updateSettings({
+			globalImapEnabled: true, globalImapHost: 'imap.example.com', globalImapUsername: 'global@example.com',
+			globalImapPassword: encrypt('stored-password'), globalImapMailbox: 'INBOX',
+			globalImapLastUid: lastUid, globalImapLastPolledAt: null, globalImapLastError: null
+		});
+	}
+	const cursor = () => kind === 'user' ? getEmailProcessingConfig(user.id)?.lastUid : getSettings().globalImapLastUid;
+	const lastError = () => kind === 'user' ? getEmailProcessingConfig(user.id)?.lastError : getSettings().globalImapLastError;
+	const lastPolledAt = () => kind === 'user' ? getEmailProcessingConfig(user.id)?.lastPolledAt : getSettings().globalImapLastPolledAt;
+	const poll = () => kind === 'user' ? pollUserInbox(user.id) : pollGlobalInbox();
+	const source = (uid: number) => ({ source: Buffer.from(travelMime(user.email, [
+		`Message-ID: <${user.id}-${uid}@example.com>`, 'Auto-Submitted: auto-generated'
+	])) });
+	for (const method of Object.values(imap)) if (typeof method !== 'boolean') method.mockReset();
+	imap.usable = true;
+	const release = vi.fn();
+	imap.getMailboxLock.mockResolvedValue({ release });
+	imap.search.mockResolvedValue([3, 1, 2]);
+	imap.logout.mockResolvedValue(undefined);
+	return { user, cursor, lastError, lastPolledAt, poll, source, release };
+}
+
+test.each(['user', 'global'] as const)('%s poll resumes at low UIDs after switching mailboxes', async (kind) => {
+	const { user, cursor, lastError, lastPolledAt, poll, source } = pollingInbox(kind, 45000);
+	if (kind === 'user') saveEmailProcessingConfig(user.id, { ...inboundConfig, imapMailbox: 'Travel' });
+	else updateSettings({ globalImapMailbox: 'Travel' });
+	expect(cursor()).toBeNull();
+	const checkpoints: Array<number | null | undefined> = [];
+	imap.fetchOne.mockImplementation(async (uid: number) => {
+		checkpoints.push(cursor());
+		return uid === 2 ? false : source(uid);
+	});
+	await expect(poll()).resolves.toEqual({ processed: 2, imported: 2 });
+	expect(checkpoints).toEqual([null, 1, 2]);
+	expect(cursor()).toBe(3);
+	expect(lastError()).toBeNull();
+	expect(lastPolledAt()).toBeTruthy();
+	expect(imap.getMailboxLock).toHaveBeenCalledWith('Travel');
+	expect(imap.search).toHaveBeenCalledWith({ seen: false }, { uid: true });
+	expect(imap.messageFlagsAdd.mock.calls).toEqual([[1, ['\\Seen'], { uid: true }], [3, ['\\Seen'], { uid: true }]]);
+	expect(imap.logout).toHaveBeenCalledOnce();
+	expect(imap.close).not.toHaveBeenCalled();
+});
+
+test.each(['user', 'global'] as const)('%s poll advances past a poison UID on a usable socket', async (kind) => {
+	const { user, cursor, lastError, poll, source } = pollingInbox(kind);
+	vi.spyOn(console, 'error').mockImplementation(() => undefined);
+	imap.fetchOne.mockImplementation(async (uid: number) => {
+		if (uid === 2) throw new Error('Could not fetch UID 2');
+		return source(uid);
+	});
+	await expect(poll()).resolves.toEqual({ processed: 2, imported: 2 });
+	expect(cursor()).toBe(3);
+	expect(lastError()).toBe('Could not fetch UID 2');
+	expect(listRecentEmailIngestions(user.id)).toHaveLength(2);
+	expect(imap.logout).toHaveBeenCalledOnce();
+	expect(imap.close).not.toHaveBeenCalled();
+});
+
+test.each(['user', 'global'] as const)('%s poll closes a wedged socket and ignores late fetch results', async (kind) => {
+	const { user, cursor, lastError, lastPolledAt, poll, source, release } = pollingInbox(kind);
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+	const wedged = Promise.withResolvers<ReturnType<typeof source>>();
+	const reachedWedge = Promise.withResolvers<void>();
+	imap.fetchOne.mockImplementation(async (uid: number) => {
+		if (uid === 1) return source(uid);
+		reachedWedge.resolve();
+		return wedged.promise;
+	});
+	const rejection = expect(poll()).rejects.toThrow('IMAP poll timed out');
+	await reachedWedge.promise;
+	expect(cursor()).toBe(1);
+	await vi.advanceTimersByTimeAsync(IMAP_POLL_DEADLINE_MS);
+	await rejection;
+	expect(lastError()).toContain('IMAP poll timed out');
+	expect(lastPolledAt()).toBeTruthy();
+	expect(imap.close).toHaveBeenCalledOnce();
+	expect(imap.logout).not.toHaveBeenCalled();
+
+	wedged.resolve(source(2));
+	await vi.advanceTimersByTimeAsync(0);
+	expect(release).toHaveBeenCalledOnce();
+	expect(cursor()).toBe(1);
+	expect(listRecentEmailIngestions(user.id)).toHaveLength(1);
+	expect(imap.messageFlagsAdd).toHaveBeenCalledOnce();
+});
+
+test.each(['user', 'global'] as const)('%s poll leaves the unfetched UID pending after a disconnect', async (kind) => {
+	const { cursor, lastError, poll, source } = pollingInbox(kind);
+	imap.fetchOne.mockImplementation(async (uid: number) => {
+		if (uid === 1) return source(uid);
+		imap.usable = false;
+		throw new Error('Connection dropped');
+	});
+	await expect(poll()).rejects.toThrow('Connection dropped');
+	expect(cursor()).toBe(1);
+	expect(lastError()).toBe('Connection dropped');
+	expect(imap.close).toHaveBeenCalledOnce();
+	expect(imap.logout).not.toHaveBeenCalled();
+});
+
+function emailSettingsEvent(userId: number, fields: Record<string, string> = {}) {
+	return {
+		locals: { user: validateOAuthUser(userId) },
+		request: new Request('https://roamarr.test/profile/email_processing', { method: 'POST', body: new URLSearchParams(fields) }),
+		cookies: { set: vi.fn() },
+		getClientAddress: () => '203.0.113.40'
+	} as unknown as Parameters<typeof actions.save>[0];
+}
+
+async function loadEmailSettings(userId: number) {
+	const loaded = await load(emailSettingsEvent(userId) as unknown as Parameters<typeof load>[0]);
+	if (!loaded) throw new Error('email settings did not load');
+	return loaded as NonNullable<Awaited<ReturnType<typeof load>>> & ComponentProps<typeof InboundPage>['data'];
+}
+
+function patchEmailSettings(userId: number, fields: Record<string, unknown>) {
+	return PATCH({
+		locals: { user: validateOAuthUser(userId) },
+		request: new Request('https://roamarr.test/api/mobile/email-processing', { method: 'PATCH', body: JSON.stringify(fields) })
+	} as Parameters<typeof PATCH>[0]);
+}
+
+test('web rejects missing, blank, and explicitly cleared passwords while IMAP is enabled', async () => {
+	const user = makeUser(db());
+	updateSettings({ allowUserImap: true });
+	const fields = { section: 'inbound', enabled: 'on', imapHost: 'imap.example.com', imapUsername: user.email };
+	const invalid = { status: 400, data: { error: 'IMAP host, username, and password are required' } };
+	await expect(actions.save(emailSettingsEvent(user.id, fields))).resolves.toMatchObject(invalid);
+	await expect(actions.save(emailSettingsEvent(user.id, { ...fields, imapPassword: '' }))).resolves.toMatchObject(invalid);
+	saveEmailProcessingConfig(user.id, { ...inboundConfig, imapUsername: user.email });
+	await expect(actions.save(emailSettingsEvent(user.id, { ...fields, clearImapPassword: 'on' }))).resolves.toMatchObject(invalid);
+	expect(getEmailProcessingConfig(user.id)?.imapPasswordSet).toBe(true);
+	db().updateTable(userEmailProcessingConfigs).set({ last_uid: 12n }).executeSync();
+	await expect(actions.save(emailSettingsEvent(user.id, { section: 'inbound', clearImapPassword: 'on' }))).rejects.toMatchObject({ status: 303 });
+	expect(getEmailProcessingConfig(user.id)).toMatchObject({ imapPasswordSet: false, enabled: false, lastUid: 12 });
+});
+
+test.each([{ clearImapPassword: true }, { imapPassword: null }])('mobile validates and preserves stored IMAP credentials (%j)', async (clear) => {
+	const user = makeUser(db());
+	updateSettings({ allowUserImap: true });
+	const fields = { section: 'inbound', enabled: true, imapHost: 'imap.example.com', imapUsername: user.email };
+	for (const values of [fields, { ...fields, imapPassword: '' }]) {
+		const response = await patchEmailSettings(user.id, values);
+		expect(response.status).toBe(400);
+		expect(await response.json()).toEqual({ error: 'IMAP host, username, and password are required' });
+	}
+	expect((await patchEmailSettings(user.id, { ...fields, imapPassword: 'stored' })).status).toBe(200);
+	expect((await patchEmailSettings(user.id, { ...fields, ...clear })).status).toBe(400);
+	expect((await patchEmailSettings(user.id, { ...fields, imapPassword: '' })).status).toBe(200);
+	expect(getEmailProcessingConfig(user.id)?.imapPasswordSet).toBe(true);
+	expect((await patchEmailSettings(user.id, { ...fields, enabled: false, ...clear })).status).toBe(200);
+	expect(getEmailProcessingConfig(user.id)?.imapPasswordSet).toBe(false);
+});
+
+test.each([
+	{ credentials: { aiToken: 'stored' }, clear: { clearAiToken: true }, flag: 'aiTokenSet', message: 'API/subscription key is required' },
+	{ credentials: { aiTokenUrl: 'https://auth.example/token', aiClientId: 'client', aiClientSecret: 'stored' },
+		clear: { aiClientSecret: null }, flag: 'aiClientSecretSet', message: 'OAuth requires token URL, client ID, and client secret' }
+])('mobile rejects clearing a required parser credential ($flag)', async ({ credentials, clear, flag, message }) => {
+	const user = makeUser(db());
+	updateSettings({ allowUserParsingProviders: true });
+	const fields = { section: 'parsing', ...parserConfig, aiToken: undefined, ...credentials };
+	expect((await patchEmailSettings(user.id, fields)).status).toBe(200);
+	const response = await patchEmailSettings(user.id, { ...fields, ...clear });
+	expect(response.status).toBe(400);
+	expect(await response.json()).toEqual({ error: message });
+	expect(getEmailProcessingConfig(user.id)).toHaveProperty(flag, true);
+});
+
+test('ingestion history is newest-first, limited, and scoped to the signed-in user', async () => {
+	const user = makeUser(db());
+	const other = makeUser(db());
+	const date = '2027-05-03T10:00:00.000Z';
+	for (let index = 0; index < 27; index++) {
+		db().insertInto(emailIngestions).values({
+			id: BigInt(1000 + index), user_id: BigInt(user.id), message_id: `history-${index}`,
+			subject: `Email ${index}`, status: 'ignored', trip_id: null, error: null,
+			created_at: index === 0 ? '2027-05-04T10:00:00.000Z' : date
+		}).executeSync();
+	}
+
+	const items = listRecentEmailIngestions(user.id);
+	expect(items).toHaveLength(25);
+	expect(items.map((item) => item.id)).toEqual([1000, ...Array.from({ length: 24 }, (_, index) => 1026 - index)]);
+	expect(listRecentEmailIngestions(user.id, 0)).toEqual([items[0]]);
+	expect(listRecentEmailIngestions(user.id, 500)).toHaveLength(27);
+	expect(listRecentEmailIngestions(other.id)).toEqual([]);
+	expect(deleteEmailIngestion(other.id, 1000)).toBe(false);
+	const data = await loadEmailSettings(user.id);
+	expect(data.ingestions).toEqual(items);
+	await expect(actions.deleteIngestion(emailSettingsEvent(other.id, { id: '1000' }))).resolves.toMatchObject({
+		status: 404, data: { error: 'Email record not found' }
+	});
+	await expect(actions.deleteIngestion(emailSettingsEvent(user.id, { id: '2.5' }))).resolves.toMatchObject({ status: 400 });
+	const event = emailSettingsEvent(user.id, { id: '1000' });
+	await expect(actions.deleteIngestion(event)).rejects.toMatchObject({ status: 303, location: '/profile/email_processing' });
+	expect(event.cookies.set).toHaveBeenCalledWith('flash', 'Email record removed.', expect.any(Object));
+	expect(listRecentEmailIngestions(user.id)[0]?.id).toBe(1026);
+});
+
+test.each([
+	{ provider: 'User', inbox: 'global', imported: true, updateConfig: true },
+	{ provider: 'Global', inbox: 'user', imported: false, updateConfig: true },
+	{ provider: 'Global', inbox: 'global', imported: true, updateConfig: false }
+] as const)('$provider parser failures produce safe history for $inbox ingestion (imported=$imported)', async ({
+	provider, inbox, imported, updateConfig
+}) => {
+	const user = makeUser(db());
+	saveEmailProcessingConfig(user.id, { ...inboundConfig, ...parserConfig, aiEnabled: provider === 'User', aiClientSecret: 'private-client-secret' });
+	updateSettings({
+		allowUserParsingProviders: true, globalAiEnabled: provider === 'Global',
+		globalAiBaseUrl: parserConfig.aiBaseUrl, globalAiModel: parserConfig.aiModel, globalAiToken: encrypt('global-private-key')
+	});
+	vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('private-key private-client-secret global-private-key ABC123 private message body'));
+	const stderr = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+	const mail = await simpleParser(imported ? travelMime(user.email, ['Auto-Submitted: auto-generated'])
+		: mime(['Subject: Hello', 'Auto-Submitted: auto-generated'], 'private message body'));
+	const row = db().selectFrom(userEmailProcessingConfigs).where(eq(userEmailProcessingConfigs.user_id, BigInt(user.id))).executeSync()[0];
+	expect(await processInboxMessage(user.id, row, mail, 'safe-fallback', inbox)).toBe(imported);
+	const diagnostic = `${provider} AI parser failed (AI parser request failed); used local parser.`;
+	expect(listRecentEmailIngestions(user.id)).toMatchObject([{ error: diagnostic, status: imported ? 'imported' : 'ignored' }]);
+	expect(getEmailProcessingConfig(user.id)?.lastError).toBe(updateConfig ? diagnostic : null);
+	expect(stderr.mock.calls).toEqual([[`[email-processing] ${provider.toLowerCase()} AI parser failed:`, 'AI parser request failed']]);
+});
+
+test('user polling keeps the parser fallback warning after a successful import', async () => {
+	const { user, poll, source, lastError } = pollingInbox('user');
+	saveEmailProcessingConfig(user.id, { ...inboundConfig, ...parserConfig });
+	updateSettings({ allowUserParsingProviders: true });
+	vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 503 }));
+	vi.spyOn(console, 'error').mockImplementation(() => undefined);
+	imap.search.mockResolvedValue([1]);
+	imap.fetchOne.mockResolvedValue(source(1));
+	await expect(poll()).resolves.toMatchObject({ imported: 1 });
+	expect(lastError()).toBe('User AI parser failed (AI parser returned 503); used local parser.');
+});
+
+test.each([
+	[new Error('OAuth token endpoint returned 401'), 'OAuth token endpoint returned 401'],
+	[new Error('AI parser returned 503'), 'AI parser returned 503'],
+	[new Error('AI parser returned 503\nprivate-key'), 'AI parser request failed'],
+	[new SyntaxError('Unexpected text private-key'), 'AI parser returned invalid JSON'],
+	[new DOMException('sensitive', 'TimeoutError'), 'AI parser request timed out'],
+	[new DOMException('sensitive', 'AbortError'), 'AI parser request timed out']
+])('parser diagnostics expose only allowed messages (%s)', (error, expected) => {
+	expect(safeAiErrorMessage(error)).toBe(expected);
+});
+
+const parserResult = {
+	isTravel: true, tripName: 'Tokyo trip', type: 'flight' as const, title: 'Sample flight', startAt: '2027-05-03T10:30:00-07:00'
+};
+
+test('the parser test uses saved user settings, returns errors directly, and makes no database writes', async () => {
+	const user = makeUser(db());
+	const event = emailSettingsEvent(user.id);
+	resetRateLimit();
+	updateSettings({ allowUserParsingProviders: true, globalAiEnabled: true, globalAiBaseUrl: 'https://global.example/v1' });
+	await expect(testUserAiParser(user.id)).rejects.toThrow('AI parser is not enabled. Save your AI parser settings first.');
+	saveEmailProcessingConfig(user.id, { ...inboundConfig, ...parserConfig });
+	const counts = () => [
+		db().selectFrom(trips).selectCount().executeSync(),
+		db().selectFrom(segments).selectCount().executeSync(),
+		db().selectFrom(emailIngestions).selectCount().executeSync()
+	];
+	const before = counts();
+	const configBefore = getEmailProcessingConfig(user.id);
+	const fetchMock = vi.spyOn(globalThis, 'fetch')
+		.mockResolvedValueOnce(aiResponse(parserResult))
+		.mockResolvedValueOnce(aiResponse(parserResult))
+		.mockResolvedValueOnce(new Response('sensitive response', { status: 503 }))
+		.mockResolvedValueOnce(new Response('sensitive response', { status: 502 }));
+
+	await expect(testUserAiParser(user.id)).resolves.toMatchObject(parserResult);
+	await expect(actions.testParser(event)).resolves.toMatchObject({ parserTest: { ok: true, result: parserResult } });
+	await expect(testUserAiParser(user.id)).rejects.toThrow('AI parser returned 503');
+	await expect(actions.testParser(event)).resolves.toMatchObject({
+		status: 400, data: { parserTest: { ok: false, error: 'AI parser returned 502' } }
+	});
+	expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(Array(4).fill('https://parser.example/v1/chat/completions'));
+	expect(fetchMock.mock.calls[0]?.[1]?.body).toContain('SAMPLE123');
+	expect(counts()).toEqual(before);
+	expect(getEmailProcessingConfig(user.id)).toEqual(configBefore);
+});
+
+test('the parser test action honors the administrator gate and rate limit', async () => {
+	const user = makeUser(db());
+	const event = emailSettingsEvent(user.id);
+	resetRateLimit();
+	updateSettings({ allowUserParsingProviders: false });
+	await expect(actions.testParser(event)).resolves.toMatchObject({ status: 403 });
+	updateSettings({ allowUserParsingProviders: true });
+	for (let i = 0; i < DEFAULT_MAX_ATTEMPTS; i++) {
+		expect(checkRateLimit(event.getClientAddress(), 'profile_email_processing_test_parser').allowed).toBe(true);
+	}
+	await expect(actions.testParser(event)).resolves.toMatchObject({ status: 429, data: { retryAfter: expect.any(Number) } });
+});
+
+test('email settings render history, saved credential controls, and parser test results on the server', async () => {
+	const user = makeUser(db());
+	const date = '2027-05-03T10:30:00.000Z';
+	updateSettings({ allowUserImap: true, allowUserSmtp: true, allowUserParsingProviders: true });
+	saveEmailProcessingConfig(user.id, { ...inboundConfig, ...parserConfig, smtpPassword: 'stored-smtp-password' });
+	db().updateTable(userEmailProcessingConfigs).set({ last_polled_at: date }).executeSync();
+	const data = await loadEmailSettings(user.id);
+	expect(render(InboundPage, { props: { data, form: null } }).body).toContain('No processed emails yet.');
+	const inbound = render(InboundPage, { props: { form: null, data: {
+		...data, ingestions: [
+			{ id: 1, subject: 'Flight', tripId: 12, createdAt: date, status: 'imported', error: null },
+			{ id: 2, subject: null, tripId: null, createdAt: date, status: 'ignored', error: 'Used local parser.' },
+			{ id: 3, subject: 'Hotel', tripId: null, createdAt: date, status: 'failed', error: 'Could not import.' }
+		]
+	} } }).body;
+	expect(inbound).toContain('Last checked: 2027-05-03 10:30 AM');
+	expect(inbound).not.toContain(date);
+	for (const content of ['name="clearImapPassword"', 'Recent emails', '<table', 'badge-green', 'badge-slate', 'badge-red',
+		'2027-05-03 10:30 AM', '(No subject)', 'href="/trips/12"', 'Used local parser.', 'action="?/deleteIngestion"', '>Remove</button>']) {
+		expect(inbound).toContain(content);
+	}
+	expect(inbound).not.toContain('>Retry</button>');
+
+	const config = data.config!;
+	const disabled = render(InboundPage, { props: { data: { ...data, config: { ...config, enabled: false } }, form: null } }).body;
+	expect(disabled).toContain('name="clearImapPassword"');
+	expect(disabled).not.toContain('name="imapPassword"');
+
+	for (const useImapForSmtp of [true, false]) {
+		const sender = render(SenderPage, { props: {
+			data: { ...data, config: { ...config, useImapForSmtp } } satisfies ComponentProps<typeof SenderPage>['data'],
+			form: null
+		} }).body;
+		expect(sender).toContain('name="clearSmtpPassword"');
+		if (useImapForSmtp) expect(sender).not.toContain('name="smtpPassword"');
+		else expect(sender).toContain('name="smtpPassword"');
+	}
+
+	const success = render(ParsingPage, { props: {
+		data: data satisfies ComponentProps<typeof ParsingPage>['data'],
+		form: { parserTest: { ok: true as const, result: parserResult } }
+	} }).body;
+	expect(success).toContain('formaction="?/testParser"');
+	expect(success).toContain('>Test parser</button>');
+	expect(success).toContain('notice-success');
+	expect(success).toMatch(/<pre[^>]*>[\s\S]*"tripName": "Tokyo trip"/);
+	const failure = render(ParsingPage, { props: {
+		data,
+		form: { parserTest: { ok: false as const, error: 'AI parser returned 503' } }
+	} }).body;
+	expect(failure).toMatch(/notice-error[^>]*>AI parser returned 503/);
 });

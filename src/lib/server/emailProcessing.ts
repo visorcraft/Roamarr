@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { ImapFlow } from 'imapflow';
 import { simpleParser, type ParsedMail } from 'mailparser';
 import { DateTime, Info } from 'luxon';
-import { and, eq } from '@visorcraft/mongreldb-kit';
+import { and, desc, eq } from '@visorcraft/mongreldb-kit';
 import { kit } from './db';
 import {
 	emailIngestions,
@@ -219,12 +219,41 @@ export function saveEmailProcessingConfig(userId: number, patch: EmailProcessing
 	if (patch.aiToken !== undefined) values.ai_token = patch.aiToken ? encrypt(patch.aiToken) : null;
 	if (patch.aiClientSecret !== undefined) values.ai_client_secret = patch.aiClientSecret ? encrypt(patch.aiClientSecret) : null;
 	if (existing) {
+		if ((existing.imap_host ?? null) !== (patch.imapHost ?? null) ||
+			(existing.imap_username ?? null) !== (patch.imapUsername ?? null) ||
+			(existing.imap_mailbox || 'INBOX') !== (patch.imapMailbox || 'INBOX')) values.last_uid = null;
 		kit.updateTable(userEmailProcessingConfigs).set(values)
 			.where(eq(userEmailProcessingConfigs.user_id, BigInt(userId))).executeSync();
 	} else {
 		kit.insertInto(userEmailProcessingConfigs).values({ user_id: BigInt(userId), ...values } as Insert<typeof userEmailProcessingConfigs>).executeSync();
 	}
 	return getEmailProcessingConfig(userId)!;
+}
+
+export interface EmailIngestionItem {
+	id: number;
+	subject: string | null;
+	status: string;
+	tripId: number | null;
+	error: string | null;
+	createdAt: string;
+}
+
+export function listRecentEmailIngestions(userId: number, limit = 25): EmailIngestionItem[] {
+	return kit.selectFrom(emailIngestions)
+		.where(eq(emailIngestions.user_id, BigInt(userId)))
+		.orderBy(desc(emailIngestions.created_at), desc(emailIngestions.id))
+		.limit(Math.max(1, Math.min(100, Math.trunc(limit))))
+		.executeSync().map((row) => ({
+			id: Number(row.id), subject: row.subject, status: row.status,
+			tripId: row.trip_id == null ? null : Number(row.trip_id), error: row.error, createdAt: row.created_at
+		}));
+}
+
+export function deleteEmailIngestion(userId: number, id: number): boolean {
+	const deleted = kit.deleteFrom(emailIngestions)
+		.where(and(eq(emailIngestions.id, BigInt(id)), eq(emailIngestions.user_id, BigInt(userId)))).executeSync();
+	return deleted > 0n;
 }
 
 export function getEmailSmtpConfig(userId: number) {
@@ -434,16 +463,64 @@ function globalAiConfig(): AiConfig | null {
 		clientSecret: settings.globalAiClientSecret, scope: settings.globalAiScope } : null;
 }
 
-async function parseForUser(row: ConfigRow | null, subject: string, text: string): Promise<ParsedTravelEmail> {
-	const settings = getSettings();
-	if (row?.ai_enabled && settings.allowUserParsingProviders) {
-		try { return await parseTravelEmailAi(userAiConfig(row), subject, text); } catch { /* use global fallback */ }
+const SAFE_AI_ERRORS = new Set([
+	'Invalid AI base URL',
+	'Invalid OAuth token URL',
+	'OAuth token response too large',
+	'OAuth token endpoint returned no access token',
+	'AI parser is not enabled. Save your AI parser settings first.',
+	'AI parser configuration is incomplete',
+	'AI parser response too large',
+	'AI parser response exceeds maximum length',
+	'AI parser returned no JSON object',
+	'AI parser returned invalid itinerary data'
+]);
+
+export function safeAiErrorMessage(err: unknown): string {
+	if (err instanceof Error) {
+		if (err.name === 'TimeoutError' || err.name === 'AbortError') return 'AI parser request timed out';
+		if (err instanceof SyntaxError) return 'AI parser returned invalid JSON';
+		if (SAFE_AI_ERRORS.has(err.message) || err.message.match(/^(?:OAuth token endpoint|AI parser) returned \d{3}$/)?.[0] === err.message) return err.message;
+	}
+	return 'AI parser request failed';
+}
+
+async function parseForUserWithMeta(row: ConfigRow | null, subject: string, text: string) {
+	let userFailure: string | null = null;
+	let globalFailure: string | null = null;
+	if (row?.ai_enabled && getSettings().allowUserParsingProviders) {
+		try {
+			return { parsed: await parseTravelEmailAi(userAiConfig(row), subject, text), aiFallbackError: null, userAiFailed: false };
+		} catch (err) {
+			const reason = safeAiErrorMessage(err);
+			console.error('[email-processing] user AI parser failed:', reason);
+			userFailure = `User AI parser failed (${reason})`;
+		}
 	}
 	const global = globalAiConfig();
 	if (global) {
-		try { return await parseTravelEmailAi(global, subject, text); } catch { /* use local fallback */ }
+		try {
+			const parsed = await parseTravelEmailAi(global, subject, text);
+			return { parsed, aiFallbackError: userFailure && `${userFailure}; used global AI parser.`, userAiFailed: !!userFailure };
+		} catch (err) {
+			const reason = safeAiErrorMessage(err);
+			console.error('[email-processing] global AI parser failed:', reason);
+			globalFailure = `Global AI parser failed (${reason})`;
+		}
 	}
-	return parseTravelEmailLocal(subject, text);
+	const failures = [userFailure, globalFailure].filter(Boolean).join('; ');
+	return {
+		parsed: parseTravelEmailLocal(subject, text),
+		aiFallbackError: failures ? `${failures}; used local parser.`.slice(0, 240) : null,
+		userAiFailed: !!userFailure
+	};
+}
+
+export async function testUserAiParser(userId: number): Promise<ParsedTravelEmail> {
+	const row = getRow(userId);
+	if (!row?.ai_enabled) throw new Error('AI parser is not enabled. Save your AI parser settings first.');
+	return parseTravelEmailAi(userAiConfig(row), 'Flight confirmation to Tokyo',
+		'Departure: 2027-05-03T10:30:00-07:00\nDestination: Tokyo\nConfirmation: SAMPLE123');
 }
 
 export function findUserForEmailSender(address: string | undefined) {
@@ -452,8 +529,8 @@ export function findUserForEmailSender(address: string | undefined) {
 	return user && !user.disabled ? user : null;
 }
 
-export function parseEmailForUser(userId: number, subject: string, text: string) {
-	return parseForUser(getRow(userId), subject, text);
+export async function parseEmailForUser(userId: number, subject: string, text: string): Promise<ParsedTravelEmail> {
+	return (await parseForUserWithMeta(getRow(userId), subject, text)).parsed;
 }
 
 function words(value: string): Set<string> {
@@ -768,28 +845,133 @@ export async function processInboxMessage(
 	messageId: string,
 	inboxKind: 'user' | 'global'
 ): Promise<boolean> {
+	return (await processInboxMessageWithMeta(userId, row, mail, messageId, inboxKind)).imported;
+}
+
+async function processInboxMessageWithMeta(
+	userId: number,
+	row: ConfigRow | null,
+	mail: ParsedMail,
+	messageId: string,
+	inboxKind: 'user' | 'global',
+	isAborted = () => false
+): Promise<{ imported: boolean; aiFallbackError: string | null }> {
 	let subject = mail.subject ?? null;
 	let references: (string | undefined)[] = [];
+	let aiFallbackError: string | null = null;
+	let userAiFailed = false;
+	let result: ReturnType<typeof ingestParsedEmail> = null;
+	let failed = false;
 	try {
-		const parsed = await parseForUser(row, mail.subject ?? '', extractEmailText(mail));
+		const meta = await parseForUserWithMeta(row, mail.subject ?? '', extractEmailText(mail));
+		if (isAborted()) return { imported: false, aiFallbackError: null };
+		const { parsed } = meta;
+		({ aiFallbackError, userAiFailed } = meta);
 		references = [parsed.confirmationNumber, ...(parsed.items ?? []).map((leg) => leg.confirmationNumber)];
 		if (subject) subject = redactConfirmationNumbers(subject, references);
-		const result = ingestParsedEmail(userId, parsed);
+		result = ingestParsedEmail(userId, parsed);
 		kit.insertInto(emailIngestions).values({ user_id: BigInt(userId), message_id: messageId, subject,
-			status: result ? 'imported' : 'ignored', trip_id: result ? BigInt(result.tripId) : null, error: null } as Insert<typeof emailIngestions>).executeSync();
-		if (shouldReplyToSender(mail, replyGuardContext(userId, row, inboxKind, result == null))) {
-			await replyToSender(userId, mail.from?.value[0]?.address, result);
-		}
-		return !!result;
+			status: result ? 'imported' : 'ignored', trip_id: result ? BigInt(result.tripId) : null, error: aiFallbackError } as Insert<typeof emailIngestions>).executeSync();
 	} catch (error) {
+		if (isAborted()) return { imported: false, aiFallbackError: null };
+		failed = true;
+		result = null;
 		const detail = error instanceof Error ? redactConfirmationNumbers(error.message, references).slice(0, 500) : 'Email processing failed';
 		kit.insertInto(emailIngestions).values({ user_id: BigInt(userId), message_id: messageId, subject,
 			status: 'failed', trip_id: null, error: detail } as Insert<typeof emailIngestions>).executeSync();
-		if (shouldReplyToSender(mail, replyGuardContext(userId, row, inboxKind, true))) {
-			await replyToSender(userId, mail.from?.value[0]?.address, null, true);
-		}
-		return false;
 	}
+	if (aiFallbackError && (inboxKind === 'user' || userAiFailed)) {
+		updateUserInbox(userId, { last_error: aiFallbackError });
+	}
+	if (shouldReplyToSender(mail, replyGuardContext(userId, row, inboxKind, result == null))) {
+		await replyToSender(userId, mail.from?.value[0]?.address, result, failed);
+	}
+	return { imported: !!result, aiFallbackError };
+}
+
+async function pollInbox(
+	client: ImapFlow,
+	mailbox: string,
+	initialUid: number,
+	persistLastUid: (uid: number) => void,
+	persistPoll: (uid: number | undefined, warning: string | null) => void,
+	handleMail: (mail: ParsedMail, messageId: string, isAborted: () => boolean) =>
+		Promise<{ imported: boolean; aiFallbackError: string | null } | null>,
+	captureFallback: boolean
+): Promise<{ processed: number; imported: number }> {
+	let processed = 0, imported = 0;
+	let highestUid = initialUid;
+	let completedNormally = false;
+	let aborted = false;
+	let closed = false;
+	let pollWarning: string | null = null;
+	const forceClose = () => {
+		if (closed) return;
+		closed = true;
+		try { client.close(); } catch { /* ignore */ }
+	};
+	const isAborted = () => aborted;
+	try {
+		const pollTask = (async () => {
+			await client.connect();
+			if (aborted) return;
+			const lock = await client.getMailboxLock(mailbox);
+			try {
+				if (aborted) return;
+				const searchQuery = highestUid > 0 ? { seen: false, uid: `${highestUid + 1}:*` } : { seen: false };
+				const uids = ((await client.search(searchQuery, { uid: true })) || [])
+					.filter((uid) => uid > highestUid).sort((a, b) => a - b).slice(0, 20);
+				for (const uid of uids) {
+					if (aborted) break;
+					try {
+						const message = await client.fetchOne(uid, { source: true }, { uid: true });
+						if (aborted) break;
+						if (message && message.source) {
+							const mail = await simpleParser(message.source, { skipHtmlToText: true });
+							if (aborted) break;
+							const messageId = mail.messageId || createHash('sha256').update(message.source).digest('hex');
+							const result = await handleMail(mail, messageId, isAborted);
+							if (aborted) break;
+							if (result) {
+								if (result.imported) imported++;
+								processed++;
+								if (captureFallback && result.aiFallbackError) pollWarning = result.aiFallbackError;
+							}
+							await client.messageFlagsAdd(uid, ['\\Seen'], { uid: true });
+						}
+					} catch (err) {
+						if (aborted) break;
+						if (client.usable === false) throw err;
+						console.error('[email-processing] IMAP UID', uid, err);
+						pollWarning = err instanceof Error ? err.message.slice(0, 500) : 'Failed to fetch email';
+					}
+					if (aborted) break;
+					highestUid = Math.max(highestUid, uid);
+					persistLastUid(highestUid);
+				}
+			} finally { lock.release(); }
+		})();
+		pollTask.catch(() => undefined);
+		await withDeadline(pollTask, IMAP_POLL_DEADLINE_MS, 'IMAP poll');
+		completedNormally = true;
+		persistPoll(highestUid, pollWarning);
+		return { processed, imported };
+	} catch (error) {
+		aborted = true;
+		completedNormally = false;
+		forceClose();
+		const message = error instanceof Error ? error.message.slice(0, 500) : 'Inbox polling failed';
+		persistPoll(highestUid > initialUid ? highestUid : undefined, message);
+		throw error;
+	} finally {
+		if (completedNormally) await client.logout().catch(() => forceClose());
+		else forceClose();
+	}
+}
+
+function updateUserInbox(userId: number, values: Partial<Pick<ConfigRow, 'last_uid' | 'last_polled_at' | 'last_error'>>): void {
+	kit.updateTable(userEmailProcessingConfigs).set(values)
+		.where(eq(userEmailProcessingConfigs.user_id, BigInt(userId))).executeSync();
 }
 
 export async function pollUserInbox(userId: number): Promise<{ processed: number; imported: number }> {
@@ -798,37 +980,14 @@ export async function pollUserInbox(userId: number): Promise<{ processed: number
 	if (!row?.enabled || !row.imap_host || !row.imap_username || !row.imap_password) return { processed: 0, imported: 0 };
 	const client = new ImapFlow({ host: row.imap_host, port: Number(row.imap_port ?? 993n), secure: row.imap_security === 'ssl/tls',
 		doSTARTTLS: row.imap_security === 'starttls', auth: { user: row.imap_username, pass: decrypt(row.imap_password) }, logger: false });
-	let processed = 0, imported = 0, highestUid = Number(row.last_uid ?? 0n);
-	try {
-		await withDeadline((async () => {
-			await client.connect();
-			const lock = await client.getMailboxLock(row.imap_mailbox || 'INBOX');
-			try {
-				const searchQuery = highestUid > 0 ? { seen: false, uid: `${highestUid + 1}:*` } : { seen: false };
-				const uids = ((await client.search(searchQuery, { uid: true })) || []).filter((uid: number) => uid > highestUid).slice(0, 20);
-				for (const uid of uids) {
-					const message = await client.fetchOne(uid, { source: true }, { uid: true });
-					if (!message || !message.source) continue;
-					const mail = await simpleParser(message.source, { skipHtmlToText: true });
-					const messageId = mail.messageId || createHash('sha256').update(message.source).digest('hex');
-					if (!alreadyProcessed(userId, messageId)) {
-						if (await processInboxMessage(userId, row, mail, messageId, 'user')) imported++;
-						processed++;
-					}
-					await client.messageFlagsAdd(uid, ['\\Seen'], { uid: true });
-					highestUid = Math.max(highestUid, uid);
-				}
-			} finally { lock.release(); }
-		})(), IMAP_POLL_DEADLINE_MS, 'IMAP poll');
-		kit.updateTable(userEmailProcessingConfigs).set({ last_uid: BigInt(highestUid), last_polled_at: nowIso(), last_error: null })
-			.where(eq(userEmailProcessingConfigs.user_id, BigInt(userId))).executeSync();
-		return { processed, imported };
-	} catch (error) {
-		const message = error instanceof Error ? error.message.slice(0, 500) : 'Inbox polling failed';
-		kit.updateTable(userEmailProcessingConfigs).set({ last_polled_at: nowIso(), last_error: message })
-			.where(eq(userEmailProcessingConfigs.user_id, BigInt(userId))).executeSync();
-		throw error;
-	} finally { await client.logout().catch(() => undefined); }
+	return pollInbox(client, row.imap_mailbox || 'INBOX', Number(row.last_uid ?? 0n),
+		(uid) => updateUserInbox(userId, { last_uid: BigInt(uid) }),
+		(uid, warning) => updateUserInbox(userId, {
+			...(uid === undefined ? {} : { last_uid: BigInt(uid) }), last_polled_at: nowIso(), last_error: warning
+		}),
+		async (mail, messageId, isAborted) => alreadyProcessed(userId, messageId)
+			? null : processInboxMessageWithMeta(userId, row, mail, messageId, 'user', isAborted),
+		true);
 }
 
 export async function pollGlobalInbox(): Promise<{ processed: number; imported: number }> {
@@ -838,38 +997,17 @@ export async function pollGlobalInbox(): Promise<{ processed: number; imported: 
 	const client = new ImapFlow({ host: settings.globalImapHost, port: settings.globalImapPort ?? 993,
 		secure: settings.globalImapSecurity === 'ssl/tls', doSTARTTLS: settings.globalImapSecurity === 'starttls',
 		auth: { user: settings.globalImapUsername, pass: decrypt(settings.globalImapPassword) }, logger: false });
-	let processed = 0, imported = 0, highestUid = settings.globalImapLastUid ?? 0;
-	try {
-		await withDeadline((async () => {
-			await client.connect();
-			const lock = await client.getMailboxLock(settings.globalImapMailbox || 'INBOX');
-			try {
-				const searchQuery = highestUid > 0 ? { seen: false, uid: `${highestUid + 1}:*` } : { seen: false };
-				const uids = ((await client.search(searchQuery, { uid: true })) || []).filter((uid: number) => uid > highestUid).slice(0, 20);
-				for (const uid of uids) {
-					const message = await client.fetchOne(uid, { source: true }, { uid: true });
-					if (!message || !message.source) continue;
-					const mail = await simpleParser(message.source, { skipHtmlToText: true });
-					const user = findUserForEmailSender(mail.from?.value[0]?.address);
-					if (user) {
-						const userId = Number(user.id);
-						const messageId = mail.messageId || createHash('sha256').update(message.source).digest('hex');
-						if (!alreadyProcessed(userId, messageId)) {
-							if (await processInboxMessage(userId, getRow(userId), mail, messageId, 'global')) imported++;
-							processed++;
-						}
-					}
-					await client.messageFlagsAdd(uid, ['\\Seen'], { uid: true });
-					highestUid = Math.max(highestUid, uid);
-				}
-			} finally { lock.release(); }
-		})(), IMAP_POLL_DEADLINE_MS, 'IMAP poll');
-		updateSettings({ globalImapLastUid: highestUid, globalImapLastPolledAt: nowIso(), globalImapLastError: null });
-		return { processed, imported };
-	} catch (error) {
-		updateSettings({ globalImapLastPolledAt: nowIso(), globalImapLastError: error instanceof Error ? error.message.slice(0, 500) : 'Inbox polling failed' });
-		throw error;
-	} finally { await client.logout().catch(() => undefined); }
+	return pollInbox(client, settings.globalImapMailbox || 'INBOX', settings.globalImapLastUid ?? 0,
+		(uid) => updateSettings({ globalImapLastUid: uid }),
+		(uid, warning) => updateSettings({ globalImapLastUid: uid, globalImapLastPolledAt: nowIso(), globalImapLastError: warning }),
+		async (mail, messageId, isAborted) => {
+			const user = findUserForEmailSender(mail.from?.value[0]?.address);
+			if (!user) return null;
+			const userId = Number(user.id);
+			return alreadyProcessed(userId, messageId)
+				? null : processInboxMessageWithMeta(userId, getRow(userId), mail, messageId, 'global', isAborted);
+		},
+		false);
 }
 
 export async function pollDueInboxes(now = new Date()): Promise<{ users: number; imported: number }> {

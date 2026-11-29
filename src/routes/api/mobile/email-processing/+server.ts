@@ -9,6 +9,13 @@ import { logAudit } from '$lib/server/audit';
 
 const text = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : null;
 
+function mobileSecret(values: Record<string, unknown>, key: string, clearKey: string): string | null | undefined {
+	const value = values[key];
+	if (values[clearKey] === true || value === null) return null;
+	if (typeof value === 'string' && value.trim() !== '' && value !== '********') return value;
+	return undefined;
+}
+
 export const GET: RequestHandler = ({ locals }) => {
 	const user = requireUser(locals), settings = getSettings();
 	return json({ config: getEmailProcessingConfig(user.id), allowUserImap: settings.allowUserImap, allowUserSmtp: settings.allowUserSmtp, allowUserParsingProviders: settings.allowUserParsingProviders });
@@ -23,35 +30,38 @@ export const PATCH: RequestHandler = async ({ locals, request }) => {
 	const old = getEmailProcessingConfig(user.id);
 	try {
 		const patch: EmailProcessingPatch = {
-			enabled: section === 'inbound' ? values.enabled === true : old?.enabled ?? false,
-			imapHost: section === 'inbound' ? text(values.imapHost) : old?.imapHost ?? null,
-			imapPort: section === 'inbound' ? parseOptionalPort(values.imapPort) : old?.imapPort ?? null,
-			imapSecurity: section === 'inbound' ? normalizeMailSecurity(values.imapSecurity, 'ssl/tls') : old?.imapSecurity ?? 'ssl/tls',
-			imapUsername: section === 'inbound' ? text(values.imapUsername) : old?.imapUsername ?? null,
-			imapPassword: section === 'inbound' && typeof values.imapPassword === 'string' ? values.imapPassword || null : undefined,
-			imapMailbox: section === 'inbound' ? text(values.imapMailbox) ?? 'INBOX' : old?.imapMailbox ?? 'INBOX',
+			enabled: section === 'inbound' && values.enabled !== undefined ? values.enabled === true : old?.enabled ?? false,
+			imapHost: section === 'inbound' && values.imapHost !== undefined ? text(values.imapHost) : old?.imapHost ?? null,
+			imapPort: section === 'inbound' && values.imapPort !== undefined ? parseOptionalPort(values.imapPort) : old?.imapPort ?? null,
+			imapSecurity: section === 'inbound' && values.imapSecurity !== undefined ? normalizeMailSecurity(values.imapSecurity, 'ssl/tls') : old?.imapSecurity ?? 'ssl/tls',
+			imapUsername: section === 'inbound' && values.imapUsername !== undefined ? text(values.imapUsername) : old?.imapUsername ?? null,
+			imapPassword: section === 'inbound' ? mobileSecret(values, 'imapPassword', 'clearImapPassword') : undefined,
+			imapMailbox: section === 'inbound' && values.imapMailbox !== undefined ? text(values.imapMailbox) ?? 'INBOX' : old?.imapMailbox ?? 'INBOX',
 			useImapForSmtp: section === 'sender' ? values.useImapForSmtp === true : old?.useImapForSmtp ?? true,
 			smtpHost: section === 'sender' ? text(values.smtpHost) : old?.smtpHost ?? null,
 			smtpPort: section === 'sender' ? parseOptionalPort(values.smtpPort) : old?.smtpPort ?? null,
 			smtpSecurity: section === 'sender' ? normalizeMailSecurity(values.smtpSecurity, 'starttls') : old?.smtpSecurity ?? 'starttls',
 			smtpUsername: section === 'sender' ? text(values.smtpUsername) : old?.smtpUsername ?? null,
-			smtpPassword: section === 'sender' && typeof values.smtpPassword === 'string' ? values.smtpPassword || null : undefined,
+			smtpPassword: section === 'sender' ? mobileSecret(values, 'smtpPassword', 'clearSmtpPassword') : undefined,
 			smtpFrom: section === 'sender' ? text(values.smtpFrom) : old?.smtpFrom ?? null,
 			aiEnabled: section === 'parsing' ? values.aiEnabled === true : old?.aiEnabled ?? false,
 			aiBaseUrl: section === 'parsing' ? text(values.aiBaseUrl) : old?.aiBaseUrl ?? null,
 			aiModel: section === 'parsing' ? text(values.aiModel) : old?.aiModel ?? null,
-			aiToken: section === 'parsing' && typeof values.aiToken === 'string' ? values.aiToken || null : undefined,
+			aiToken: section === 'parsing' ? mobileSecret(values, 'aiToken', 'clearAiToken') : undefined,
 			aiTokenUrl: section === 'parsing' ? text(values.aiTokenUrl) : old?.aiTokenUrl ?? null,
 			aiClientId: section === 'parsing' ? text(values.aiClientId) : old?.aiClientId ?? null,
-			aiClientSecret: section === 'parsing' && typeof values.aiClientSecret === 'string' ? values.aiClientSecret || null : undefined,
+			aiClientSecret: section === 'parsing' ? mobileSecret(values, 'aiClientSecret', 'clearAiClientSecret') : undefined,
 			aiScope: section === 'parsing' ? text(values.aiScope) : old?.aiScope ?? null
 		};
-		if (patch.enabled && (!patch.imapHost || !patch.imapUsername || (!old?.imapPasswordSet && patch.imapPassword === undefined))) throw new Error('IMAP host, username, and password are required');
+		const imapPasswordPresent = patch.imapPassword === undefined ? !!old?.imapPasswordSet : !!patch.imapPassword;
+		if (patch.enabled && (!patch.imapHost || !patch.imapUsername || !imapPasswordPresent)) throw new Error('IMAP host, username, and password are required');
 		if (patch.aiEnabled && (!patch.aiBaseUrl || !patch.aiModel)) throw new Error('AI base URL and model are required');
 		const mode = String(values.aiAuthMode ?? (patch.aiTokenUrl ? 'oauth' : 'token'));
 		if (section === 'parsing' && mode !== 'token' && mode !== 'oauth') throw new Error('Invalid parsing authentication method');
-		if (section === 'parsing' && patch.aiEnabled && mode === 'token' && !old?.aiTokenSet && !patch.aiToken) throw new Error('API/subscription key is required');
-		if (section === 'parsing' && patch.aiEnabled && mode === 'oauth' && (!patch.aiTokenUrl || !patch.aiClientId || (!old?.aiClientSecretSet && !patch.aiClientSecret))) throw new Error('OAuth requires token URL, client ID, and client secret');
+		const aiTokenPresent = patch.aiToken === undefined ? !!old?.aiTokenSet : !!patch.aiToken;
+		const aiClientSecretPresent = patch.aiClientSecret === undefined ? !!old?.aiClientSecretSet : !!patch.aiClientSecret;
+		if (section === 'parsing' && patch.aiEnabled && mode === 'token' && !aiTokenPresent) throw new Error('API/subscription key is required');
+		if (section === 'parsing' && patch.aiEnabled && mode === 'oauth' && (!patch.aiTokenUrl || !patch.aiClientId || !aiClientSecretPresent)) throw new Error('OAuth requires token URL, client ID, and client secret');
 		const config = saveEmailProcessingConfig(user.id, patch);
 		logAudit(user.id, 'email_processing_update', 'user', user.id, { section });
 		return json({ config });

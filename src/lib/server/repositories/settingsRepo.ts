@@ -457,7 +457,14 @@ export function updateSettings(patch: SettingsPatch): void {
 			? repairPatch.email_processing_config
 			: current.email_processing_config;
 		const email = storedEmail ? JSON.parse(storedEmail as string) : {};
-		kitPatch.email_processing_config = JSON.stringify({ ...EMAIL_DEFAULTS, ...email, ...emailPatch });
+		const currentEmail = { ...EMAIL_DEFAULTS, ...email };
+		const nextEmail = { ...currentEmail, ...emailPatch };
+		if (emailPatch.globalImapLastUid === undefined && (
+			(currentEmail.globalImapHost ?? null) !== (nextEmail.globalImapHost ?? null) ||
+			(currentEmail.globalImapUsername ?? null) !== (nextEmail.globalImapUsername ?? null) ||
+			(currentEmail.globalImapMailbox || 'INBOX') !== (nextEmail.globalImapMailbox || 'INBOX')
+		)) nextEmail.globalImapLastUid = null;
+		kitPatch.email_processing_config = JSON.stringify(nextEmail);
 	}
 
 	const updatePatch = { ...repairPatch, ...kitPatch };

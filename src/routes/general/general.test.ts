@@ -632,6 +632,49 @@ test('saveEmail clears the stored IMAP password and port', async () => {
 	expect(getSettings()).toMatchObject({ globalImapPassword: null, globalImapPort: null });
 });
 
+test.each([
+	{ globalImapHost: 'other.example.com' },
+	{ globalImapUsername: 'other@example.com' },
+	{ globalImapMailbox: 'Travel' }
+])('global IMAP cursor resets when the inbox changes (%j)', (change) => {
+	updateSettings({
+		globalImapHost: 'imap.example.com', globalImapUsername: 'mail@example.com',
+		globalImapMailbox: 'INBOX', globalImapLastUid: 45000
+	});
+	updateSettings(change);
+	expect(getSettings().globalImapLastUid).toBeNull();
+});
+
+test('global IMAP saves preserve the cursor for connection and enabled changes', async () => {
+	const inbox = {
+		globalImapHost: 'imap.example.com', globalImapUsername: 'mail@example.com',
+		globalImapMailbox: 'Travel'
+	};
+	updateSettings({ ...inbox, globalImapEnabled: true, globalImapLastUid: 45000 });
+	for (const patch of [{ globalImapPassword: 'new-password' }, { globalImapPort: 1993 },
+		{ globalImapSecurity: 'starttls' as const }, { globalImapEnabled: false }]) {
+		updateSettings(patch);
+		expect(getSettings().globalImapLastUid).toBe(45000);
+	}
+	const event = adminSettingsEvent({ section: 'inbound', ...inbox, globalImapEnabled: 'on', globalImapPassword: 'replacement' });
+	await expect(actions.saveEmail(event as any)).rejects.toMatchObject({ status: 303 });
+	expect(getSettings().globalImapLastUid).toBe(45000);
+
+	const changed = {
+		...event,
+		request: new Request(event.url, {
+			method: 'POST',
+			body: new URLSearchParams({
+				section: 'inbound', ...inbox, globalImapEnabled: 'on', globalImapMailbox: 'INBOX'
+			})
+		})
+	};
+	await expect(actions.saveEmail(changed as any)).rejects.toMatchObject({ status: 303 });
+	expect(getSettings().globalImapLastUid).toBeNull();
+	updateSettings({ globalImapMailbox: 'Travel', globalImapLastUid: 3 });
+	expect(getSettings().globalImapLastUid).toBe(3);
+});
+
 test('tile config and CSP expand every subdomain placeholder across a–d', () => {
 	const u = makeUser('tile-template@x.c');
 	saveAdminSettings(Number(u.id), {

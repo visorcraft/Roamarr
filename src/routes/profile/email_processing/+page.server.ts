@@ -5,11 +5,15 @@ import { logAudit } from '$lib/server/audit';
 import { sendMail } from '$lib/server/notify';
 import { checkRateLimit } from '$lib/server/rateLimit';
 import {
+	deleteEmailIngestion,
 	getEmailProcessingConfig,
+	listRecentEmailIngestions,
 	parseMailSecurityStrict,
 	parseOptionalPort,
 	pollUserInbox,
-	saveEmailProcessingConfig
+	safeAiErrorMessage,
+	saveEmailProcessingConfig,
+	testUserAiParser
 } from '$lib/server/emailProcessing';
 import type { PageServerLoad } from './$types';
 import { getSettings } from '$lib/server/settings';
@@ -21,10 +25,11 @@ const secret = (form: FormData, name: string, clearName: string) =>
 export const load: PageServerLoad = ({ locals }) => {
 	const user = requireUser(locals);
 	const settings = getSettings();
-	return { config: getEmailProcessingConfig(user.id), allowUserImap: settings.allowUserImap, allowUserSmtp: settings.allowUserSmtp, allowUserParsingProviders: settings.allowUserParsingProviders };
+	return { config: getEmailProcessingConfig(user.id), ingestions: listRecentEmailIngestions(user.id, 25),
+		allowUserImap: settings.allowUserImap, allowUserSmtp: settings.allowUserSmtp, allowUserParsingProviders: settings.allowUserParsingProviders };
 };
 
-export const actions: Actions = {
+export const actions = {
 	save: async ({ request, locals, cookies }) => {
 		const user = requireUser(locals);
 		const form = await request.formData();
@@ -41,9 +46,11 @@ export const actions: Actions = {
 			const aiEnabled = editAi ? form.get('aiEnabled') === 'on' : existing?.aiEnabled ?? false;
 			const aiAuthMode = String(form.get('aiAuthMode') || (existing?.aiTokenUrl || existing?.aiClientId ? 'oauth' : 'token'));
 			if (aiAuthMode !== 'token' && aiAuthMode !== 'oauth') throw new Error('Invalid parsing authentication method');
-			const imapHost = editImap ? text(form, 'imapHost') : existing?.imapHost ?? null;
-			const imapUsername = editImap ? text(form, 'imapUsername') : existing?.imapUsername ?? null;
-			if (editImap && enabled && (!imapHost || !imapUsername)) throw new Error('IMAP host and username are required');
+			const imapHost = editImap && form.has('imapHost') ? text(form, 'imapHost') : existing?.imapHost ?? null;
+			const imapUsername = editImap && form.has('imapUsername') ? text(form, 'imapUsername') : existing?.imapUsername ?? null;
+			const imapPassword = editImap ? secret(form, 'imapPassword', 'clearImapPassword') : undefined;
+			const imapPasswordPresent = imapPassword === undefined ? !!existing?.imapPasswordSet : !!imapPassword;
+			if (editImap && enabled && (!imapHost || !imapUsername || !imapPasswordPresent)) throw new Error('IMAP host, username, and password are required');
 			if (editAi && aiEnabled && (!text(form, 'aiBaseUrl') || !text(form, 'aiModel'))) throw new Error('AI base URL and model are required');
 			const aiToken = editAi ? secret(form, 'aiToken', 'clearAiToken') : undefined;
 			const aiClientSecret = editAi ? secret(form, 'aiClientSecret', 'clearAiClientSecret') : undefined;
@@ -52,8 +59,8 @@ export const actions: Actions = {
 			if (editAi && aiEnabled && aiAuthMode === 'token' && !tokenPresent) throw new Error('API/subscription key is required');
 			if (editAi && aiEnabled && aiAuthMode === 'oauth' && (!text(form, 'aiTokenUrl') || !text(form, 'aiClientId') || !oauthSecretPresent)) throw new Error('OAuth requires token URL, client ID, and client secret');
 			saveEmailProcessingConfig(user.id, {
-				enabled, imapHost, imapPort: editImap ? parseOptionalPort(text(form, 'imapPort'), 'imapPort') : existing?.imapPort ?? null, imapSecurity: editImap ? parseMailSecurityStrict(form.get('imapSecurity'), 'ssl/tls') : existing?.imapSecurity ?? 'ssl/tls',
-				imapUsername, imapPassword: editImap ? secret(form, 'imapPassword', 'clearImapPassword') : undefined, imapMailbox: editImap ? text(form, 'imapMailbox') || 'INBOX' : existing?.imapMailbox ?? 'INBOX',
+				enabled, imapHost, imapPort: editImap && form.has('imapPort') ? parseOptionalPort(text(form, 'imapPort'), 'imapPort') : existing?.imapPort ?? null, imapSecurity: editImap && form.has('imapSecurity') ? parseMailSecurityStrict(form.get('imapSecurity'), 'ssl/tls') : existing?.imapSecurity ?? 'ssl/tls',
+				imapUsername, imapPassword, imapMailbox: editImap && form.has('imapMailbox') ? text(form, 'imapMailbox') || 'INBOX' : existing?.imapMailbox ?? 'INBOX',
 				useImapForSmtp, smtpHost: editSmtp ? text(form, 'smtpHost') : existing?.smtpHost ?? null, smtpPort: editSmtp ? parseOptionalPort(text(form, 'smtpPort'), 'smtpPort') : existing?.smtpPort ?? null,
 				smtpSecurity: editSmtp ? parseMailSecurityStrict(form.get('smtpSecurity'), 'starttls') : existing?.smtpSecurity ?? 'starttls', smtpUsername: editSmtp ? text(form, 'smtpUsername') : existing?.smtpUsername ?? null,
 				smtpPassword: editSmtp ? secret(form, 'smtpPassword', 'clearSmtpPassword') : undefined, smtpFrom: editSmtp ? text(form, 'smtpFrom') || existing?.imapUsername || null : existing?.smtpFrom ?? null,
@@ -65,6 +72,27 @@ export const actions: Actions = {
 			setFlash(cookies, 'Email settings saved.');
 		} catch (error) { return fail(400, { error: error instanceof Error ? error.message : 'Invalid settings' }); }
 		throw redirect(303, section === 'parsing' ? '/profile/email_parsing' : section === 'sender' ? '/profile/email_sender' : '/profile/email_processing');
+	},
+	deleteIngestion: async ({ locals, request, cookies }) => {
+		const user = requireUser(locals);
+		const rawId = (await request.formData()).get('id');
+		const id = typeof rawId === 'string' && /^\d+$/.test(rawId) ? Number(rawId) : NaN;
+		if (!Number.isSafeInteger(id) || id < 1) return fail(400, { error: 'Invalid email record ID' });
+		if (!deleteEmailIngestion(user.id, id)) return fail(404, { error: 'Email record not found' });
+		setFlash(cookies, 'Email record removed.');
+		throw redirect(303, '/profile/email_processing');
+	},
+	testParser: async ({ locals, getClientAddress }) => {
+		const user = requireUser(locals);
+		if (!getSettings().allowUserParsingProviders) return fail(403, { error: 'Per-user parsing providers are disabled by the administrator.' });
+		const limit = checkRateLimit(getClientAddress(), 'profile_email_processing_test_parser');
+		if (!limit.allowed) return fail(429, { error: 'Too many attempts. Try again later.', retryAfter: limit.retryAfter });
+		try {
+			const result = await testUserAiParser(user.id);
+			return { parserTest: { ok: true as const, result } };
+		} catch (error) {
+			return fail(400, { parserTest: { ok: false as const, error: safeAiErrorMessage(error) } });
+		}
 	},
 	pollNow: async ({ locals, cookies, getClientAddress }) => {
 		const user = requireUser(locals);
@@ -87,4 +115,4 @@ export const actions: Actions = {
 		} catch (error) { return fail(400, { error: error instanceof Error ? error.message : 'Test email failed' }); }
 		throw redirect(303, '/profile/email_sender');
 	}
-};
+} satisfies Actions;

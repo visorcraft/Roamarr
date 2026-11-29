@@ -1,13 +1,41 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { html } from 'gridjs';
 	import { goto } from '$app/navigation';
 	import GridTable, { type FetchOpts } from '$lib/components/GridTable.svelte';
+	import Modal from '$lib/components/Modal.svelte';
+	import TextField from '$lib/components/TextField.svelte';
 	import { buildTableQuery } from '$lib/tableParams';
 	import { escapeHtml } from '$lib/escapeHtml';
 	import { useDateFormat } from '$lib/dateFormatContext.svelte';
 
 	let grid: any = $state();
 	let deleteError: string | null = $state(null);
+	let statusNotice: string | null = $state(null);
+	let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+	let balanceOpen = $state(false);
+	let editingRow = $state<Record<string, unknown> | null>(null);
+	let balanceInput = $state('');
+	let balanceError = $state('');
+	let balanceSaving = $state(false);
+
+	function clearNoticeTimer() {
+		if (noticeTimer !== undefined) {
+			clearTimeout(noticeTimer);
+			noticeTimer = undefined;
+		}
+	}
+
+	function showStatusNotice(message: string) {
+		clearNoticeTimer();
+		statusNotice = message;
+		noticeTimer = setTimeout(() => {
+			noticeTimer = undefined;
+			statusNotice = null;
+		}, 4000);
+	}
+
+	onDestroy(clearNoticeTimer);
 
 	const { formatDateTime } = useDateFormat();
 
@@ -80,6 +108,8 @@
 	}
 
 	const actions = [
+		{ id: 'copyMembershipNumber', label: 'Copy membership number' },
+		{ id: 'updateBalance', label: 'Update balance' },
 		{ id: 'edit', label: 'Edit' },
 		{
 			id: 'delete',
@@ -101,8 +131,32 @@
 
 	async function handleAction(e: Event) {
 		deleteError = null;
+		statusNotice = null;
+		clearNoticeTimer();
 		const { action, row } = (e as CustomEvent<{ action: string; row: Record<string, unknown> }>).detail;
-		if (action === 'edit') {
+		if (action === 'copyMembershipNumber') {
+			const membershipNumber = typeof row.membershipNumber === 'string' ? row.membershipNumber.trim() : '';
+			if (!membershipNumber) {
+				deleteError = 'No membership number saved for this program.';
+				return;
+			}
+			try {
+				if (!navigator.clipboard?.writeText) {
+					deleteError = 'Could not copy membership number to clipboard.';
+					return;
+				}
+				await navigator.clipboard.writeText(membershipNumber);
+				showStatusNotice('Membership number copied.');
+			} catch {
+				deleteError = 'Could not copy membership number to clipboard.';
+			}
+		} else if (action === 'updateBalance') {
+			editingRow = row;
+			balanceInput = row.balance == null ? '' : String(row.balance);
+			balanceError = '';
+			balanceSaving = false;
+			balanceOpen = true;
+		} else if (action === 'edit') {
 			goto(`/profile/loyalty/${row.id}/edit`);
 		} else if (action === 'delete') {
 			const res = await fetch(`/api/loyalty/${row.id}`, { method: 'DELETE' });
@@ -112,6 +166,41 @@
 				const body = await res.json().catch(() => ({ error: 'Delete failed.' }));
 				deleteError = body.error ?? 'Delete failed.';
 			}
+		}
+	}
+
+	async function saveBalance(event: SubmitEvent) {
+		event.preventDefault();
+		if (!editingRow || balanceSaving) return;
+		const trimmed = balanceInput.trim();
+		const parsed = Number(trimmed);
+		if (!trimmed || !Number.isInteger(parsed) || parsed < 0) {
+			balanceError = 'Balance must be a non-negative integer.';
+			return;
+		}
+		balanceSaving = true;
+		balanceError = '';
+		try {
+			const res = await fetch(`/api/loyalty/${editingRow.id}`, {
+				method: 'PATCH',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ balance: parsed })
+			});
+			if (res.ok) {
+				balanceOpen = false;
+				grid?.reload();
+				showStatusNotice('Balance updated.');
+				return;
+			}
+			const body = (await res.json().catch(() => ({}))) as {
+				error?: string;
+				errors?: { balance?: string };
+			};
+			balanceError = body.errors?.balance ?? body.error ?? 'Failed to update balance.';
+		} catch {
+			balanceError = 'Failed to update balance.';
+		} finally {
+			balanceSaving = false;
 		}
 	}
 </script>
@@ -124,6 +213,7 @@
 </header>
 
 <section class="card mt-8 p-5 sm:p-6">
+	{#if statusNotice}<div class="notice notice-success mb-4" role="status">{statusNotice}</div>{/if}
 	{#if deleteError}
 		<div class="notice notice-error mb-4">
 			{deleteError}
@@ -140,3 +230,41 @@
 		onaction={handleAction}
 	/>
 </section>
+
+<Modal
+	bind:open={balanceOpen}
+	title={`Update balance — ${editingRow?.programName ?? ''}`}
+	onclose={() => {
+		balanceError = '';
+	}}
+>
+	<form id="loyalty-balance-form" onsubmit={saveBalance}>
+		<TextField
+			name="balance"
+			label="Balance"
+			type="number"
+			min="0"
+			step="1"
+			inputmode="numeric"
+			required
+			value={balanceInput}
+			oninput={(event: Event) => {
+				balanceInput = (event.currentTarget as HTMLInputElement).value;
+			}}
+			errors={balanceError ? { balance: balanceError } : {}}
+			disabled={balanceSaving}
+		/>
+	</form>
+	{#snippet actions()}
+		<button type="button" class="btn btn-ghost" onclick={() => (balanceOpen = false)}>Cancel</button>
+		<button
+			type="submit"
+			class="btn btn-primary"
+			form="loyalty-balance-form"
+			disabled={balanceSaving}
+			class:btn-loading={balanceSaving}
+		>
+			Save balance
+		</button>
+	{/snippet}
+</Modal>

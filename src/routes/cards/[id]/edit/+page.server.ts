@@ -46,6 +46,9 @@ export const actions: Actions = {
 		const network = v.enumValue(f.get('network'), allowedNetworks, 'network');
 		const last4Raw = v.optionalString(f.get('last4'), 'last4');
 		const notes = v.optionalString(f.get('notes'), 'notes', { max: 2000 });
+		if (last4Raw && !/^\d{4}$/.test(last4Raw)) {
+			v.addError('last4', 'last4 must be exactly 4 digits');
+		}
 		if (!v.ok()) {
 			return fail(400, {
 				error: v.failMessage(),
@@ -53,7 +56,7 @@ export const actions: Actions = {
 				values: {
 					nickname: String(f.get('nickname') || '').trim(),
 					network: String(f.get('network') || ''),
-					last4: String(f.get('last4') || ''),
+					last4: last4Raw && last4Raw.length <= 4 ? last4Raw : '',
 					notes: String(f.get('notes') || '').trim()
 				}
 			});

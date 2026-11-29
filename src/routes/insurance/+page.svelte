@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { html } from 'gridjs';
 	import { goto } from '$app/navigation';
 	import GridTable, { type FetchOpts, type GridFilter } from '$lib/components/GridTable.svelte';
@@ -8,6 +9,26 @@
 
 	let grid: any = $state();
 	let deleteError: string | null = $state(null);
+	let statusNotice: string | null = $state(null);
+	let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+
+	function clearNoticeTimer() {
+		if (noticeTimer !== undefined) {
+			clearTimeout(noticeTimer);
+			noticeTimer = undefined;
+		}
+	}
+
+	function showStatusNotice(message: string) {
+		clearNoticeTimer();
+		statusNotice = message;
+		noticeTimer = setTimeout(() => {
+			noticeTimer = undefined;
+			statusNotice = null;
+		}, 4000);
+	}
+
+	onDestroy(clearNoticeTimer);
 	const dateFilters: GridFilter[] = [
 		{ id: 'from', label: 'From', type: 'date' },
 		{ id: 'to', label: 'To', type: 'date' }
@@ -82,6 +103,7 @@
 	];
 
 	const actions = [
+		{ id: 'copyPolicyNumber', label: 'Copy policy number' },
 		{ id: 'edit', label: 'Edit' },
 		{
 			id: 'delete',
@@ -103,8 +125,26 @@
 
 	async function handleAction(e: Event) {
 		deleteError = null;
+		statusNotice = null;
+		clearNoticeTimer();
 		const { action, row } = (e as CustomEvent<{ action: string; row: Record<string, unknown> }>).detail;
-		if (action === 'edit') {
+		if (action === 'copyPolicyNumber') {
+			const policyNumber = typeof row.policyNumber === 'string' ? row.policyNumber.trim() : '';
+			if (!policyNumber) {
+				deleteError = 'No policy number saved for this policy.';
+				return;
+			}
+			try {
+				if (!navigator.clipboard?.writeText) {
+					deleteError = 'Could not copy policy number to clipboard.';
+					return;
+				}
+				await navigator.clipboard.writeText(policyNumber);
+				showStatusNotice('Policy number copied.');
+			} catch {
+				deleteError = 'Could not copy policy number to clipboard.';
+			}
+		} else if (action === 'edit') {
 			goto(`/insurance/${row.id}/edit`);
 		} else if (action === 'delete') {
 			const res = await fetch(`/api/insurance/${row.id}`, { method: 'DELETE' });
@@ -126,6 +166,7 @@
 </header>
 
 <section class="card mt-8 p-5 sm:p-6">
+	{#if statusNotice}<div class="notice notice-success mb-4" role="status">{statusNotice}</div>{/if}
 	{#if deleteError}
 		<div class="notice notice-error mb-4">
 			{deleteError}

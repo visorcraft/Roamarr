@@ -1,5 +1,8 @@
 import { test, expect, vi } from 'vitest';
-import type { KitDatabase } from '@visorcraft/mongreldb-kit';
+import { eq, KitDuplicateError, KitForeignKeyError, KitValidationError, type KitDatabase } from '@visorcraft/mongreldb-kit';
+import { encrypt, decrypt } from '$lib/server/crypto';
+import { resetRateLimit } from '$lib/server/rateLimit';
+import { makeTrip, makeUser, makeCompanion } from '../../../../tests/helpers';
 
 const ctx = vi.hoisted(() => ({ kit: null as unknown as KitDatabase }));
 vi.mock('$lib/server/db', async () => {
@@ -16,8 +19,13 @@ import {
 	optionalBigInt,
 	optionalNumber,
 	optionalFkNumber,
-	nullableText
+	nullableText,
+	kitReinsertWithId
 } from './kitHelpers';
+import { travelDocuments, insurancePolicies, tripDayNotes, cards } from '$lib/server/db/mongrelSchema';
+import { createCard } from './profileRepo';
+import { actions as createCardActions } from '../../../routes/cards/new/+page.server';
+import { actions as editCardActions } from '../../../routes/cards/[id]/edit/+page.server';
 
 test('getConstraintKit returns { db, schema } matching kit', () => {
 	const ck = getConstraintKit();
@@ -62,4 +70,315 @@ test('nullableText returns null for null/undefined and empty string', () => {
 	expect(nullableText(undefined)).toBeNull();
 	expect(nullableText('')).toBeNull();
 	expect(nullableText('hello')).toBe('hello');
+});
+
+function asRow(row: object): Record<string, unknown> {
+	return row as Record<string, unknown>;
+}
+
+test('kitReinsertWithId clears companion_id to SQL NULL and keeps the encrypted number', () => {
+	const user = makeUser(ctx.kit);
+	const trip = makeTrip(ctx.kit, user.id);
+	const companion = makeCompanion(ctx.kit, trip.id);
+	const plain = 'P1234567';
+	const inserted = ctx.kit
+		.insertInto(travelDocuments)
+		.values({
+			user_id: BigInt(user.id),
+			companion_id: BigInt(companion.id),
+			type: 'passport',
+			number: encrypt(plain)
+		})
+		.executeSync();
+
+	const updated = kitReinsertWithId(travelDocuments, asRow(inserted), { companion_id: null });
+	expect(updated.id).toBe(inserted.id);
+	expect(updated.companion_id).toBeNull();
+	expect(updated.number).toBe(inserted.number);
+	expect(decrypt(String(updated.number))).toBe(plain);
+
+	const stored = ctx.kit
+		.selectFrom(travelDocuments)
+		.where(eq(travelDocuments.id, inserted.id))
+		.executeSync()[0];
+	expect(stored?.id).toBe(inserted.id);
+	expect(stored?.companion_id).toBeNull();
+	expect(stored?.number).toBe(inserted.number);
+	expect(decrypt(stored!.number!)).toBe(plain);
+});
+
+test('kitReinsertWithId clears trip_id to SQL NULL and keeps the insurance policy id', () => {
+	const user = makeUser(ctx.kit);
+	const trip = makeTrip(ctx.kit, user.id);
+	const inserted = ctx.kit
+		.insertInto(insurancePolicies)
+		.values({
+			user_id: BigInt(user.id),
+			provider: 'Acme Cover',
+			trip_id: BigInt(trip.id)
+		})
+		.executeSync();
+
+	const updated = kitReinsertWithId(insurancePolicies, asRow(inserted), { trip_id: null });
+	expect(updated.id).toBe(inserted.id);
+	expect(updated.trip_id).toBeNull();
+
+	const stored = ctx.kit
+		.selectFrom(insurancePolicies)
+		.where(eq(insurancePolicies.id, inserted.id))
+		.executeSync()[0];
+	expect(stored?.id).toBe(inserted.id);
+	expect(stored?.trip_id).toBeNull();
+	expect(stored?.provider).toBe('Acme Cover');
+});
+
+test('kitReinsertWithId keeps the trip_day_notes unique guard when clearing icon', () => {
+	const user = makeUser(ctx.kit);
+	const trip = makeTrip(ctx.kit, user.id);
+	const inserted = ctx.kit
+		.insertInto(tripDayNotes)
+		.values({
+			trip_id: BigInt(trip.id),
+			date: '2026-08-01',
+			icon: 'star',
+			body: 'Keep the guard'
+		})
+		.executeSync();
+
+	const updated = kitReinsertWithId(tripDayNotes, asRow(inserted), { icon: null });
+	expect(updated.id).toBe(inserted.id);
+	expect(updated.icon).toBeNull();
+	expect(updated.trip_id).toBe(inserted.trip_id);
+	expect(updated.date).toBe('2026-08-01');
+
+	const stored = ctx.kit
+		.selectFrom(tripDayNotes)
+		.where(eq(tripDayNotes.id, inserted.id))
+		.executeSync()[0];
+	expect(stored?.icon).toBeNull();
+
+	expect(() =>
+		ctx.kit
+			.insertInto(tripDayNotes)
+			.values({
+				trip_id: BigInt(trip.id),
+				date: '2026-08-01',
+				body: 'Duplicate day'
+			})
+			.executeSync()
+	).toThrow(KitDuplicateError);
+});
+
+test('kitReinsertWithId leaves the travel document intact when a constraint fails', () => {
+	const user = makeUser(ctx.kit);
+	const trip = makeTrip(ctx.kit, user.id);
+	const companion = makeCompanion(ctx.kit, trip.id);
+	const plain = 'ZZ998877';
+	const inserted = ctx.kit
+		.insertInto(travelDocuments)
+		.values({
+			user_id: BigInt(user.id),
+			companion_id: BigInt(companion.id),
+			type: 'passport',
+			number: encrypt(plain)
+		})
+		.executeSync();
+
+	expect(() =>
+		kitReinsertWithId(travelDocuments, asRow(inserted), { companion_id: 999_999n })
+	).toThrow(KitForeignKeyError);
+	expect(() => kitReinsertWithId(travelDocuments, asRow(inserted), { type: null })).toThrow(
+		KitValidationError
+	);
+
+	const stored = ctx.kit
+		.selectFrom(travelDocuments)
+		.where(eq(travelDocuments.id, inserted.id))
+		.executeSync()[0];
+	expect(stored?.id).toBe(inserted.id);
+	expect(stored?.companion_id).toBe(BigInt(companion.id));
+	expect(stored?.type).toBe('passport');
+	expect(stored?.number).toBe(inserted.number);
+	expect(decrypt(stored!.number!)).toBe(plain);
+});
+
+test('kitReinsertWithId rolls back when put throws after delete is staged', () => {
+	const user = makeUser(ctx.kit);
+	const trip = makeTrip(ctx.kit, user.id);
+	const companion = makeCompanion(ctx.kit, trip.id);
+	const plain = 'AB123456';
+	const inserted = ctx.kit
+		.insertInto(travelDocuments)
+		.values({
+			user_id: BigInt(user.id),
+			companion_id: BigInt(companion.id),
+			type: 'passport',
+			number: encrypt(plain)
+		})
+		.executeSync();
+
+	const native = ctx.kit.nativeDb;
+	const originalBegin = native.begin.bind(native);
+	let deletedTravelDoc = false;
+	(native as { begin: typeof native.begin }).begin = () => {
+		const txn = originalBegin();
+		const originalDelete = txn.delete.bind(txn);
+		const originalPut = txn.put.bind(txn);
+		txn.delete = (table, rowId) => {
+			if (table === 'travel_documents') deletedTravelDoc = true;
+			originalDelete(table, rowId);
+		};
+		txn.put = (table, cells) => {
+			if (deletedTravelDoc && table === 'travel_documents') {
+				throw new Error('simulated put failure');
+			}
+			return originalPut(table, cells);
+		};
+		return txn;
+	};
+
+	try {
+		expect(() =>
+			kitReinsertWithId(travelDocuments, asRow(inserted), { companion_id: null })
+		).toThrow('simulated put failure');
+		expect(deletedTravelDoc).toBe(true);
+	} finally {
+		(native as { begin: typeof native.begin }).begin = originalBegin;
+	}
+
+	const stored = ctx.kit
+		.selectFrom(travelDocuments)
+		.where(eq(travelDocuments.id, inserted.id))
+		.executeSync()[0];
+	expect(stored).toBeTruthy();
+	expect(stored!.companion_id).toBe(BigInt(companion.id));
+	expect(stored!.number).toBe(inserted.number);
+	expect(decrypt(stored!.number!)).toBe(plain);
+});
+
+const BAD_LAST4 = ['12', 'abcd', '12345', '4111111111111234'] as const;
+
+function cardForm(fields: Record<string, string>) {
+	const form = new FormData();
+	for (const [key, value] of Object.entries(fields)) form.set(key, value);
+	return form;
+}
+
+function cardEvent(
+	user: { id: number },
+	body: FormData,
+	params: Record<string, string> = {},
+	clientAddress = '127.0.0.1'
+) {
+	return {
+		locals: { user } as App.Locals,
+		params,
+		request: { formData: async () => body } as Request,
+		getClientAddress: () => clientAddress
+	} as any;
+}
+
+test('card create rejects a last4 that is not exactly 4 digits and does not store it', async () => {
+	resetRateLimit();
+	const user = makeUser(ctx.kit);
+	for (const last4 of BAD_LAST4) {
+		const result = (await createCardActions.create(
+			cardEvent(
+				user,
+				cardForm({ nickname: 'Sapphire', network: 'visa', last4 }),
+				{},
+				'10.1.0.1'
+			)
+		)) as {
+			status: number;
+			data: { errors: Record<string, string>; values: { last4: string } };
+		};
+		expect(result.status).toBe(400);
+		expect(result.data.errors.last4).toBe('last4 must be exactly 4 digits');
+		expect(result.data.values.last4).toBe(last4.length <= 4 ? last4 : '');
+		expect(result.data.values.last4).not.toBe('4111111111111234');
+	}
+	const rows = ctx.kit.selectFrom(cards).where(eq(cards.user_id, BigInt(user.id))).executeSync();
+	expect(rows).toHaveLength(0);
+});
+
+test('card create stores null for a blank last4 and keeps an exact 4-digit last4', async () => {
+	resetRateLimit();
+	const user = makeUser(ctx.kit);
+	await expect(
+		createCardActions.create(
+			cardEvent(user, cardForm({ nickname: 'Blank', network: 'visa', last4: '' }), {}, '10.1.0.2')
+		)
+	).rejects.toEqual(expect.objectContaining({ status: 303 }));
+	await expect(
+		createCardActions.create(
+			cardEvent(user, cardForm({ nickname: 'Four', network: 'visa', last4: '1234' }), {}, '10.1.0.2')
+		)
+	).rejects.toEqual(expect.objectContaining({ status: 303 }));
+
+	const rows = ctx.kit
+		.selectFrom(cards)
+		.where(eq(cards.user_id, BigInt(user.id)))
+		.executeSync()
+		.sort((a, b) => Number(a.id) - Number(b.id));
+	expect(rows).toHaveLength(2);
+	expect(rows[0]?.last4).toBeNull();
+	expect(rows[1]?.last4).toBe('1234');
+});
+
+test('card edit rejects a last4 that is not exactly 4 digits and does not change the card', async () => {
+	resetRateLimit();
+	const user = makeUser(ctx.kit);
+	const card = createCard(user.id, { nickname: 'Old', network: 'visa', last4: '9999' });
+	for (const last4 of BAD_LAST4) {
+		const result = (await editCardActions.updateCard(
+			cardEvent(
+				user,
+				cardForm({ nickname: 'Old', network: 'visa', last4 }),
+				{ id: String(card.id) },
+				'10.1.0.3'
+			)
+		)) as {
+			status: number;
+			data: { errors: Record<string, string>; values: { last4: string } };
+		};
+		expect(result.status).toBe(400);
+		expect(result.data.errors.last4).toBe('last4 must be exactly 4 digits');
+		expect(result.data.values.last4).toBe(last4.length <= 4 ? last4 : '');
+		const stored = ctx.kit.selectFrom(cards).where(eq(cards.id, BigInt(card.id))).executeSync()[0];
+		expect(stored?.last4).toBe('9999');
+		expect(stored?.nickname).toBe('Old');
+	}
+});
+
+test('card edit stores null for a blank last4 and keeps an exact 4-digit last4', async () => {
+	resetRateLimit();
+	const user = makeUser(ctx.kit);
+	const card = createCard(user.id, { nickname: 'Edit', network: 'mc', last4: '9999' });
+	await expect(
+		editCardActions.updateCard(
+			cardEvent(
+				user,
+				cardForm({ nickname: 'Edit', network: 'mc', last4: '' }),
+				{ id: String(card.id) },
+				'10.1.0.4'
+			)
+		)
+	).rejects.toEqual(expect.objectContaining({ status: 303 }));
+	let stored = ctx.kit.selectFrom(cards).where(eq(cards.id, BigInt(card.id))).executeSync()[0];
+	expect(stored?.last4).toBeNull();
+
+	await expect(
+		editCardActions.updateCard(
+			cardEvent(
+				user,
+				cardForm({ nickname: 'Edit', network: 'mc', last4: '1234' }),
+				{ id: String(card.id) },
+				'10.1.0.4'
+			)
+		)
+	).rejects.toEqual(expect.objectContaining({ status: 303 }));
+	stored = ctx.kit.selectFrom(cards).where(eq(cards.id, BigInt(card.id))).executeSync()[0];
+	expect(stored?.last4).toBe('1234');
+	expect(stored?.nickname).toBe('Edit');
 });

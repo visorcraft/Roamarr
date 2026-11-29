@@ -14,13 +14,22 @@ function recordTransportUse(sessionId: string, now: number = Date.now()) {
 	transportLastUsed.set(sessionId, now);
 }
 
+function evictTransport(sessionId: string): void {
+	const entry = transports.get(sessionId);
+	// Drop map entries before close so an onclose callback cannot re-enter.
+	transports.delete(sessionId);
+	transportLastUsed.delete(sessionId);
+	try {
+		void Promise.resolve(entry?.transport.close?.()).catch(() => {});
+	} catch {
+		// close() may throw synchronously; the session is already gone.
+	}
+}
+
 export function pruneStaleTransports(now: number = Date.now()): void {
 	const cutoff = now - MCP_SESSION_TTL_MS;
 	for (const [sessionId, lastUsed] of transportLastUsed) {
-		if (lastUsed < cutoff) {
-			transports.delete(sessionId);
-			transportLastUsed.delete(sessionId);
-		}
+		if (lastUsed < cutoff) evictTransport(sessionId);
 	}
 }
 
@@ -36,8 +45,7 @@ export function registerTransport(
 	while (transports.size >= MAX_MCP_SESSIONS) {
 		const oldest = transportLastUsed.keys().next().value;
 		if (!oldest) break;
-		transports.delete(oldest);
-		transportLastUsed.delete(oldest);
+		evictTransport(oldest);
 	}
 	transports.set(sessionId, { transport, owner });
 	recordTransportUse(sessionId, now);

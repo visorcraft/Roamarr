@@ -6,7 +6,9 @@ import {
 	ReadResourceRequestSchema,
 	ListResourceTemplatesRequestSchema
 } from '@modelcontextprotocol/sdk/types.js';
+import { DateTime } from 'luxon';
 import type { Scope } from './oauth';
+import { todayForUser } from './tripLifecycle';
 import * as tripsRepo from './repositories/tripsRepo';
 import { listVisited } from './visitedPlaces';
 import { viewChecklist } from './tripChecklists';
@@ -94,7 +96,7 @@ export const MCP_PROMPTS: readonly PromptEntry[] = [
 				.listViewableTripIdsForUser(userId)
 				.map((id) => tripsRepo.getTripById(id))
 				.filter((t): t is NonNullable<typeof t> => t !== null);
-			const today = new Date().toISOString().slice(0, 10);
+			const today = todayForUser(userId);
 			const upcoming = all
 				.filter((t) => t.startDate && t.startDate >= today && !t.archived)
 				.slice(0, 5)
@@ -227,8 +229,8 @@ export const MCP_PROMPTS: readonly PromptEntry[] = [
 				const { getUserById } = await import('./repositories/usersRepo');
 				const user = getUserById(userId);
 				const leadDays = Number(user?.document_expiry_lead_days ?? 90);
-				const today = new Date().toISOString().slice(0, 10);
-				const cutoff = new Date(Date.now() + leadDays * 86400_000).toISOString().slice(0, 10);
+				const today = todayForUser(userId);
+				const cutoff = DateTime.fromISO(today, { zone: 'utc' }).plus({ days: leadDays }).toISODate()!;
 				const docs = listTravelDocuments(userId);
 				const expiringSoon = docs.filter((d) => d.expiresOn && d.expiresOn >= today && d.expiresOn <= cutoff);
 				const expired = docs.filter((d) => d.expiresOn && d.expiresOn < today);
@@ -330,8 +332,8 @@ export const MCP_PROMPTS: readonly PromptEntry[] = [
 		scope: 'travel-docs:read',
 		async build({ userId }) {
 			const { listTravelDocuments } = await import('./repositories/profileRepo');
-			const today = new Date().toISOString().slice(0, 10);
-			const cutoff = new Date(Date.now() + 90 * 86400_000).toISOString().slice(0, 10);
+			const today = todayForUser(userId);
+			const cutoff = DateTime.fromISO(today, { zone: 'utc' }).plus({ days: 90 }).toISODate()!;
 			const expiring = listTravelDocuments(userId).filter((d) => d.expiresOn && d.expiresOn >= today && d.expiresOn <= cutoff);
 			return textOut('Doc renewals', expiring.map(projectTravelDocument));
 		}
@@ -486,7 +488,7 @@ export function registerMcpPromptsAndResources(
 	const { userId, scopes, safeTripProjection } = ctx;
 
 	server.setRequestHandler(ListPromptsRequestSchema, async () => ({
-		prompts: MCP_PROMPTS.map((p) => ({
+		prompts: MCP_PROMPTS.filter((p) => hasScope(scopes, p.scope)).map((p) => ({
 			name: p.name,
 			description: p.description,
 			arguments: p.arguments

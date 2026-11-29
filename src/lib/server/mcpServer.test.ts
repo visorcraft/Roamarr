@@ -11,9 +11,10 @@ vi.mock('$lib/server/db', async () => {
 	return ctx;
 });
 
+import { appInfo } from '$lib/appInfo';
 import { createMcpServer } from './mcpServer';
 import { createApiKey, verifyApiKey } from './apiKeys';
-import type { Scope } from './oauth';
+import { ALL_SCOPES, type Scope } from './oauth';
 import * as tripsRepo from './repositories/tripsRepo';
 import * as tripsShared from '../../routes/trips/shared';
 import * as travelDataRepo from './repositories/travelDataRepo';
@@ -82,7 +83,7 @@ describe('mcpServer', () => {
 	});
 
 	test('lists the documented tools', async () => {
-		const { client } = await connect(userId, ['trips:read']);
+		const { client } = await connect(userId, ['trips:read', 'trips:write', 'places:write']);
 		const { tools } = await client.listTools();
 		const names = tools.map((t) => t.name);
 		expect(names).toContain('roamarr_trip_create');
@@ -1807,7 +1808,7 @@ describe('mcpServer', () => {
 		const trip = tripsRepo.createTrip(userId, { name: 'Trip' });
 		const { client } = await connect(userId, ['trips:write']);
 		const res: any = await client.callTool({ name: 'roamarr_trip_update', arguments: { tripId: trip.id, status: 'cancelled' } });
-		expect(res.isError).toBeFalsy();
+		expect(res.isError).toBe(true);
 		const text = res.content[0].text;
 		expect(text).toContain('status must be one of');
 		expect(text).not.toContain('cancelled');
@@ -4000,7 +4001,7 @@ describe('mcpServer', () => {
 		});
 
 		test('lists the saved places tools', async () => {
-			const { client } = await connect(userId, ['saved-places:read']);
+			const { client } = await connect(userId, ['saved-places:read', 'saved-places:write']);
 			const { tools } = await client.listTools();
 			const names = tools.map((t) => t.name);
 			expect(names).toContain('roamarr_saved_places_list');
@@ -4238,7 +4239,7 @@ describe('mcpServer', () => {
 		});
 
 		test('place category update schema requires only categoryId', async () => {
-			const { client } = await connect(userId, ['saved-places:read']);
+			const { client } = await connect(userId, ALL_SCOPES);
 			const { tools } = await client.listTools();
 			const update = tools.find((t) => t.name === 'roamarr_place_category_update');
 			expect(update?.inputSchema.required).toEqual(['categoryId']);
@@ -4393,7 +4394,7 @@ describe('mcpServer', () => {
 		});
 
 		test('lists the place links tools', async () => {
-			const { client } = await connect(userId, ['saved-places:read']);
+			const { client } = await connect(userId, ['saved-places:read', 'saved-places:write']);
 			const { tools } = await client.listTools();
 			const names = tools.map((t) => t.name);
 			expect(names).toContain('roamarr_place_links_list');
@@ -4801,7 +4802,7 @@ describe('mcpServer', () => {
 				.executeSync();
 
 		test('lists the day notes tools', async () => {
-			const { client } = await connect(userId, ['day-notes:read']);
+			const { client } = await connect(userId, ['day-notes:read', 'day-notes:write']);
 			const { tools } = await client.listTools();
 			const names = tools.map((t) => t.name);
 			expect(names).toContain('roamarr_trip_day_notes_list');
@@ -5081,7 +5082,7 @@ describe('mcpServer', () => {
 		}
 
 		test('lists the gallery tools', async () => {
-			const { client } = await connect(userId, ['gallery:read']);
+			const { client } = await connect(userId, ['gallery:read', 'gallery:write']);
 			const { tools } = await client.listTools();
 			const names = tools.map((t) => t.name);
 			expect(names).toContain('roamarr_gallery_list');
@@ -5376,7 +5377,7 @@ describe('mcpServer', () => {
 		}
 
 		test('lists the attachment tools', async () => {
-			const { client } = await connect(userId, ['trips:read']);
+			const { client } = await connect(userId, ALL_SCOPES);
 			const { tools } = await client.listTools();
 			const names = tools.map((t) => t.name);
 			expect(names).toHaveLength(144);
@@ -5867,14 +5868,21 @@ describe('mcpServer', () => {
 			for (let i = 0; i < 5; i++) makeTrip(ctx.kit, userId, { name: `Page trip ${i}` });
 			const { client } = await connect(userId, ['trips:read']);
 			const loadSpy = vi.spyOn(tripsShared, 'loadTripFor');
+			const getSpy = vi.spyOn(tripsRepo, 'getTripById');
+			const segmentSpy = vi.spyOn(segmentsRepo, 'listSegmentsForTrip');
 			try {
 				const res: any = await client.callTool({ name: 'roamarr_trip_list', arguments: { limit: 2 } });
 				expect(res.isError).toBeFalsy();
 				const data = JSON.parse(res.content[0].text);
 				expect(data.items).toHaveLength(2);
-				expect(loadSpy).toHaveBeenCalledTimes(2);
+				expect(loadSpy).toHaveBeenCalledTimes(0);
+				expect(segmentSpy).toHaveBeenCalledTimes(0);
+				expect(getSpy).toHaveBeenCalledTimes(2);
+				expect(getSpy.mock.calls.map((call) => call[0])).toEqual(data.items.map((t: { id: number }) => t.id));
 			} finally {
 				loadSpy.mockRestore();
+				getSpy.mockRestore();
+				segmentSpy.mockRestore();
 			}
 		});
 
@@ -6195,6 +6203,403 @@ describe('mcpServer', () => {
 				expect(String(badSeg.content?.[0]?.text ?? '')).toContain('startAt must be a string');
 			});
 		});
+	});
+});
+
+describe('W3-01 discovery, validation, and pagination', () => {
+	let userId: number;
+
+	beforeEach(() => {
+		ctx.kit.deleteFrom(trips).executeSync();
+		updateSettings({ allowMcpPii: false, allowUserSmtp: false });
+		userId = makeUser(ctx.kit).id;
+	});
+
+	test('tools/list, prompts/list, and server version follow the session', async () => {
+		const { client } = await connect(userId, ['trips:read']);
+		expect(client.getServerVersion()?.version).toBe(appInfo.version);
+		const readNames = (await client.listTools()).tools.map((t) => t.name);
+		expect(readNames).toContain('roamarr_trip_list');
+		expect(readNames).not.toContain('roamarr_trip_create');
+		expect(readNames).not.toContain('roamarr_packing_list_build');
+		const promptNames = (await client.listPrompts()).prompts.map((p) => p.name);
+		expect(promptNames).toContain('trip-summary');
+		expect(promptNames).not.toContain('places-visited');
+		expect(promptNames).not.toContain('doc-renewals');
+
+		const packingRead = (await connect(userId, ['packing:read'])).client;
+		const readPacking = (await packingRead.listTools()).tools.map((t) => t.name);
+		expect(readPacking).toContain('roamarr_packing_list_build');
+		expect(readPacking).not.toContain('roamarr_packing_item_add');
+
+		const packingWrite = (await connect(userId, ['packing:write'])).client;
+		const writePacking = (await packingWrite.listTools()).tools.map((t) => t.name);
+		expect(writePacking).toContain('roamarr_packing_list_build');
+		expect(writePacking).toContain('roamarr_packing_item_add');
+	});
+
+	test('profile_update rejects invalid profile fields and rearms when the schedule changes', async () => {
+		const { getUserById } = await import('./repositories/usersRepo');
+		const reminders = await import('./reminders');
+		const before = getUserById(userId)!;
+		const { client } = await connect(userId, ['profile-prefs:write']);
+		const unchanged = () => {
+			const row = getUserById(userId)!;
+			expect(row.timezone).toBe(before.timezone);
+			expect(row.default_currency).toBe(before.default_currency);
+			expect(row.theme_id).toBe(before.theme_id);
+			expect(row.display_name).toBe(before.display_name);
+		};
+		for (const args of [
+			{ timezone: 'Mars/Olympus' },
+			{ timezone: '' },
+			{ timezone: 5 },
+			{ defaultCurrency: 'us' },
+			{ defaultCurrency: 840 },
+			{ themeId: 'not-a-theme' },
+			{ themeId: 1 },
+			{ displayName: '   ' },
+			{ displayName: 7 },
+			{ displayName: 'x'.repeat(201) }
+		]) {
+			const res: any = await client.callTool({ name: 'roamarr_profile_update', arguments: args });
+			expect(res.isError, JSON.stringify(args)).toBe(true);
+			unchanged();
+		}
+
+		const rearm = vi.spyOn(reminders, 'rearmDocumentRemindersForUser');
+		try {
+			const ok: any = await client.callTool({
+				name: 'roamarr_profile_update',
+				arguments: { timezone: 'Pacific/Honolulu', defaultCurrency: 'eur', themeId: 'light', displayName: '  Ada  ' }
+			});
+			expect(ok.isError).toBeFalsy();
+			const after = getUserById(userId)!;
+			expect(after.timezone).toBe('Pacific/Honolulu');
+			expect(after.default_currency).toBe('EUR');
+			expect(after.theme_id).toBe('light');
+			expect(after.display_name).toBe('Ada');
+			expect(rearm).toHaveBeenCalledWith(userId);
+
+			rearm.mockClear();
+			const same: any = await client.callTool({
+				name: 'roamarr_profile_update',
+				arguments: { displayName: 'Ada Lovelace' }
+			});
+			expect(same.isError).toBeFalsy();
+			expect(rearm).not.toHaveBeenCalled();
+
+			rearm.mockClear();
+			const nextLead = Number(before.document_expiry_lead_days) === 30 ? 31 : 30;
+			const lead: any = await client.callTool({
+				name: 'roamarr_profile_update',
+				arguments: { documentExpiryLeadDays: nextLead }
+			});
+			expect(lead.isError).toBeFalsy();
+			expect(rearm).toHaveBeenCalledWith(userId);
+		} finally {
+			rearm.mockRestore();
+		}
+	});
+
+	test('user smtp set honors the admin gate and keeps a usable override', async () => {
+		const { getUserSmtpOverride, resolveSmtpTransport } = await import('./smtpConfig');
+		const { client } = await connect(userId, ['user-smtp:read', 'user-smtp:write']);
+		const blocked: any = await client.callTool({
+			name: 'roamarr_user_smtp_set',
+			arguments: { host: 'smtp.example', port: 587, fromAddress: 'a@b.c' }
+		});
+		expect(blocked.isError).toBe(true);
+		expect(blocked.content[0].text).toContain('disabled by the administrator');
+		expect(getUserSmtpOverride(userId)).toBeNull();
+
+		updateSettings({ allowUserSmtp: true });
+		try {
+			for (const args of [
+				{ port: 587, fromAddress: 'a@b.c' },
+				{ host: '   ', port: 587, fromAddress: 'a@b.c' },
+				{ host: 'smtp.example', port: 587, fromAddress: 'a@b.c\n' },
+				{ host: 'smtp.example', port: '587', fromAddress: 'a@b.c' },
+				{ host: 'smtp.example', port: true, fromAddress: 'a@b.c' },
+				{ host: 'smtp.example', port: 1.5, fromAddress: 'a@b.c' },
+				{ host: 'smtp.example', port: 0, fromAddress: 'a@b.c' },
+				{ host: 'smtp.example', port: 587, fromAddress: '' },
+				{ host: 'smtp.example', port: 587, fromAddress: 'a@b.c', security: 'tls' },
+				{ host: 'smtp.example', port: 587, fromAddress: 'a@b.c', enabled: 'yes' },
+				{ host: 'smtp.example', port: 587, fromAddress: 'a@b.c', username: 1 },
+				{ host: 'smtp.example', port: 587, fromAddress: 'a@b.c', password: 1 }
+			]) {
+				const res: any = await client.callTool({ name: 'roamarr_user_smtp_set', arguments: args });
+				expect(res.isError, JSON.stringify(args)).toBe(true);
+				expect(String(res.content[0].text)).not.toContain('undefined');
+				expect(getUserSmtpOverride(userId)).toBeNull();
+			}
+
+			const created: any = await client.callTool({
+				name: 'roamarr_user_smtp_set',
+				arguments: { host: ' smtp.example ', port: 587, fromAddress: 'a@b.c', password: 'secret' }
+			});
+			expect(created.isError).toBeFalsy();
+			expect(getUserSmtpOverride(userId)).toMatchObject({
+				enabled: true,
+				host: 'smtp.example',
+				username: null,
+				passwordSet: true,
+				fromAddress: 'a@b.c'
+			});
+			expect(resolveSmtpTransport(userId)?.source).toBe('user');
+			const got: any = await client.callTool({ name: 'roamarr_user_smtp_get', arguments: {} });
+			expect(JSON.parse(got.content[0].text)).toMatchObject({ configured: true, enabled: true, passwordSet: true });
+
+			const disabled: any = await client.callTool({
+				name: 'roamarr_user_smtp_set',
+				arguments: { host: 'smtp.example', port: 2525, fromAddress: 'a@b.c', enabled: false }
+			});
+			expect(disabled.isError).toBeFalsy();
+			expect(getUserSmtpOverride(userId)).toMatchObject({ enabled: false, port: 2525, passwordSet: true });
+
+			const preserved: any = await client.callTool({
+				name: 'roamarr_user_smtp_set',
+				arguments: { host: 'smtp.example', port: 2525, fromAddress: 'a@b.c' }
+			});
+			expect(preserved.isError).toBeFalsy();
+			expect(getUserSmtpOverride(userId)).toMatchObject({ enabled: false, passwordSet: true });
+		} finally {
+			updateSettings({ allowUserSmtp: false });
+		}
+	});
+
+	test('card_create rejects a missing network or a non-digit last4', async () => {
+		const { listCards } = await import('./repositories/profileRepo');
+		const { client } = await connect(userId, ['cards:write']);
+		for (const args of [
+			{ last4: '4242' },
+			{ network: 'undefined', last4: '4242' },
+			{ network: 'visa', last4: '424' },
+			{ network: 'visa', last4: 4242 },
+			{ network: 'visa', last4: '12ab' }
+		]) {
+			const res: any = await client.callTool({ name: 'roamarr_card_create', arguments: args });
+			expect(res.isError, JSON.stringify(args)).toBe(true);
+		}
+		expect(listCards(userId)).toHaveLength(0);
+		const ok: any = await client.callTool({
+			name: 'roamarr_card_create',
+			arguments: { network: 'visa', last4: '4242', label: ' Personal ' }
+		});
+		expect(ok.isError).toBeFalsy();
+		expect(listCards(userId)[0]).toMatchObject({ network: 'visa', last4: '4242', nickname: 'Personal' });
+	});
+
+	test('travel document tools validate input and keep expiry reminders in step', async () => {
+		const { getTravelDocumentById, listTravelDocuments, createTravelDocument } = await import('./repositories/profileRepo');
+		const { insertTripCompanion } = await import('./tripCompanions');
+		const { client } = await connect(userId, ['travel-docs:write']);
+		const badType: any = await client.callTool({
+			name: 'roamarr_travel_doc_create',
+			arguments: { type: 'library_card', expiresOn: '2030-01-01' }
+		});
+		expect(badType.isError).toBe(true);
+		const badDate: any = await client.callTool({
+			name: 'roamarr_travel_doc_create',
+			arguments: { type: 'passport', expiresOn: '2030-02-31' }
+		});
+		expect(badDate.isError).toBe(true);
+		expect(listTravelDocuments(userId)).toHaveLength(0);
+
+		const created: any = await client.callTool({
+			name: 'roamarr_travel_doc_create',
+			arguments: { type: 'passport', issuer: ' USA ', number: 'P1', expiresOn: '2030-01-15' }
+		});
+		expect(created.isError).toBeFalsy();
+		const createdId = JSON.parse(created.content[0].text).id as number;
+		expect(getReminderBySource('document_expiry', 'document', createdId)).toBeTruthy();
+
+		const trip = tripsRepo.createTrip(userId, { name: 'Docs' });
+		const companion = insertTripCompanion(userId, trip.id, { name: 'Spouse' });
+		const linked = createTravelDocument(userId, {
+			type: 'visa',
+			number: 'V1',
+			expiresOn: '2031-01-01',
+			notes: 'renew early',
+			companionId: companion.id
+		});
+		const updated: any = await client.callTool({
+			name: 'roamarr_travel_doc_update',
+			arguments: { docId: linked.id, expiresOn: '2032-05-01' }
+		});
+		expect(updated.isError).toBeFalsy();
+		expect(getTravelDocumentById(linked.id, userId)).toMatchObject({
+			expiresOn: '2032-05-01',
+			notes: 'renew early',
+			companionId: companion.id,
+			type: 'visa'
+		});
+		expect(getReminderBySource('document_expiry', 'document', linked.id)).toBeTruthy();
+
+		const badUpdate: any = await client.callTool({
+			name: 'roamarr_travel_doc_update',
+			arguments: { docId: linked.id, expiresOn: '05/01/2033' }
+		});
+		expect(badUpdate.isError).toBe(true);
+		expect(getTravelDocumentById(linked.id, userId)?.expiresOn).toBe('2032-05-01');
+
+		const cleared: any = await client.callTool({
+			name: 'roamarr_travel_doc_update',
+			arguments: { docId: linked.id, expiresOn: null }
+		});
+		expect(cleared.isError).toBeFalsy();
+		expect(getTravelDocumentById(linked.id, userId)?.expiresOn).toBeNull();
+		expect(getReminderBySource('document_expiry', 'document', linked.id)).toBeNull();
+
+		const removed: any = await client.callTool({
+			name: 'roamarr_travel_doc_delete',
+			arguments: { docId: createdId, confirm: true }
+		});
+		expect(removed.isError).toBeFalsy();
+		expect(getTravelDocumentById(createdId, userId)).toBeNull();
+		expect(getReminderBySource('document_expiry', 'document', createdId)).toBeNull();
+	});
+
+	test('trip, budget, and reminder validation failures set isError', async () => {
+		const { client } = await connect(userId, ['trips:write', 'budgets:write', 'reminders:write']);
+		const created: any = await client.callTool({
+			name: 'roamarr_trip_create',
+			arguments: { name: 'Range', startDate: '2026-05-10', endDate: '2026-05-01' }
+		});
+		expect(created.isError).toBe(true);
+		expect(created.content[0].text).toContain('startDate must be on or before endDate');
+		expect(tripsRepo.listTripsForUser(userId)).toHaveLength(0);
+
+		const trip = tripsRepo.createTrip(userId, { name: 'Original', notes: 'OWNER NOTES' });
+		const status: any = await client.callTool({
+			name: 'roamarr_trip_update',
+			arguments: { tripId: trip.id, status: 'cancelled' }
+		});
+		expect(status.isError).toBe(true);
+		expect(status.content[0].text).toContain('status must be one of');
+
+		const budget: any = await client.callTool({
+			name: 'roamarr_budget_set',
+			arguments: { tripId: trip.id, category: 'food', amount: 100, status: 'nope' }
+		});
+		expect(budget.isError).toBe(true);
+		expect(budget.content[0].text).toContain('status must be one of');
+
+		const undated = tripsRepo.createTrip(userId, { name: 'No start' });
+		const reminder: any = await client.callTool({
+			name: 'roamarr_reminder_add',
+			arguments: { tripId: undated.id }
+		});
+		expect(reminder.isError).toBe(true);
+		expect(reminder.content[0].text).toContain('Trip has no start date');
+	});
+
+	test('trip_list rejects a stale cursor', async () => {
+		makeTrip(ctx.kit, userId, { name: 'One' });
+		const { encodeCursor } = await import('./mcpHelpers');
+		const { client } = await connect(userId, ['trips:read']);
+		for (const cursor of [encodeCursor('999999'), '@@@', 12]) {
+			const res: any = await client.callTool({ name: 'roamarr_trip_list', arguments: { cursor } });
+			expect(res.isError, String(cursor)).toBe(true);
+			expect(res.content[0].text).toContain('400');
+			expect(res.content[0].text).toContain('Invalid or expired pagination cursor');
+		}
+	});
+
+	test('upcoming_summary uses the profile timezone at the UTC date boundary', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		try {
+			vi.setSystemTime(new Date('2026-06-15T06:00:00.000Z'));
+			const { updateUser } = await import('./repositories/usersRepo');
+			updateUser(userId, { timezone: 'Pacific/Honolulu' });
+			makeTrip(ctx.kit, userId, { name: 'Local today', startDate: '2026-06-14', endDate: '2026-06-20' });
+			makeTrip(ctx.kit, userId, { name: 'Before local today', startDate: '2026-06-13', endDate: '2026-06-13' });
+			const { client } = await connect(userId, ['trips:read']);
+			const res: any = await client.callTool({ name: 'roamarr_upcoming_summary', arguments: {} });
+			expect(res.isError).toBeFalsy();
+			expect(res.content[0].text).toContain('Local today');
+			expect(res.content[0].text).not.toContain('Before local today');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	test('trip_archive can set archived explicitly or toggle it', async () => {
+		const trip = tripsRepo.createTrip(userId, { name: 'Archive me' });
+		const { client } = await connect(userId, ['trips:write']);
+		const archive = async (args: Record<string, unknown>) => {
+			const res: any = await client.callTool({ name: 'roamarr_trip_archive', arguments: { tripId: trip.id, ...args } });
+			return res;
+		};
+		const on: any = await archive({ archived: true });
+		expect(on.isError).toBeFalsy();
+		expect(JSON.parse(on.content[0].text).archived).toBe(true);
+		const still: any = await archive({ archived: true });
+		expect(JSON.parse(still.content[0].text).archived).toBe(true);
+		expect(tripsRepo.getTripById(trip.id)?.archived).toBe(true);
+		const off: any = await archive({ archived: false });
+		expect(JSON.parse(off.content[0].text).archived).toBe(false);
+		const bad: any = await archive({ archived: 'yes' });
+		expect(bad.isError).toBe(true);
+		expect(bad.content[0].text).toContain('archived must be a boolean');
+		expect(tripsRepo.getTripById(trip.id)?.archived).toBe(false);
+		const toggled: any = await archive({});
+		expect(JSON.parse(toggled.content[0].text).archived).toBe(true);
+		const toggledBack: any = await archive({});
+		expect(JSON.parse(toggledBack.content[0].text).archived).toBe(false);
+	});
+
+	test('expense exchange rates use the scaled-integer validator', async () => {
+		const trip = tripsRepo.createTrip(userId, { name: 'Rates' });
+		const { client } = await connect(userId, ['expenses:write']);
+		const { listExpensesForTrip, getExpenseById } = await import('./repositories/expensesRepo');
+		for (const exchangeRate of [0, -1, 1.5, 1_000_000_001]) {
+			const res: any = await client.callTool({
+				name: 'roamarr_expense_create',
+				arguments: { tripId: trip.id, description: 'Taxi', amount: 1000, exchangeRate }
+			});
+			expect(res.isError, String(exchangeRate)).toBe(true);
+			expect(res.content[0].text.toLowerCase()).not.toContain('cents');
+			expect(listExpensesForTrip(trip.id)).toHaveLength(0);
+		}
+		const created: any = await client.callTool({
+			name: 'roamarr_expense_create',
+			arguments: { tripId: trip.id, description: 'Taxi', amount: 1000, exchangeRate: 10000 }
+		});
+		expect(created.isError).toBeFalsy();
+		const expenseId = JSON.parse(created.content[0].text).id as number;
+		for (const exchangeRate of [0, -1, 1.5, 1_000_000_001]) {
+			const res: any = await client.callTool({
+				name: 'roamarr_expense_update',
+				arguments: { expenseId, exchangeRate }
+			});
+			expect(res.isError, String(exchangeRate)).toBe(true);
+			expect(res.content[0].text.toLowerCase()).not.toContain('cents');
+			expect(getExpenseById(expenseId)?.exchangeRate).toBe(10000);
+		}
+	});
+
+	test('trip_list hides free-text destination from read-only share recipients', async () => {
+		const ownerId = userId;
+		const readerId = makeUser(ctx.kit).id;
+		const editorId = makeUser(ctx.kit).id;
+		const trip = tripsRepo.createTrip(ownerId, { name: 'Private dest', destination: 'Secret cabin' });
+		tripsRepo.createShare({ tripId: trip.id, sharedWithUserId: readerId, permission: 'read', showDetails: true });
+		tripsRepo.createShare({ tripId: trip.id, sharedWithUserId: editorId, permission: 'edit' });
+
+		const destinationFor = async (id: number) => {
+			const { client } = await connect(id, ['trips:read']);
+			const res: any = await client.callTool({ name: 'roamarr_trip_list', arguments: {} });
+			expect(res.isError).toBeFalsy();
+			const item = JSON.parse(res.content[0].text).items.find((t: { id: number }) => t.id === trip.id);
+			expect(item).toBeTruthy();
+			return item.destination;
+		};
+
+		expect(await destinationFor(readerId)).toBeNull();
+		expect(await destinationFor(editorId)).toBe('Secret cabin');
+		expect(await destinationFor(ownerId)).toBe('Secret cabin');
 	});
 });
 

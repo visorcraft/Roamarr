@@ -345,10 +345,14 @@ export const MCP_TOOL_DEFINITIONS: Tool[] = [
 	},
 	{
 		name: 'roamarr_trip_archive',
-		description: 'Toggle the archived flag on a trip.',
+		description:
+			'Set the archived flag on a trip. Pass archived to set the state explicitly (idempotent), or omit it to toggle (not idempotent).',
 		inputSchema: {
 			type: 'object',
-			properties: { tripId: { type: 'number' } },
+			properties: {
+				tripId: { type: 'number' },
+				archived: { type: 'boolean', description: 'Set archived state explicitly (idempotent); omit to toggle' }
+			},
 			required: ['tripId']
 		}
 	},
@@ -921,9 +925,10 @@ export const MCP_TOOL_DEFINITIONS: Tool[] = [
 				username: { type: 'string' },
 				password: { type: 'string' },
 				fromAddress: { type: 'string' },
-				security: { type: 'string', enum: ['none', 'starttls', 'ssl/tls'] }
+				security: { type: 'string', enum: ['none', 'starttls', 'ssl/tls'] },
+				enabled: { type: 'boolean', description: 'Whether the SMTP override is enabled (defaults to true when creating)' }
 			},
-			required: ['host', 'port', 'username', 'fromAddress']
+			required: ['host', 'port', 'fromAddress']
 		}
 	},
 	{

@@ -56,7 +56,7 @@ export const planningTools: McpToolModule = {
 				return { content: [{ type: 'text' as const, text: parsed.error }], isError: true };
 			}
 			const validation = validateToolInput(args as Record<string, unknown>);
-			if (!validation.ok) return textResult({ error: validation.error });
+			if (!validation.ok) return { content: [{ type: 'text' as const, text: validation.error }], isError: true };
 			requireEditableTrip(userId, parsed.tripId);
 			const row = setBudget(parsed.tripId, parsed.category, parsed.amount, parsed.currency);
 			logAudit(userId, 'mcp_budget_set', 'trip_budget_category', parsed.tripId, {
@@ -113,7 +113,7 @@ export const planningTools: McpToolModule = {
 			// Editors of shared trips can attach their own custom
 			// trip-start reminders; the reminder is scoped to userId.
 			const t = requireEditableTrip(userId, tripId);
-			if (!t.startDate) return textResult({ error: 'Trip has no start date' });
+			if (!t.startDate) return { content: [{ type: 'text' as const, text: 'Trip has no start date' }], isError: true };
 			const startAt = `${t.startDate}T09:00:00Z`;
 			upsertCustomReminder(userId, 'trip', tripId, startAt, offset);
 			logAudit(userId, 'mcp_reminder_add', 'trip', tripId, { offsetMinutes: offset });
@@ -124,7 +124,7 @@ export const planningTools: McpToolModule = {
 		scope: 'expenses:write',
 		handler: async ({ userId, args }) => {
 			const { addTripExpense } = await import('../tripExpenses/repository');
-			const { toCents, reqString, optString } = await import('../mcpHelpers');
+			const { toCents, reqString, optString, toExchangeRate } = await import('../mcpHelpers');
 			const tripId = Number(args.tripId);
 			requireEditableTrip(userId, tripId);
 			const amount = toCents(args.amount, 'amount');
@@ -133,7 +133,7 @@ export const planningTools: McpToolModule = {
 				amount,
 				currency: optString(args.currency) ?? 'USD',
 				category: optString(args.category),
-				exchangeRate: args.exchangeRate != null ? toCents(args.exchangeRate, 'exchangeRate') : undefined,
+				exchangeRate: args.exchangeRate != null ? toExchangeRate(args.exchangeRate, 'exchangeRate') : undefined,
 				baseAmount: args.baseAmount != null ? toCents(args.baseAmount, 'baseAmount') : undefined,
 				paidByCompanionId: args.paidByCompanionId != null ? Number(args.paidByCompanionId) : undefined,
 				splitAmong: Array.isArray(args.splitAmong)
@@ -168,13 +168,13 @@ export const planningTools: McpToolModule = {
 				return { content: [{ type: 'text' as const, text: 'expenseId must be a positive integer' }], isError: true };
 			}
 			const { updateTripExpense } = await import('../tripExpenses/repository');
-			const { toCents, optString } = await import('../mcpHelpers');
+			const { toCents, optString, toExchangeRate } = await import('../mcpHelpers');
 			const updated = updateTripExpense(userId, id, {
 				description: optString(args.description, 500) ?? undefined,
 				amount: args.amount != null ? toCents(args.amount, 'amount') : undefined,
 				currency: optString(args.currency) ?? undefined,
 				category: optString(args.category) ?? undefined,
-				exchangeRate: args.exchangeRate != null ? toCents(args.exchangeRate, 'exchangeRate') : undefined,
+				exchangeRate: args.exchangeRate != null ? toExchangeRate(args.exchangeRate, 'exchangeRate') : undefined,
 				baseAmount: args.baseAmount != null ? toCents(args.baseAmount, 'baseAmount') : undefined,
 				paidByCompanionId: args.paidByCompanionId == null ? undefined : Number(args.paidByCompanionId),
 				splitAmong: Array.isArray(args.splitAmong) ? args.splitAmong.map((v) => v === 'owner' ? 'owner' : Number(v)) : undefined

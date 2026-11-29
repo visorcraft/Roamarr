@@ -2,9 +2,11 @@ import { test, expect, beforeEach } from 'vitest';
 import {
 	registerTransport,
 	getTransport,
+	deleteTransport,
 	getMcpTransportCount,
 	resetMcpTransports,
-	MCP_SESSION_TTL_MS
+	MCP_SESSION_TTL_MS,
+	pruneStaleTransports
 } from './transport';
 import type { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 
@@ -45,6 +47,50 @@ test('getTransport enforces session owner binding (userId, clientId, scopesKey)'
 	expect(getTransport('owned', { userId: 2, clientId: 'c1', scopesKey: 'trips:read' })).toBeUndefined();
 	expect(getTransport('owned', { userId: 1, clientId: 'c2', scopesKey: 'trips:read' })).toBeUndefined();
 	expect(getTransport('owned', { userId: 1, clientId: 'c1', scopesKey: 'trips:write' })).toBeUndefined();
+});
+
+test('TTL eviction closes the transport after the session is removed', () => {
+	let countDuringClose = -1;
+	const onclose = () => deleteTransport('stale');
+	const transport = {
+		onclose,
+		close() {
+			countDuringClose = getMcpTransportCount();
+			onclose();
+			return Promise.resolve();
+		}
+	} as unknown as WebStandardStreamableHTTPServerTransport;
+	const staleAt = Date.now() - MCP_SESSION_TTL_MS - 1_000;
+	registerTransport('stale', transport, staleAt);
+	expect(getMcpTransportCount()).toBe(1);
+
+	pruneStaleTransports();
+
+	expect(countDuringClose).toBe(0);
+	expect(getMcpTransportCount()).toBe(0);
+	expect(getTransport('stale')).toBeUndefined();
+});
+
+test('LRU eviction closes the evicted transport and swallows a rejected close', async () => {
+	const now = Date.now();
+	let closed = 0;
+	const rejecting = {
+		close() {
+			closed += 1;
+			return Promise.reject(new Error('close failed'));
+		}
+	} as unknown as WebStandardStreamableHTTPServerTransport;
+	registerTransport('oldest', rejecting, now);
+	for (let i = 0; i < 999; i++) registerTransport(`s${i}`, stub, now + 1 + i);
+	expect(getMcpTransportCount()).toBe(1000);
+
+	registerTransport('newest', stub, now + 2000);
+
+	expect(closed).toBe(1);
+	expect(getMcpTransportCount()).toBe(1000);
+	expect(getTransport('oldest', undefined)).toBeUndefined();
+	expect(getTransport('newest')).toBe(stub);
+	await Promise.resolve();
 });
 
 test('registerTransport evicts the least-recently-used session rather than the first-inserted active one', () => {

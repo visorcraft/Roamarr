@@ -3,13 +3,38 @@ import { requireEditableTrip } from '../ownership';
 import { requireViewableTrip } from '../ownership';
 import { canViewDetails } from '../sharing';
 import { logAudit } from '../audit';
-import type { TravelDocumentType } from '../db/mongrelSchema';
+import { CARD_NETWORKS, TRAVEL_DOCUMENT_TYPES, type TravelDocumentType } from '../db/mongrelSchema';
+import { Validator } from '../validation';
 import { projectCard } from '../mcpHelpers';
 import { projectLoyalty } from '../mcpHelpers';
 import { projectInsurance } from '../mcpHelpers';
 import { projectTravelDocument } from '../mcpHelpers';
 import { paginateList } from '../mcpHelpers';
 import { canReadPrivateDetails, textResult } from './context';
+
+function toolError(text: string) {
+	return { content: [{ type: 'text' as const, text }], isError: true as const };
+}
+
+function docString(
+	value: unknown,
+	field: string,
+	mode: 'create' | 'update'
+): { ok: true; omit: true } | { ok: true; omit: false; value: string | null } | { ok: false; message: string } {
+	if (value === undefined || (mode === 'create' && value === null)) return { ok: true, omit: true };
+	if (value === null) return { ok: true, omit: false, value: null };
+	if (typeof value !== 'string') return { ok: false, message: `${field} must be a string` };
+	const trimmed = value.trim();
+	if (trimmed.length > 200) return { ok: false, message: `${field} must be at most 200 characters` };
+	return { ok: true, omit: false, value: trimmed || null };
+}
+
+function calendarDate(value: unknown, field: string): string | null {
+	if (typeof value !== 'string') return null;
+	const v = new Validator();
+	const parsed = v.date(value, field);
+	return v.ok() && parsed ? parsed : null;
+}
 
 export const walletTools: McpToolModule = {
 	'roamarr_card_list': {
@@ -30,11 +55,19 @@ export const walletTools: McpToolModule = {
 			const { createCard } = await import('../repositories/profileRepo');
 			// last4 must be exactly 4 digits. The MCP interface is
 			// last4-only; never pass a full PAN.
-			const last4Raw = String(args.last4 ?? '');
-			if (!/^\d{4}$/.test(last4Raw)) {
-				return { content: [{ type: 'text' as const, text: 'last4 must be exactly 4 digits' }], isError: true };
+			if (typeof args.network !== 'string' || !(CARD_NETWORKS as readonly string[]).includes(args.network)) {
+				return toolError(`network must be one of: ${CARD_NETWORKS.join(', ')}`);
 			}
-			const c = createCard(userId, { network: String(args.network), last4: last4Raw, nickname: String(args.label ?? '') });
+			if (typeof args.last4 !== 'string' || !/^\d{4}$/.test(args.last4)) {
+				return toolError('last4 must be exactly 4 digits');
+			}
+			let label = '';
+			if (args.label !== undefined && args.label !== null) {
+				if (typeof args.label !== 'string') return toolError('label must be a string');
+				label = args.label.trim();
+				if (label.length > 100) return toolError('label must be at most 100 characters');
+			}
+			const c = createCard(userId, { network: args.network, last4: args.last4, nickname: label });
 			logAudit(userId, 'mcp_card_create', 'card', c.id, {});
 			return textResult({ id: c.id });
 		}
@@ -204,12 +237,24 @@ export const walletTools: McpToolModule = {
 	'roamarr_travel_doc_create': {
 		scope: 'travel-docs:write',
 		handler: async ({ userId, args }) => {
-			const { createTravelDocument } = await import('../repositories/profileRepo');
-			const d = createTravelDocument(userId, {
-				type: String(args.type) as TravelDocumentType,
-				issuingAuthority: (args.issuer as string) ?? null,
-				number: (args.number as string) ?? null,
-				expiresOn: (args.expiresOn as string) ?? null
+			if (typeof args.type !== 'string' || !(TRAVEL_DOCUMENT_TYPES as readonly string[]).includes(args.type)) {
+				return toolError(`type must be one of: ${TRAVEL_DOCUMENT_TYPES.join(', ')}`);
+			}
+			let expiresOn: string | null = null;
+			if (args.expiresOn !== undefined && args.expiresOn !== null && args.expiresOn !== '') {
+				expiresOn = calendarDate(args.expiresOn, 'expiresOn');
+				if (!expiresOn) return toolError('expiresOn must be a valid date (YYYY-MM-DD)');
+			}
+			const issuer = docString(args.issuer, 'issuer', 'create');
+			if (!issuer.ok) return toolError(issuer.message);
+			const number = docString(args.number, 'number', 'create');
+			if (!number.ok) return toolError(number.message);
+			const { addDocument } = await import('../travelDocuments');
+			const d = addDocument(userId, {
+				type: args.type as TravelDocumentType,
+				issuingAuthority: issuer.omit ? null : issuer.value,
+				number: number.omit ? null : number.value,
+				expiresOn
 			});
 			logAudit(userId, 'mcp_travel_doc_create', 'travel_document', d.id, {});
 			return textResult({ id: d.id });
@@ -218,18 +263,36 @@ export const walletTools: McpToolModule = {
 	'roamarr_travel_doc_update': {
 		scope: 'travel-docs:write',
 		handler: async ({ userId, args }) => {
-			const { updateTravelDocument, getTravelDocumentById } = await import('../repositories/profileRepo');
-			const id = Number(args.docId);
+			const { getTravelDocumentById } = await import('../repositories/profileRepo');
+			const id = args.docId;
+			if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) {
+				return toolError('docId must be a positive integer');
+			}
 			const existing = getTravelDocumentById(id, userId);
-			if (!existing) return { content: [{ type: 'text' as const, text: 'Document not found' }], isError: true };
-			// updateTravelDocument is a full-row replace; carry over
-			// notes and companionId so a partial update does not wipe
-			// user notes or detach the document from its companion.
-			updateTravelDocument(id, userId, {
+			if (!existing) return toolError('Document not found');
+			let expiresOn = existing.expiresOn;
+			if (args.expiresOn !== undefined) {
+				if (args.expiresOn === null || args.expiresOn === '') {
+					expiresOn = null;
+				} else {
+					const parsed = calendarDate(args.expiresOn, 'expiresOn');
+					if (!parsed) return toolError('expiresOn must be a valid date (YYYY-MM-DD)');
+					expiresOn = parsed;
+				}
+			}
+			const issuer = docString(args.issuer, 'issuer', 'update');
+			if (!issuer.ok) return toolError(issuer.message);
+			const number = docString(args.number, 'number', 'update');
+			if (!number.ok) return toolError(number.message);
+			// updateDocument is a full-row replace; carry over type, notes,
+			// and companionId so a partial update does not wipe them, and
+			// re-arm or cancel the document-expiry reminder.
+			const { updateDocument } = await import('../travelDocuments');
+			updateDocument(userId, id, {
 				type: existing.type,
-				issuingAuthority: (args.issuer as string) ?? existing.issuingAuthority,
-				number: (args.number as string) ?? existing.number,
-				expiresOn: (args.expiresOn as string) ?? existing.expiresOn,
+				issuingAuthority: issuer.omit ? existing.issuingAuthority : issuer.value,
+				number: number.omit ? existing.number : number.value,
+				expiresOn,
 				notes: existing.notes,
 				companionId: existing.companionId
 			});
@@ -242,8 +305,13 @@ export const walletTools: McpToolModule = {
 		confirm: true,
 		handler: async ({ userId, args }) => {
 			const { deleteTravelDocument, getTravelDocumentById } = await import('../repositories/profileRepo');
-			const id = Number(args.docId);
-			if (!getTravelDocumentById(id, userId)) return { content: [{ type: 'text' as const, text: 'Document not found' }], isError: true };
+			const id = args.docId;
+			if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) {
+				return toolError('docId must be a positive integer');
+			}
+			if (!getTravelDocumentById(id, userId)) return toolError('Document not found');
+			const { cancelRemindersFor } = await import('../reminders');
+			cancelRemindersFor('document', id);
 			deleteTravelDocument(id, userId);
 			logAudit(userId, 'mcp_travel_doc_delete', 'travel_document', id, {});
 			return textResult({ ok: true, docId: id });

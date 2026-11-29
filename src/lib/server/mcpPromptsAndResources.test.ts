@@ -73,6 +73,55 @@ describe('MCP_PROMPTS', () => {
 		}
 	);
 
+	test('prompts/list only exposes prompts for granted scopes', async () => {
+		const user = makeUser(ctx.kit);
+		const server = createMcpServer(user.id, ['trips:read']);
+		const client = new Client({ name: 'test', version: '1.0.0' });
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		await server.connect(serverTransport);
+		await client.connect(clientTransport);
+		try {
+			const { prompts } = await client.listPrompts();
+			const names = prompts.map((p) => p.name);
+			expect(names).toContain('trip-summary');
+			expect(names).toContain('trip-details');
+			expect(names).not.toContain('places-visited');
+			expect(names).not.toContain('doc-renewals');
+			expect(names).not.toContain('wallet-overview');
+		} finally {
+			await client.close();
+			await server.close();
+		}
+	});
+
+	test('trip windows follow the user timezone rather than the UTC date', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		try {
+			vi.setSystemTime(new Date('2026-06-15T06:00:00.000Z'));
+			const user = makeUser(ctx.kit, { timezone: 'Pacific/Honolulu', documentExpiryLeadDays: 90 });
+			makeTrip(ctx.kit, user.id, { name: 'Local today', startDate: '2026-06-14', endDate: '2026-06-20' });
+			makeTrip(ctx.kit, user.id, { name: 'Before local today', startDate: '2026-06-13', endDate: '2026-06-13' });
+			const summary = await getPrompt(user.id, ['trips:read'], 'trip-summary');
+			expect(summary).toContain('Local today');
+			expect(summary).not.toContain('Before local today');
+
+			makeTravelDocument(ctx.kit, user.id, { type: 'passport', expiresOn: '2026-06-14' });
+			const renewals = JSON.parse(await getPrompt(user.id, ['travel-docs:read'], 'doc-renewals'));
+			expect(renewals).toEqual([expect.objectContaining({ type: 'passport', expiresOn: '2026-06-14' })]);
+
+			const trip = makeTrip(ctx.kit, user.id, { name: 'Checklist', startDate: '2026-07-01' });
+			const checklist = JSON.parse(
+				await getPrompt(user.id, ['trips:read', 'travel-docs:read'], 'upcoming-checklist', trip.id)
+			);
+			expect(checklist.documents.expiringSoon).toEqual([
+				expect.objectContaining({ type: 'passport', expiresOn: '2026-06-14' })
+			]);
+			expect(checklist.documents.expired).toEqual([]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	test('expense-summary includes budgets only with budgets:read', async () => {
 		const user = makeUser(ctx.kit);
 		const trip = makeTrip(ctx.kit, user.id);

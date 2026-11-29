@@ -7,7 +7,7 @@ import { requireEditableTrip } from '../ownership';
 import { listVisited } from '../visitedPlaces';
 import { markVisited } from '../visitedPlaces';
 import { unmarkVisited } from '../visitedPlaces';
-import { canViewDetails } from '../sharing';
+import { canEdit, canViewDetails } from '../sharing';
 import { logAudit } from '../audit';
 import { findCity } from '../cities';
 import { paginateList } from '../mcpHelpers';
@@ -21,23 +21,32 @@ import { textResult, safeTripProjection, destinationCityPatch } from './context'
 export const tripsAndSegmentsTools: McpToolModule = {
 	'roamarr_trip_list': {
 		scope: 'trips:read',
-		handler: async ({ userId, scopes, args }) => {
+		handler: async ({ userId, args }) => {
 			// Include shared trips, matching what the user sees in the web
 			// UI. The previous impl used listTripsForUser (owner-only),
 			// which silently hid trips shared with the calling user.
+			// Summaries do not load segments; trip_get still does.
 			const tripIds = tripsRepo.listViewableTripIdsForUser(userId);
 			const page = paginateList(tripIds, args, (id) => id);
+			const today = todayForUser(userId);
+			const items = [];
+			for (const id of page.items) {
+				const t = tripsRepo.getTripById(id);
+				if (!t) continue;
+				items.push({
+					id: t.id,
+					name: t.name,
+					destination: canEdit(userId, t) ? (t.destination ?? null) : null,
+					destinationCountryCode: t.destinationCountryCode,
+					destinationAdmin1Code: t.destinationAdmin1Code ?? null,
+					destinationCityName: t.destinationCityName,
+					startDate: t.startDate,
+					endDate: t.endDate,
+					status: effectiveTripStatus(t, today)
+				});
+			}
 			return textResult({
-				items: page.items.map((id) => {
-					const t = safeTripProjection(id, userId, scopes);
-					return {
-						id: t.id, name: t.name, destination: 'destination' in t ? t.destination : null,
-						destinationCountryCode: t.destinationCountryCode,
-						destinationAdmin1Code: 'destinationAdmin1Code' in t ? t.destinationAdmin1Code : null,
-						destinationCityName: t.destinationCityName,
-						startDate: t.startDate, endDate: t.endDate, status: t.status
-					};
-				}),
+				items,
 				nextCursor: page.nextCursor,
 			});
 		}
@@ -54,11 +63,11 @@ export const tripsAndSegmentsTools: McpToolModule = {
 		scope: 'trips:write',
 		handler: async ({ userId, args }) => {
 			const validation = validateToolInput(args as Record<string, unknown>);
-			if (!validation.ok) return textResult({ error: validation.error });
+			if (!validation.ok) return { content: [{ type: 'text' as const, text: validation.error }], isError: true };
 			const parsed = parseTripFieldsArgs(args as Record<string, unknown>, null);
-			if (!parsed.ok) return textResult({ error: parsed.error });
+			if (!parsed.ok) return { content: [{ type: 'text' as const, text: parsed.error }], isError: true };
 			const { name, ...fields } = parsed.fields;
-			if (name === undefined) return textResult({ error: 'name is required' }); // unreachable after the parser; keeps the type honest without `!`
+			if (name === undefined) return { content: [{ type: 'text' as const, text: 'name is required' }], isError: true }; // unreachable after the parser; keeps the type honest without `!`
 			const destination = destinationCityPatch(args);
 			const trip = tripsRepo.createTrip(userId, {
 				destination: args.destination as string | undefined,
@@ -75,7 +84,7 @@ export const tripsAndSegmentsTools: McpToolModule = {
 		scope: 'trips:write',
 		handler: async ({ userId, args }) => {
 			const validation = validateToolInput(args as Record<string, unknown>);
-			if (!validation.ok) return textResult({ error: validation.error });
+			if (!validation.ok) return { content: [{ type: 'text' as const, text: validation.error }], isError: true };
 			const tripId = Number(args.tripId);
 			// Editors of shared trips can update trip metadata, matching
 			// the web UI /trips/[id]/edit save action (requireEditableTrip).
@@ -83,12 +92,16 @@ export const tripsAndSegmentsTools: McpToolModule = {
 			// Same guard as the web edit action: an editor whose share lacks
 			// showDetails must not overwrite the owner's private notes.
 			if (args.notes !== undefined && !canViewDetails(userId, existing)) {
-				return textResult({
-					error: 'notes cannot be changed without permission to view private trip details; omit notes and retry'
-				});
+				return {
+					content: [{
+						type: 'text' as const,
+						text: 'notes cannot be changed without permission to view private trip details; omit notes and retry'
+					}],
+					isError: true
+				};
 			}
 			const parsed = parseTripFieldsArgs(args as Record<string, unknown>, existing);
-			if (!parsed.ok) return textResult({ error: parsed.error });
+			if (!parsed.ok) return { content: [{ type: 'text' as const, text: parsed.error }], isError: true };
 			const destination = destinationCityPatch(args, existing);
 			const updated = tripsRepo.updateTrip(tripId, {
 				destination: args.destination as string | undefined,
@@ -96,7 +109,7 @@ export const tripsAndSegmentsTools: McpToolModule = {
 				tags: Array.isArray(args.tags) ? JSON.stringify(args.tags) : undefined,
 				...parsed.fields
 			});
-			if (!updated) return textResult({ error: 'Trip not found' });
+			if (!updated) return { content: [{ type: 'text' as const, text: 'Trip not found' }], isError: true };
 			logAudit(userId, 'mcp_trip_update', 'trip', tripId, {});
 			return textResult({
 				id: updated.id,
@@ -159,7 +172,7 @@ export const tripsAndSegmentsTools: McpToolModule = {
 				.listViewableTripIdsForUser(userId)
 				.map((id) => tripsRepo.getTripById(id))
 				.filter((t): t is NonNullable<typeof t> => t !== null);
-			const today = new Date().toISOString().slice(0, 10);
+			const today = todayForUser(userId);
 			const upcoming = all
 				.filter((t) => t.startDate && t.startDate >= today && !t.archived)
 				.slice(0, 5);
@@ -358,11 +371,15 @@ export const tripsAndSegmentsTools: McpToolModule = {
 	'roamarr_trip_archive': {
 		scope: 'trips:write',
 		handler: async ({ userId, args }) => {
+			if (args.archived !== undefined && typeof args.archived !== 'boolean') {
+				return { content: [{ type: 'text' as const, text: 'archived must be a boolean' }], isError: true };
+			}
 			const tripId = Number(args.tripId);
 			const t = requireOwnedTrip(userId, tripId);
-			tripsRepo.updateTrip(tripId, { archived: !t.archived });
-			logAudit(userId, 'mcp_trip_archive', 'trip', tripId, { archived: !t.archived });
-			return textResult({ ok: true, tripId, archived: !t.archived });
+			const nextArchived = typeof args.archived === 'boolean' ? args.archived : !t.archived;
+			tripsRepo.updateTrip(tripId, { archived: nextArchived });
+			logAudit(userId, 'mcp_trip_archive', 'trip', tripId, { archived: nextArchived });
+			return textResult({ ok: true, tripId, archived: nextArchived });
 		}
 	},
 	'roamarr_trip_duplicate': {

@@ -1,7 +1,34 @@
+import { DateTime } from 'luxon';
+import { isThemeId } from '$lib/themes';
 import type { McpToolModule } from './context';
 import { logAudit } from '../audit';
 import { getSettings } from '../settings';
+import { currency } from '../validation';
 import { textResult } from './context';
+
+function mcpError(text: string) {
+	return { content: [{ type: 'text' as const, text }], isError: true as const };
+}
+
+function smtpText(
+	value: unknown,
+	field: string,
+	required: boolean
+): { ok: true; value: string | null } | { ok: false; error: ReturnType<typeof mcpError> } {
+	if (value === undefined || value === null) {
+		return required ? { ok: false, error: mcpError(`${field} is required`) } : { ok: true, value: null };
+	}
+	if (typeof value !== 'string') return { ok: false, error: mcpError(`${field} must be a string`) };
+	if (value.includes('\r') || value.includes('\n')) {
+		return { ok: false, error: mcpError(`${field} must not contain line breaks`) };
+	}
+	const trimmed = value.trim();
+	if (trimmed === '') {
+		return required ? { ok: false, error: mcpError(`${field} is required`) } : { ok: true, value: null };
+	}
+	if (trimmed.length > 255) return { ok: false, error: mcpError(`${field} must be at most 255 characters`) };
+	return { ok: true, value: trimmed };
+}
 
 export const accountAndTemplatesTools: McpToolModule = {
 	'roamarr_profile_get': {
@@ -71,16 +98,48 @@ export const accountAndTemplatesTools: McpToolModule = {
 			if (args.timeFormat != null && args.timeFormat !== '12h' && args.timeFormat !== '24h') {
 				return { content: [{ type: 'text' as const, text: "timeFormat must be '12h' or '24h'" }], isError: true };
 			}
-			const nextTimezone = (args.timezone as string | undefined) ?? existing.timezone;
+			let nextTimezone = existing.timezone;
+			if (args.timezone !== undefined) {
+				const tz = typeof args.timezone === 'string' ? args.timezone.trim() : '';
+				if (!tz || !DateTime.local().setZone(tz).isValid) {
+					return mcpError('timezone must be a valid IANA timezone');
+				}
+				nextTimezone = tz;
+			}
+			let nextCurrency = existing.default_currency;
+			if (args.defaultCurrency !== undefined) {
+				if (typeof args.defaultCurrency !== 'string') {
+					return mcpError('defaultCurrency must be a 3-letter currency code');
+				}
+				const parsedCurrency = currency(args.defaultCurrency, 'defaultCurrency');
+				if (!parsedCurrency.ok) return mcpError(parsedCurrency.error);
+				nextCurrency = parsedCurrency.value;
+			}
+			let nextTheme = existing.theme_id;
+			if (args.themeId !== undefined) {
+				if (typeof args.themeId !== 'string' || !isThemeId(args.themeId)) {
+					return mcpError('themeId must be a known theme');
+				}
+				nextTheme = args.themeId;
+			}
+			let nextDisplayName = existing.display_name;
+			if (args.displayName !== undefined) {
+				if (typeof args.displayName !== 'string') return mcpError('displayName must be a string');
+				const trimmedName = args.displayName.trim();
+				if (trimmedName === '' || trimmedName.length > 200) {
+					return mcpError('displayName must be a non-empty string up to 200 characters');
+				}
+				nextDisplayName = trimmedName;
+			}
 			const nextExpiryDays = expiryDays ?? existing.document_expiry_lead_days;
 			updateUser(userId, {
-				display_name: (args.displayName as string | undefined)?.trim() || existing.display_name,
+				display_name: nextDisplayName,
 				timezone: nextTimezone,
-				default_currency: (args.defaultCurrency as string | undefined) ?? existing.default_currency,
+				default_currency: nextCurrency,
 				flight_checkin_lead_hours: leadHours ?? existing.flight_checkin_lead_hours,
 				document_expiry_lead_days: nextExpiryDays,
 				mail_hold_lead_days: mailHoldDays ?? existing.mail_hold_lead_days,
-				theme_id: (args.themeId as string | undefined) ?? existing.theme_id,
+				theme_id: nextTheme,
 				temperature_unit: (args.temperatureUnit as 'c' | 'f' | undefined) ?? existing.temperature_unit,
 				time_format: (args.timeFormat as '12h' | '24h' | undefined) ?? existing.time_format
 			});
@@ -131,31 +190,53 @@ export const accountAndTemplatesTools: McpToolModule = {
 			const { getUserSmtpOverride } = await import('../smtpConfig');
 			const o = getUserSmtpOverride(userId);
 			if (!o) return textResult({ configured: false });
-			return textResult({ configured: true, host: o.host, port: o.port, username: o.username, fromAddress: o.fromAddress, security: o.security });
+			return textResult({
+				configured: true,
+				enabled: o.enabled,
+				host: o.host,
+				port: o.port,
+				username: o.username,
+				passwordSet: o.passwordSet,
+				fromAddress: o.fromAddress,
+				security: o.security
+			});
 		}
 	},
 	'roamarr_user_smtp_set': {
 		scope: 'user-smtp:write',
 		handler: async ({ userId, args }) => {
-			const { upsertUserSmtpOverride } = await import('../smtpConfig');
-			// Validate port + security upfront; the helper takes its own
-			// patch shape and `undefined` password means "keep existing".
-			const port = Number(args.port);
-			if (!Number.isInteger(port) || port < 1 || port > 65535) {
-				return { content: [{ type: 'text' as const, text: 'port must be 1-65535' }], isError: true };
+			if (!getSettings().allowUserSmtp) {
+				return mcpError('Per-user SMTP overrides are disabled by the administrator');
 			}
-			const security = String(args.security ?? 'starttls');
+			const { getUserSmtpOverride, upsertUserSmtpOverride } = await import('../smtpConfig');
+			const host = smtpText(args.host, 'host', true);
+			if (!host.ok) return host.error;
+			const fromAddress = smtpText(args.fromAddress, 'fromAddress', true);
+			if (!fromAddress.ok) return fromAddress.error;
+			if (typeof args.port !== 'number' || !Number.isInteger(args.port) || args.port < 1 || args.port > 65535) {
+				return mcpError('port must be an integer between 1 and 65535');
+			}
+			const security = args.security === undefined ? 'starttls' : args.security;
 			if (security !== 'none' && security !== 'starttls' && security !== 'ssl/tls') {
-				return { content: [{ type: 'text' as const, text: 'security must be none|starttls|ssl/tls' }], isError: true };
+				return mcpError('security must be none|starttls|ssl/tls');
 			}
+			const username = smtpText(args.username, 'username', false);
+			if (!username.ok) return username.error;
+			if (args.password !== undefined && args.password !== null && typeof args.password !== 'string') {
+				return mcpError('password must be a string');
+			}
+			if (args.enabled !== undefined && typeof args.enabled !== 'boolean') {
+				return mcpError('enabled must be a boolean');
+			}
+			const existing = getUserSmtpOverride(userId);
 			upsertUserSmtpOverride(userId, {
-				host: String(args.host),
-				port,
-				username: String(args.username),
-				// undefined → keep saved password; explicit string → set.
-				password: args.password === undefined ? undefined : String(args.password),
-				fromAddress: String(args.fromAddress),
-				security
+				host: host.value,
+				port: args.port,
+				username: username.value,
+				password: args.password === undefined ? undefined : args.password === null ? null : args.password,
+				fromAddress: fromAddress.value,
+				security,
+				...(args.enabled !== undefined ? { enabled: args.enabled } : existing ? {} : { enabled: true })
 			});
 			logAudit(userId, 'mcp_user_smtp_set', 'user_smtp_override', userId, {});
 			return textResult({ ok: true });

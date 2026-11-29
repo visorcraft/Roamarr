@@ -18,6 +18,21 @@ export function toCents(value: unknown, fieldName: string): number {
 	return value;
 }
 
+// Exchange rates are scaled integers (× 10000, so 10000 = 1.0). They are not
+// money amounts; do not describe them as cents.
+export function toExchangeRate(value: unknown, fieldName = 'exchangeRate'): number {
+	if (
+		typeof value !== 'number' ||
+		!Number.isFinite(value) ||
+		!Number.isSafeInteger(value) ||
+		value < 1 ||
+		value > 1_000_000_000
+	) {
+		throw error(400, `${fieldName} must be an integer between 1 and 1000000000 (rate × 10000)`);
+	}
+	return value;
+}
+
 // Build an opaque pagination cursor. Encodes just the last seen primary key
 // in a base64url string. Caller decides the key (id, createdAt+id, etc.).
 export function encodeCursor(value: string | number): string {
@@ -57,11 +72,20 @@ export function paginateList<T>(
 	getKey: (item: T) => string | number
 ): { items: T[]; nextCursor: string | null } {
 	const limit = clampLimit(args.limit);
-	const cursorKey = decodeCursor((args.cursor as string | null | undefined) ?? null);
 	let start = 0;
-	if (cursorKey != null) {
+	if (args.cursor != null && args.cursor !== '') {
+		if (typeof args.cursor !== 'string') {
+			throw error(400, 'Invalid or expired pagination cursor; restart pagination without a cursor');
+		}
+		const cursorKey = decodeCursor(args.cursor);
+		if (cursorKey == null || encodeCursor(cursorKey) !== args.cursor) {
+			throw error(400, 'Invalid or expired pagination cursor; restart pagination without a cursor');
+		}
 		const idx = rows.findIndex((r) => String(getKey(r)) === cursorKey);
-		start = idx >= 0 ? idx + 1 : 0;
+		if (idx < 0) {
+			throw error(400, 'Invalid or expired pagination cursor; restart pagination without a cursor');
+		}
+		start = idx + 1;
 	}
 	const slice = rows.slice(start, start + limit);
 	const hasMoreInWindow = start + limit < rows.length;

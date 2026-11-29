@@ -1,5 +1,6 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { appInfo } from '$lib/appInfo';
 import type { Scope } from './oauth';
 import { requireConfirm } from './mcpHelpers';
 import { MCP_TOOL_DEFINITIONS } from './mcpToolDefinitions';
@@ -13,11 +14,20 @@ import {
 
 export function createMcpServer(userId: number, scopes: Scope[]): Server {
 	const server = new Server(
-		{ name: 'roamarr', version: '1.0.0' },
+		{ name: 'roamarr', version: appInfo.version },
 		{ capabilities: { tools: {}, prompts: {}, resources: {} } }
 	);
 
-	server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: MCP_TOOL_DEFINITIONS }));
+	server.setRequestHandler(ListToolsRequestSchema, async () => ({
+		tools: MCP_TOOL_DEFINITIONS.filter((tool) => {
+			const spec = MCP_TOOL_REGISTRY.get(tool.name);
+			if (!spec) return false;
+			// packing_list_build has no top-level scope: the handler accepts
+			// packing:write when applying a template and packing:read otherwise.
+			if (spec.scope) return hasScope(scopes, spec.scope);
+			return hasScope(scopes, 'packing:read') || hasScope(scopes, 'packing:write');
+		})
+	}));
 
 	server.setRequestHandler(CallToolRequestSchema, async (request) => {
 		const { name, arguments: args = {} } = request.params;

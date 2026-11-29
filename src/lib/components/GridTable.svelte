@@ -143,6 +143,7 @@
 	);
 
 	let grid: any;
+	let paginationObserver: MutationObserver | undefined;
 
 	export function reload() {
 		grid?.updateConfig({ server: serverConfig() }).forceRender();
@@ -233,58 +234,84 @@
 
 	function schedulePageSizeControlInstall() {
 		queueMicrotask(installPageSizeControl);
-		setTimeout(installPageSizeControl, 0);
-		setTimeout(installPageSizeControl, 50);
-		setTimeout(installPageSizeControl, 150);
 	}
 
 	function installPageSizeControl() {
-		const pagination = wrapper?.querySelector('.gridjs-pagination');
-		if (!pagination) return;
+		const container = wrapper;
+		const observer = paginationObserver;
+		const pagination = container?.querySelector('.gridjs-pagination');
+		if (!container || !observer || !pagination) return;
+		observer.disconnect();
+		try {
+			updatePaginationControls(pagination);
+		} finally {
+			observer.observe(container, { childList: true, characterData: true, subtree: true });
+		}
+	}
+
+	function updatePaginationControls(pagination: Element) {
 		formatPaginationSummary(pagination);
 		let control = pagination.querySelector('.grid-table-page-size');
 		if (!control) {
 			control = document.createElement('label');
 			control.className = 'grid-table-page-size';
 			const label = document.createElement('span');
-			label.textContent = 'Rows';
+			label.textContent = m.grid_table_rows();
 			const select = document.createElement('select');
 			select.className = 'select select-compact grid-table-page-size-select';
 			select.dataset.gridPageSize = 'true';
 			control.append(label, select);
 		}
 		const select = control.querySelector('select') as HTMLSelectElement;
-		select.replaceChildren(
-			...pageSizeOptions.map((option) => {
-				const el = document.createElement('option');
-				el.value = String(option);
-				el.textContent = String(option);
-				return el;
-			})
-		);
+		if (Array.from(select.options, (option) => option.value).join() !== pageSizeOptions.join()) {
+			select.replaceChildren(...pageSizeOptions.map((option) => new Option(String(option))));
+		}
 		select.value = String(selectedPageSize);
 		const summary = pagination.querySelector('.gridjs-summary');
 		const pages = pagination.querySelector('.gridjs-pages');
-		pagination.insertBefore(control, summary?.nextSibling ?? pages);
+		const before = summary?.nextSibling ?? pages;
+		if (before !== control && (control.parentNode !== pagination || control.nextSibling !== before)) {
+			pagination.insertBefore(control, before);
+		}
 
 		const prev = pagination.querySelector('.gridjs-pages-button-prev');
 		const next = pagination.querySelector('.gridjs-pages-button-next');
-		prev?.setAttribute('aria-label', 'Previous page');
-		prev?.setAttribute('title', 'Previous page');
-		next?.setAttribute('aria-label', 'Next page');
-		next?.setAttribute('title', 'Next page');
+		const previousLabel = m.grid_table_previous_page();
+		const nextLabel = m.grid_table_next_page();
+		prev?.setAttribute('aria-label', previousLabel);
+		prev?.setAttribute('title', previousLabel);
+		next?.setAttribute('aria-label', nextLabel);
+		next?.setAttribute('title', nextLabel);
 	}
 
 	function formatPaginationSummary(pagination: Element) {
 		const summary = pagination.querySelector('.gridjs-summary');
-		const text = summary?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
-		const match = text.match(/^Showing\s+(\d+)(?:\s+to\s+|\s*-\s*)(\d+)\s+of\s+(\d+)/i);
-		if (!summary || !match) return;
-		const [, from, to, total] = match;
+		if (!summary) return;
+		const showing = `${m.grid_table_showing()} `;
+		const of = m.grid_table_of();
+		const text = summary.textContent.replace(/\s+/g, ' ').trim();
+		if (!text.startsWith(showing)) return;
+		const match = text.slice(showing.length).match(/^(\d+)(?: to | *- *)(\d+) (.+?) (\d+)/i);
+		if (!match) return;
+		const [, from, to, separator, total] = match;
+		if (separator !== of || summary.textContent === `${showing}${from}-${to} ${of} ${total}`) return;
+		if (summary.children.length === 3 && Array.from(summary.children).every((el) => el.tagName === 'B')) {
+			// Keep Grid.js's nodes in place so it can update the counts on page changes.
+			const labels = [showing, '-', ` ${of} `, ''];
+			let part = 0;
+			for (const node of summary.childNodes) {
+				if (node.nodeType === Node.ELEMENT_NODE) part++;
+				else if (node.nodeType === Node.TEXT_NODE) {
+					node.textContent = labels[part];
+					labels[part] = '';
+				}
+			}
+			return;
+		}
 		summary.replaceChildren(
-			document.createTextNode('Showing '),
+			document.createTextNode(showing),
 			Object.assign(document.createElement('b'), { textContent: `${from}-${to}` }),
-			document.createTextNode(' of '),
+			document.createTextNode(` ${of} `),
 			Object.assign(document.createElement('b'), { textContent: total })
 		);
 	}
@@ -309,6 +336,9 @@
 		if (!container) return;
 		let cancelled = false;
 		let gridInstance: any;
+		const observer = new MutationObserver(installPageSizeControl);
+		observer.observe(container, { childList: true, characterData: true, subtree: true });
+		paginationObserver = observer;
 		container.addEventListener('click', handleClick);
 		container.addEventListener('change', handleChange);
 
@@ -344,8 +374,9 @@
 					pagination: {
 						previous: '‹',
 						next: '›',
-						showing: 'Showing',
+						showing: m.grid_table_showing(),
 						to: '-',
+						of: m.grid_table_of(),
 						results: '\u00a0'
 					}
 				},
@@ -378,6 +409,8 @@
 
 		return () => {
 			cancelled = true;
+			observer.disconnect();
+			paginationObserver = undefined;
 			gridInstance?.destroy();
 			grid = undefined;
 			if (searchTimer) clearTimeout(searchTimer);
@@ -394,7 +427,6 @@
 
 	function handleClick(e: MouseEvent) {
 		const target = e.target as HTMLElement;
-		if (target.closest('.gridjs-pages-button, .gridjs-th-sort')) schedulePageSizeControlInstall();
 		const button = target.closest('[data-action]') as HTMLElement | null;
 		if (button) triggerAction(button.dataset.action, button.dataset.rowId);
 	}

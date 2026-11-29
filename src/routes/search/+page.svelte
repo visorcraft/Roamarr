@@ -34,6 +34,9 @@
 	}: {
 		data: { trips: SearchTrip[]; hits?: SearchHit[]; semantic?: boolean; q?: string };
 	} = $props();
+	const hitCount = $derived(data.hits?.length ?? 0);
+	const tripCount = $derived(data.trips.length);
+	const hasResults = $derived(tripCount > 0 || hitCount > 0);
 </script>
 
 <header class="page-header">
@@ -41,7 +44,16 @@
 		<h1 class="page-title">Search Results</h1>
 		{#if data.q}
 			<p class="page-subtitle">
-				{data.trips.length} trip{data.trips.length === 1 ? '' : 's'} found
+				{#if tripCount > 0 && hitCount > 0}
+					{tripCount} trip{tripCount === 1 ? '' : 's'} · {hitCount}
+					{data.semantic ? 'matching item' : 'place'}{hitCount === 1 ? '' : 's'}
+				{:else if tripCount > 0}
+					{tripCount} trip{tripCount === 1 ? '' : 's'} found
+				{:else if hitCount > 0}
+					{hitCount} {data.semantic ? 'matching item' : 'place'}{hitCount === 1 ? '' : 's'} found
+				{:else}
+					0 results found
+				{/if}
 				{#if data.semantic}
 					<span class="badge badge-brand ml-2">Semantic</span>
 				{/if}
@@ -50,13 +62,13 @@
 	</div>
 </header>
 
-{#if data.semantic && data.hits && data.hits.length > 0}
+{#if data.hits && hitCount > 0}
 	<section class="mt-6">
 		<h2 class="section-title">Matching items</h2>
-		<ul class="mt-3 divide-y divide-border rounded-lg border border-border bg-card">
+		<ul class="card panel-list mt-3 overflow-hidden">
 			{#each data.hits as h (`${h.entityType}-${h.entityId}`)}
 				<li>
-					<a href={h.href} class="block px-4 py-3 hover:bg-muted/40">
+					<a href={h.href} class="row-link block px-4 py-3">
 						<div class="flex items-center gap-2">
 							<span class="badge badge-slate">{h.entityType}</span>
 							<span class="font-medium">{h.title}</span>
@@ -71,18 +83,20 @@
 	</section>
 {/if}
 
-{#if data.trips.length}
+{#if tripCount > 0}
 	<div class="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
 		{#each data.trips as t (t.id)}
 			<TripCard trip={t} />
 		{/each}
 	</div>
-{:else if data.q}
-	<EmptyState message={`No trips found for "${data.q}".`}>
+{/if}
+
+{#if data.q && !hasResults}
+	<EmptyState message={`No results found for "${data.q}".`}>
 		{#snippet icon()}<Icon name="search" class="h-6 w-6" />{/snippet}
 	</EmptyState>
-{:else}
-	<EmptyState message="Start typing to search your trips.">
+{:else if !hasResults}
+	<EmptyState message="Start typing to search your trips and places.">
 		{#snippet icon()}<Icon name="search" class="h-6 w-6" />{/snippet}
 	</EmptyState>
 {/if}

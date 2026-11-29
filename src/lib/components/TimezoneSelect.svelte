@@ -11,7 +11,7 @@
 
 	let { id, name, value = $bindable('UTC'), required = false, class: className = '' }: Props = $props();
 
-	const zones = $derived.by(() => {
+	function supportedZones() {
 		try {
 			const values = (
 				Intl as typeof Intl & { supportedValuesOf?: (calendar: string) => string[] }
@@ -21,7 +21,12 @@
 		} catch {
 			return ['UTC'];
 		}
-	});
+	}
+
+	const list = supportedZones();
+	const zones = $derived(
+		value && Info.isValidIANAZone(value) && !list.includes(value) ? [value, ...list] : list
+	);
 
 	function onChange(e: Event) {
 		value = (e.currentTarget as HTMLSelectElement).value;

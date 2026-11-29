@@ -105,6 +105,8 @@
 	"page_title_user_edit": "Edit user",
 	"page_title_user_new": "Create user",
 	"common_cancel": "Cancel",
+	"common_close": "Close",
+	"toast_dismiss": "Dismiss",
 	"common_confirm": "Confirm",
 	"common_confirm_title": "Are you sure?",
 	"common_copy": "Copy",
@@ -510,6 +512,11 @@
 	"grid_table_actions": "Actions",
 	"grid_table_search": "Search",
 	"grid_table_search_label": "Search table",
+	"grid_table_rows": "Rows",
+	"grid_table_previous_page": "Previous page",
+	"grid_table_next_page": "Next page",
+	"grid_table_showing": "Showing",
+	"grid_table_of": "of",
 	"autocomplete_no_results": "No matches",
 	"autocomplete_clear": "Clear selection"
 }

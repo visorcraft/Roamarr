@@ -1,4 +1,5 @@
 import { listViewableTrips, canView, viewerProjection } from '../sharing';
+import { listPlaces } from '../places';
 import * as tripsRepo from '../repositories/tripsRepo';
 import {
 	embeddingsReady,
@@ -11,7 +12,7 @@ export type GlobalSearchTrip = ReturnType<typeof listViewableTrips>[number];
 export type GlobalSearchResult = {
 	/** Trip cards for the existing search UI (semantic and/or lexical). */
 	trips: GlobalSearchTrip[];
-	/** Flattened ANN hits (trips + segments + places) when embeddings are ready. */
+	/** Flattened semantic hits or lexical saved-place hits. */
 	hits: SearchHit[];
 	/** Whether ANN semantic ranking was used. */
 	semantic: boolean;
@@ -67,7 +68,16 @@ export async function globalSearch(userId: number, rawQuery: string): Promise<Gl
 	}
 
 	const trips = listViewableTrips(userId, { q, filter: 'active' });
-	return { trips, hits: [], semantic: false, q };
+	const matchedPlaces = listPlaces(userId, { search: q });
+	const hits: SearchHit[] = matchedPlaces.map((place) => ({
+		entityType: 'place',
+		entityId: place.id,
+		ownerId: place.userId,
+		title: place.name,
+		body: [place.address, place.description, place.status].filter(Boolean).join(' '),
+		href: `/places?q=${encodeURIComponent(place.name)}`
+	}));
+	return { trips, hits, semantic: false, q };
 }
 
 /** Fire-and-forget reindex helper so write paths never block on embeddings. */

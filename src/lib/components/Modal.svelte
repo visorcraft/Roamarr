@@ -1,6 +1,8 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { browser } from '$app/env';
+	import { m } from '$lib/paraglide/messages';
+	import Icon from './Icon.svelte';
 
 	interface Props {
 		open: boolean;
@@ -31,9 +33,14 @@
 		onclose?.();
 	}
 
+	function requestClose() {
+		if (dialogEl?.open) dialogEl.close();
+		else handleClose();
+	}
+
 	function handleBackdropClick(event: MouseEvent) {
 		if (event.target === dialogEl) {
-			dialogEl?.close();
+			requestClose();
 		}
 	}
 </script>
@@ -49,6 +56,14 @@
 		{#if title}
 			<div class="modal-head">
 				<h2 class="modal-title" id={titleId}>{title}</h2>
+				<button
+					type="button"
+					class="icon-button -mr-1 h-8 w-8 shrink-0"
+					aria-label={m.common_close()}
+					onclick={requestClose}
+				>
+					<Icon name="close" class="h-4 w-4" />
+				</button>
 			</div>
 		{/if}
 		<div class="modal-body">
@@ -67,8 +82,9 @@
 		position: fixed;
 		inset: 0;
 		margin: auto;
-		width: 100%;
-		max-width: 28rem;
+		width: min(calc(100vw - 2rem), 28rem);
+		max-width: calc(100vw - 2rem);
+		max-height: calc(100dvh - 2rem);
 		padding: 0;
 		border: none;
 		background: transparent;
@@ -80,6 +96,9 @@
 	}
 	.modal-panel {
 		position: relative;
+		display: flex;
+		flex-direction: column;
+		max-height: calc(100dvh - 2rem);
 		overflow: hidden;
 		border-radius: 0.75rem;
 		box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.35);
@@ -87,6 +106,11 @@
 		color: var(--theme-ink, inherit);
 	}
 	.modal-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.75rem;
+		flex-shrink: 0;
 		padding: 1rem 1.25rem;
 		border-bottom: 1px solid var(--theme-line);
 	}
@@ -96,10 +120,14 @@
 		color: var(--theme-strong);
 	}
 	.modal-body {
+		flex: 1 1 auto;
+		overflow-y: auto;
+		min-height: 0;
 		padding: 1rem 1.25rem;
 		color: var(--theme-ink);
 	}
 	.modal-foot {
+		flex-shrink: 0;
 		display: flex;
 		flex-wrap: wrap;
 		justify-content: flex-end;

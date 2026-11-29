@@ -452,6 +452,7 @@ export async function semanticSearch(
 
 		let safeBody = row.body as string;
 		let safeTitle = row.title as string;
+		let safeHref = row.href as string;
 		let tripId: number | undefined;
 		if (entityType === 'trip') {
 			const trip = tripsRepo.getTripById(entityId);
@@ -494,6 +495,8 @@ export async function semanticSearch(
 				.where(eq(placesTable.id, BigInt(entityId)))
 				.executeSync()[0];
 			if (!place || Number(place.user_id) !== userId) continue;
+			safeTitle = place.name;
+			safeHref = `/places?q=${encodeURIComponent(place.name)}`;
 		} else {
 			continue;
 		}
@@ -505,7 +508,7 @@ export async function semanticSearch(
 			ownerId: Number(row.owner_id),
 			title: safeTitle,
 			body: safeBody,
-			href: row.href as string,
+			href: safeHref,
 			...(tripId !== undefined ? { tripId } : {})
 		});
 		if (hits.length >= limit) break;

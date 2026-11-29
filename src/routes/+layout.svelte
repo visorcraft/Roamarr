@@ -119,6 +119,11 @@
 			? (data.flash.variant as ToastVariant)
 			: 'success'
 	);
+	let toastNonce = $state(0);
+	$effect(() => {
+		void data;
+		if (toastMessage) toastNonce = untrack(() => toastNonce) + 1;
+	});
 
 	onMount(() => {
 		const disconnectPickerInputs = installPickerInputs();
@@ -203,11 +208,9 @@
 
 	function goToSearch() {
 		const q = searchValue.trim();
-		if (q) {
-			goto(`/search?q=${encodeURIComponent(q)}`, { replace: true });
-		} else {
-			goto('/search', { replace: true });
-		}
+		goto(q ? `/search?q=${encodeURIComponent(q)}` : '/search', {
+			replace: page.url.pathname === '/search'
+		});
 	}
 
 	function handleSearchInput() {
@@ -469,7 +472,7 @@
 
 	<div class="theme-root" data-theme={data.themeId}>
 	<a href="#main-content" class="skip-link">Skip to content</a>
-	<Toast message={toastMessage} variant={toastVariant} />
+	<Toast message={toastMessage} variant={toastVariant} flashKey={toastNonce} />
 
 	{#if standalone}
 		<div class="flex min-h-screen flex-col">

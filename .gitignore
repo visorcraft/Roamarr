@@ -64,8 +64,7 @@ test-results/
 .vitest/
 tests/e2e/.auth/
 roamarr-*.png
-attachments/
-!src/lib/server/attachments/
+/attachments/
 roamarr.db
 
 # Local migration/alter notes (do not commit)

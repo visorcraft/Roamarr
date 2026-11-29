@@ -149,6 +149,179 @@ describe('optimizeTripDay', () => {
 		);
 	});
 
+	test('a multi-night hotel anchors later stay days including two-stop days', () => {
+		const u = makeUser(kit);
+		const t = makeTrip(kit, u.id);
+		makeSegment(kit, t.id, {
+			type: 'hotel',
+			startAt: '2026-07-10T15:00:00Z',
+			endAt: '2026-07-14T11:00:00Z',
+			cityLat: 0,
+			cityLng: 0
+		});
+
+		function twoStops(date: string) {
+			const far = makeSegment(kit, t.id, {
+				type: 'poi',
+				startAt: `${date}T00:00:00Z`,
+				cityLat: 10,
+				cityLng: 10
+			});
+			const near = makeSegment(kit, t.id, {
+				type: 'poi',
+				startAt: `${date}T00:00:00Z`,
+				cityLat: 0.1,
+				cityLng: 0
+			});
+			return { far, near };
+		}
+
+		const day2 = twoStops('2026-07-11');
+		const day3 = twoStops('2026-07-12');
+		const checkout = twoStops('2026-07-14');
+		const after = twoStops('2026-07-15');
+
+		expect(planTripDay(u.id, t.id, '2026-07-11').orderedSegmentIds).toEqual([day2.near.id, day2.far.id]);
+		expect(planTripDay(u.id, t.id, '2026-07-12').orderedSegmentIds).toEqual([day3.near.id, day3.far.id]);
+		expect(planTripDay(u.id, t.id, '2026-07-14').orderedSegmentIds).toEqual([
+			checkout.near.id,
+			checkout.far.id
+		]);
+		expect(planTripDay(u.id, t.id, '2026-07-15').orderedSegmentIds).toEqual([after.far.id, after.near.id]);
+	});
+
+	test('same-day hotel check-in anchors ahead of a spanning stay', () => {
+		const u = makeUser(kit);
+		const t = makeTrip(kit, u.id);
+		const date = '2026-07-12';
+		// 06:00Z is still 2026-07-11 in Los Angeles, so this hotel spans the date.
+		// Its later instant would win a spanning-only sort over the same-day check-in.
+		makeSegment(kit, t.id, {
+			type: 'hotel',
+			startAt: '2026-07-12T06:00:00Z',
+			startTz: 'America/Los_Angeles',
+			endAt: '2026-07-20T06:00:00Z',
+			endTz: 'America/Los_Angeles',
+			cityLat: 10,
+			cityLng: 10
+		});
+		makeSegment(kit, t.id, {
+			type: 'hotel',
+			startAt: '2026-07-12T01:00:00Z',
+			endAt: '2026-07-13T11:00:00Z',
+			cityLat: 0,
+			cityLng: 0
+		});
+		const nearSpan = makeSegment(kit, t.id, {
+			type: 'poi',
+			startAt: `${date}T00:00:00Z`,
+			cityLat: 10.1,
+			cityLng: 10
+		});
+		const nearCheckin = makeSegment(kit, t.id, {
+			type: 'poi',
+			startAt: `${date}T00:00:00Z`,
+			cityLat: 0.1,
+			cityLng: 0
+		});
+
+		expect(planTripDay(u.id, t.id, date).orderedSegmentIds).toEqual([nearCheckin.id, nearSpan.id]);
+	});
+
+	test('a future hotel does not anchor a two-stop or three-stop day', () => {
+		const u = makeUser(kit);
+		const t = makeTrip(kit, u.id);
+		makeSegment(kit, t.id, {
+			type: 'hotel',
+			startAt: '2026-07-20T15:00:00Z',
+			endAt: '2026-07-24T11:00:00Z',
+			cityLat: 0,
+			cityLng: 0
+		});
+		const far = makeSegment(kit, t.id, { type: 'poi', startAt: UNTIMED, cityLat: 10, cityLng: 10 });
+		const near = makeSegment(kit, t.id, { type: 'poi', startAt: UNTIMED, cityLat: 0.1, cityLng: 0 });
+		expect(planTripDay(u.id, t.id, DAY).orderedSegmentIds).toEqual([far.id, near.id]);
+
+		const day3 = '2026-07-11';
+		const at = `${day3}T00:00:00Z`;
+		const south = makeSegment(kit, t.id, { type: 'poi', startAt: at, cityLat: -5, cityLng: 0 });
+		const mid = makeSegment(kit, t.id, { type: 'poi', startAt: at, cityLat: 0, cityLng: 0 });
+		const north = makeSegment(kit, t.id, { type: 'poi', startAt: at, cityLat: 9, cityLng: 0 });
+		// Unanchored seed is the southernmost stop. A hotel at the origin would
+		// have led with `mid` instead.
+		expect(planTripDay(u.id, t.id, day3).orderedSegmentIds).toEqual([south.id, mid.id, north.id]);
+	});
+
+	test('anchored two-stop day reorders toward the hotel; unanchored keeps input order', () => {
+		const u = makeUser(kit);
+		const anchored = makeTrip(kit, u.id);
+		makeSegment(kit, anchored.id, {
+			type: 'hotel',
+			startAt: '2026-07-10T15:00:00Z',
+			cityLat: 0,
+			cityLng: 0
+		});
+		const far = makeSegment(kit, anchored.id, { type: 'poi', startAt: UNTIMED, cityLat: 10, cityLng: 10 });
+		const near = makeSegment(kit, anchored.id, { type: 'poi', startAt: UNTIMED, cityLat: 0.1, cityLng: 0 });
+
+		const result = optimizeTripDay(u.id, anchored.id, DAY);
+		expect(result.orderedSegmentIds).toEqual([near.id, far.id]);
+		expect(getSegmentById(near.id)!.daySortOrder).toBe(1);
+		expect(getSegmentById(far.id)!.daySortOrder).toBe(2);
+		const entries = auditEntries(anchored.id);
+		expect(entries).toHaveLength(1);
+		expect(entries[0].action).toBe('trip_day_optimize');
+
+		const open = makeTrip(kit, u.id);
+		const farOpen = makeSegment(kit, open.id, { type: 'poi', startAt: UNTIMED, cityLat: 10, cityLng: 10 });
+		const nearOpen = makeSegment(kit, open.id, { type: 'poi', startAt: UNTIMED, cityLat: 0.1, cityLng: 0 });
+		expect(optimizeTripDay(u.id, open.id, DAY).orderedSegmentIds).toEqual([farOpen.id, nearOpen.id]);
+	});
+
+	test('a hotel stay anchors by its local calendar dates', () => {
+		const u = makeUser(kit);
+		const t = makeTrip(kit, u.id);
+		// 16:00Z is 01:00 the next calendar day in Tokyo, so the stay is
+		// 2026-07-11 through 2026-07-14 locally (2026-07-10 through 2026-07-13 in UTC).
+		makeSegment(kit, t.id, {
+			type: 'hotel',
+			startAt: '2026-07-10T16:00:00Z',
+			startTz: 'Asia/Tokyo',
+			endAt: '2026-07-13T16:00:00Z',
+			endTz: 'Asia/Tokyo',
+			cityLat: 0,
+			cityLng: 0
+		});
+
+		function twoStops(date: string) {
+			const far = makeSegment(kit, t.id, {
+				type: 'poi',
+				startAt: `${date}T00:00:00Z`,
+				cityLat: 10,
+				cityLng: 10
+			});
+			const near = makeSegment(kit, t.id, {
+				type: 'poi',
+				startAt: `${date}T00:00:00Z`,
+				cityLat: 0.1,
+				cityLng: 0
+			});
+			return { far, near };
+		}
+
+		const beforeLocalCheckIn = twoStops('2026-07-10');
+		const localCheckout = twoStops('2026-07-14');
+
+		expect(planTripDay(u.id, t.id, '2026-07-10').orderedSegmentIds).toEqual([
+			beforeLocalCheckIn.far.id,
+			beforeLocalCheckIn.near.id
+		]);
+		expect(planTripDay(u.id, t.id, '2026-07-14').orderedSegmentIds).toEqual([
+			localCheckout.near.id,
+			localCheckout.far.id
+		]);
+	});
+
 	test('planTripDay previews without writing or auditing', () => {
 		const u = makeUser(kit);
 		const t = makeTrip(kit, u.id);

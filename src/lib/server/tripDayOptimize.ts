@@ -41,20 +41,23 @@ function hasCoords(s: SegmentRow): boolean {
 	return s.cityLat != null && s.cityLng != null;
 }
 
-function segmentsForDay(tripId: number, date: string): SegmentRow[] {
-	return listSegmentsForTrip(tripId).filter((s) => segmentLocalDateKey(s.startAt, s.startTz) === date);
+function segmentsForDay(allSegments: SegmentRow[], date: string): SegmentRow[] {
+	return allSegments.filter((s) => segmentLocalDateKey(s.startAt, s.startTz) === date);
 }
 
 /** The day's lodging anchor: a hotel starting that day, else one spanning it. */
-function lodgingStartPoint(daySegments: SegmentRow[], date: string): GeoPoint | null {
-	const hotels = daySegments.filter((s) => s.type === 'hotel' && hasCoords(s));
+function lodgingStartPoint(allSegments: SegmentRow[], date: string): GeoPoint | null {
+	const hotels = allSegments.filter((s) => s.type === 'hotel' && hasCoords(s));
 	const startingToday = hotels
 		.filter((s) => segmentLocalDateKey(s.startAt, s.startTz) === date)
-		.sort((a, b) => (a.startAt ?? '').localeCompare(b.startAt ?? ''));
-	const spanning = hotels.filter((s) => {
-		const endKey = segmentLocalDateKey(s.endAt, s.endTz ?? s.startTz);
-		return endKey != null && endKey >= date;
-	});
+		.sort((a, b) => (a.startAt ?? '').localeCompare(b.startAt ?? '') || a.id - b.id);
+	const spanning = hotels
+		.filter((s) => {
+			const startKey = segmentLocalDateKey(s.startAt, s.startTz);
+			const endKey = segmentLocalDateKey(s.endAt, s.endTz ?? s.startTz);
+			return startKey != null && startKey <= date && endKey != null && endKey >= date;
+		})
+		.sort((a, b) => (b.startAt ?? '').localeCompare(a.startAt ?? '') || a.id - b.id);
 	const anchor = startingToday[0] ?? spanning[0];
 	return anchor ? { lat: anchor.cityLat!, lng: anchor.cityLng! } : null;
 }
@@ -67,7 +70,8 @@ function lodgingStartPoint(daySegments: SegmentRow[], date: string): GeoPoint | 
 export function planTripDay(userId: number, tripId: number, date: string): TripDayOptimization {
 	requireEditableTrip(userId, tripId);
 	requireIsoDate(date);
-	const daySegments = segmentsForDay(tripId, date);
+	const allSegments = listSegmentsForTrip(tripId);
+	const daySegments = segmentsForDay(allSegments, date);
 	const candidates = daySegments
 		.filter((s) => isUntimedSegment(s.startAt, s.startTz) && hasCoords(s))
 		.sort(compareSegmentsWithinDay);
@@ -79,7 +83,7 @@ export function planTripDay(userId: number, tripId: number, date: string): TripD
 			applied: false
 		};
 	}
-	const start = lodgingStartPoint(daySegments, date);
+	const start = lodgingStartPoint(allSegments, date);
 	const { orderedIds, totalDistanceMeters } = optimizeRoute(
 		candidates.map((s) => ({ id: s.id, lat: s.cityLat!, lng: s.cityLng! })),
 		start
@@ -113,7 +117,7 @@ export function optimizeTripDay(userId: number, tripId: number, date: string): T
 export function tripDayDirectionsPoints(userId: number, tripId: number, date: string): GeoPoint[] {
 	requireViewableTrip(userId, tripId);
 	requireIsoDate(date);
-	return segmentsForDay(tripId, date)
+	return segmentsForDay(listSegmentsForTrip(tripId), date)
 		.sort(compareSegmentsWithinDay)
 		.filter(hasCoords)
 		.map((s) => ({ lat: s.cityLat!, lng: s.cityLng! }));

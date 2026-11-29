@@ -112,11 +112,15 @@ function twoOpt(order: RouteItem[], start: GeoPoint | null): RouteItem[] {
  *
  * - `start` pins the beginning of the path (e.g. the day's lodging); it is
  *   included in the total distance but not in the output id list.
- * - Fewer than 3 items keep their input order (any order is equally short).
+ * - With `start == null`, fewer than 3 items keep their input order: an open
+ *   path of two stops is the same length either way.
+ * - With `start != null`, two stops are ordered by nearest neighbor so the
+ *   closer stop is first (`start -> first` differs). Exact ties keep input
+ *   order. A single item still keeps its place and counts `start -> item`.
  */
 export function optimizeRoute(items: RouteItem[], start: GeoPoint | null = null): RouteOptimization {
 	if (items.length === 0) return { orderedIds: [], totalDistanceMeters: 0 };
-	if (items.length < 3) {
+	if (items.length < 2 || (start == null && items.length < 3)) {
 		return { orderedIds: items.map((i) => i.id), totalDistanceMeters: pathDistance(items, start) };
 	}
 	const seeded = nearestNeighborOrder(items, start);

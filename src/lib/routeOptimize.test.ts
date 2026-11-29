@@ -33,6 +33,27 @@ describe('optimizeRoute', () => {
 		expect(result.totalDistanceMeters).toBeGreaterThan(0);
 	});
 
+	test('two items with a fixed start visit the nearer stop first', () => {
+		const start = { lat: 0, lng: 0 };
+		const far = { id: 'far', lat: 10, lng: 10 };
+		const near = { id: 'near', lat: 0.1, lng: 0 };
+		const result = optimizeRoute([far, near], start);
+		const anchored = haversineMeters(start, near) + haversineMeters(near, far);
+		const reversed = haversineMeters(start, far) + haversineMeters(far, near);
+		expect(result.orderedIds).toEqual(['near', 'far']);
+		expect(result.totalDistanceMeters).toBe(anchored);
+		expect(anchored).toBeLessThan(reversed);
+	});
+
+	test('two equidistant items with a fixed start keep input order', () => {
+		const start = { lat: 0, lng: 0 };
+		const east = { id: 'east', lat: 0, lng: 1 };
+		const west = { id: 'west', lat: 0, lng: -1 };
+		expect(haversineMeters(start, east)).toBe(haversineMeters(start, west));
+		expect(optimizeRoute([east, west], start).orderedIds).toEqual(['east', 'west']);
+		expect(optimizeRoute([west, east], start).orderedIds).toEqual(['west', 'east']);
+	});
+
 	test('fixed start contributes to the total distance', () => {
 		const withoutStart = optimizeRoute([{ id: 1, lat: 0, lng: 0 }]);
 		const withStart = optimizeRoute([{ id: 1, lat: 0, lng: 0 }], { lat: 1, lng: 0 });

@@ -104,13 +104,15 @@ describe('existing behavior preserved', () => {
 describe('code and strikethrough', () => {
 	test('renders inline code without formatting its contents', () => {
 		const out = renderMarkdown('run `**not bold**` now');
-		expect(out).toContain('<code class="rounded bg-muted/40 px-1 py-0.5">**not bold**</code>');
+		expect(out).toContain('<code class="md-code-inline">**not bold**</code>');
+		expect(out).not.toContain('bg-muted/40');
 		expect(out).not.toContain('<strong>not bold</strong>');
 	});
 
 	test('renders fenced code blocks without formatting their contents', () => {
 		const out = renderMarkdown('```\n# not a heading\n- not a list\n```');
-		expect(out).toContain('<pre');
+		expect(out).toContain('<pre class="md-code-block"><code>');
+		expect(out).not.toContain('bg-muted/40');
 		expect(out).toContain('# not a heading\n- not a list');
 		expect(out).not.toContain('<h1>');
 		expect(out).not.toContain('<ul');
@@ -130,6 +132,44 @@ describe('code and strikethrough', () => {
 
 	test('renders strikethrough', () => {
 		expect(renderMarkdown('~~gone~~')).toContain('<del>gone</del>');
+	});
+});
+
+test.each(['\r\n', '\r'])('normalizes %j line endings', (lineEnding) => {
+	const md = 'Intro\n\nAnother paragraph\n\n# Heading\n\n- one\n- two\n\n> line 1\n> line 2\n\n```js\nconst x = 1;\nconst y = 2;\n```';
+	expect(renderMarkdown(md.replace(/\n/g, lineEnding))).toBe(renderMarkdown(md));
+});
+
+describe('blockquotes', () => {
+	const quote = (content: string) =>
+		`<blockquote class="border-l-2 border-(--theme-line) pl-3 text-readable">${content}</blockquote>`;
+
+	test.each([
+		['> quote', 'quote'],
+		['> line 1\n>\tline 2', 'line 1<br />line 2'],
+		['> line 1\n>\n> line 2', 'line 1<br /><br />line 2'],
+		['> **bold** and `code`', '<strong>bold</strong> and <code class="md-code-inline">code</code>']
+	])('renders %j as a blockquote', (md, content) => {
+		expect(renderMarkdown(md)).toBe(quote(content));
+	});
+
+	test.each(['\n', '\n\n'])('keeps a blockquote between paragraphs separated by %j', (separator) => {
+		const md = ['intro', '> quoted', 'after'].join(separator);
+		expect(renderMarkdown(md)).toBe(
+			`<p class="leading-relaxed">intro</p>\n${quote('quoted')}\n<p class="leading-relaxed">after</p>`
+		);
+	});
+
+	test('keeps a non-spaced comparison as text', () => {
+		expect(renderMarkdown('>100')).toBe('<p class="leading-relaxed">&gt;100</p>');
+	});
+
+	test.each([
+		['<script>alert(1)</script>', '&lt;script&gt;alert(1)&lt;/script&gt;'],
+		['<img src=x onerror="alert(1)">', '&lt;img src=x onerror=&quot;alert(1)&quot;&gt;'],
+		['[x](javascript:alert(1))', '[x](javascript:alert(1))']
+	])('keeps unsafe quote content %j literal', (md, content) => {
+		expect(renderMarkdown(`> ${md}`)).toBe(quote(content));
 	});
 });
 

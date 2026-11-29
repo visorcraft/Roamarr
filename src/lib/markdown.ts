@@ -4,6 +4,7 @@ export function renderMarkdown(md: string): string {
 	// text, so captured groups can never inject markup. NUL bytes are
 	// stripped because they are used as internal placeholder sentinels.
 	let html = md
+		.replace(/\r\n?/g, '\n')
 		.replace(/\x00/g, '')
 		.replace(/&/g, '&amp;')
 		.replace(/</g, '&lt;')
@@ -47,6 +48,14 @@ export function renderMarkdown(md: string): string {
 	// Links [text](url) — http(s) only, so javascript: etc. can never land in href.
 	html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" class="link">$1</a>');
 
+	// Give the quote its own paragraph boundaries even when adjacent to other text.
+	html = html.replace(/^&gt;[ \t]+[^\n]*(?:\n&gt;(?:[ \t]+[^\n]*|(?=\n|$)))*/gm, (quote, offset: number, source: string) => {
+		const content = quote.replace(/^&gt;[ \t]*/gm, '').replace(/\n/g, '<br />');
+		const before = offset > 0 ? '\n\n' : '';
+		const after = offset + quote.length < source.length ? '\n\n' : '';
+		return `${before}<blockquote class="border-l-2 border-(--theme-line) pl-3 text-readable">${content}</blockquote>${after}`;
+	});
+
 	// Unordered lists
 	html = html.replace(/(^|\n)([-*]\s+.*(?:\n|$))+/g, (match) => {
 		const items = match
@@ -82,11 +91,11 @@ export function renderMarkdown(md: string): string {
 	html = html.replace(
 		/\x00B(\d+)\x00/g,
 		(_match, i: string) =>
-			`<pre class="overflow-x-auto rounded-md bg-muted/40 p-3 text-sm"><code>${codeBlocks[Number(i)] ?? ''}</code></pre>`
+			`<pre class="md-code-block"><code>${codeBlocks[Number(i)] ?? ''}</code></pre>`
 	);
 	html = html.replace(
 		/\x00I(\d+)\x00/g,
-		(_match, i: string) => `<code class="rounded bg-muted/40 px-1 py-0.5">${inlineCodes[Number(i)] ?? ''}</code>`
+		(_match, i: string) => `<code class="md-code-inline">${inlineCodes[Number(i)] ?? ''}</code>`
 	);
 
 	return html;

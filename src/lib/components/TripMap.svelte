@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { browser } from '$app/env';
-	import type { Map as MapType } from 'maplibre-gl';
+	import type { Map as MapType, Marker as MarkerType } from 'maplibre-gl';
+	import Icon from '$lib/components/Icon.svelte';
 	import { loadGpxTracks, type GpxTrackRef } from '$lib/gpxTracks';
 
 	let {
@@ -27,6 +28,7 @@
 
 	let container = $state<HTMLDivElement | null>(null);
 	let map = $state<MapType | null>(null);
+	let marker: MarkerType | null = null;
 	let showTracks = $state(true);
 	// Layer ids of loaded GPX tracks, for the visibility toggle.
 	let trackLayerIds = $state<string[]>([]);
@@ -65,7 +67,7 @@
 			instance.remove();
 			return;
 		}
-		new maplibregl.Marker().setLngLat([lng, lat]).addTo(instance);
+		marker = new maplibregl.Marker().setLngLat([lng, lat]).addTo(instance);
 		map = instance;
 
 		if (tracks.length === 0) return;
@@ -108,11 +110,13 @@
 		destroyed = true;
 		map?.remove();
 		map = null;
+		marker = null;
 	});
 
 	$effect(() => {
 		if (!map) return;
 		map.setCenter([lng, lat]);
+		marker?.setLngLat([lng, lat]);
 	});
 
 	$effect(() => {
@@ -144,7 +148,7 @@
 			onclick={onExpand}
 			aria-label={`Open 3D globe centered on ${cityName}`}
 		>
-			<span class="globe-open-chip">🌐 Globe view</span>
+			<span class="globe-open-chip"><Icon name="globe" class="h-3.5 w-3.5" /> Globe view</span>
 		</button>
 	{/if}
 </div>
@@ -152,6 +156,8 @@
 <style>
 	.map-track-toggle {
 		position: absolute;
+		z-index: 2;
+		pointer-events: auto;
 		top: 0.5rem;
 		left: 0.5rem;
 		display: flex;
@@ -170,6 +176,7 @@
 	}
 	.globe-open {
 		position: absolute;
+		z-index: 1;
 		inset: 0;
 		display: flex;
 		align-items: flex-start;
@@ -186,6 +193,9 @@
 		padding: 0.6rem 0.75rem;
 	}
 	.globe-open-chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.3rem;
 		border-radius: 0.375rem;
 		background: rgba(0, 0, 0, 0.6);
 		color: #fff;

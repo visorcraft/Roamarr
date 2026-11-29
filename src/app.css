@@ -496,6 +496,18 @@
 }
 
 @layer components {
+	.md-code-block {
+		@apply overflow-x-auto rounded-md p-3 text-sm;
+		background-color: var(--theme-panel-raised);
+		border: 1px solid var(--theme-line);
+		color: var(--theme-ink);
+	}
+	.md-code-inline {
+		@apply rounded px-1 py-0.5;
+		background-color: var(--theme-panel-raised);
+		border: 1px solid var(--theme-line);
+		color: var(--theme-ink);
+	}
 	.brand-mark {
 		position: relative;
 		background: transparent;
@@ -1565,9 +1577,9 @@ button.card:hover,
 		display: none;
 	}
 	.trip-hero-map-layer {
-		@apply pointer-events-none absolute inset-0 overflow-hidden;
+		@apply pointer-events-none absolute inset-0 isolate overflow-hidden;
 	}
-	.trip-hero-map-layer :where(button) {
+	.trip-hero-map-layer :where(button, .map-track-toggle) {
 		pointer-events: auto;
 	}
 	.trip-hero-map-scrim {

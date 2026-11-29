@@ -1,10 +1,16 @@
 <script lang="ts">
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { browser } from '$app/env';
-	import type { GeoJSONSource, Map as MapType, Popup } from 'maplibre-gl';
+	import type { GeoJSONSource, LngLatLike, Map as MapType, MapLayerMouseEvent, Popup } from 'maplibre-gl';
 	import type { FeatureCollection } from 'geojson';
 	import type { GpxBounds } from '$lib/gpx';
-	import { loadGpxTracks, type GpxTrackRef } from '$lib/gpxTracks';
+	import {
+		createGpxPopupContent,
+		formatTrackDistance,
+		formatWaypointElevation,
+		loadGpxTracks,
+		type GpxTrackRef
+	} from '$lib/gpxTracks';
 
 	export interface PlaceMarker {
 		id: number;
@@ -39,7 +45,16 @@
 	let loadedTrackBounds: GpxBounds[] = [];
 	let trackSyncVersion = 0;
 	let activePopup: Popup | null = null;
+	let activePopupIsGpx = false;
+	let trackListenerCleanups: (() => void)[] = [];
 	let destroyed = false;
+
+	function closeGpxPopup() {
+		if (!activePopupIsGpx) return;
+		activePopup?.remove();
+		activePopup = null;
+		activePopupIsGpx = false;
+	}
 
 	function toGeoJSON(items: PlaceMarker[]): FeatureCollection {
 		return {
@@ -67,6 +82,9 @@
 	}
 
 	function clearTrackLayers(m: MapType) {
+		for (const off of trackListenerCleanups) off();
+		trackListenerCleanups = [];
+		closeGpxPopup();
 		for (const id of untrack(() => trackLayerIds)) m.removeLayer(id);
 		for (const id of trackSourceIds) m.removeSource(id);
 		trackLayerIds = [];
@@ -154,6 +172,7 @@
 				const name = String(feature.properties?.name ?? '');
 				const placeId = Number(feature.properties?.id);
 				activePopup?.remove();
+				activePopupIsGpx = false;
 				const popup = new maplibregl.Popup({ closeButton: false })
 					.setLngLat(feature.geometry.coordinates as [number, number]);
 				if (onSelectPlace && Number.isInteger(placeId) && placeId > 0) {
@@ -208,8 +227,11 @@
 	onDestroy(() => {
 		destroyed = true;
 		trackSyncVersion++;
+		for (const off of trackListenerCleanups) off();
+		trackListenerCleanups = [];
 		activePopup?.remove();
 		activePopup = null;
+		activePopupIsGpx = false;
 		map?.remove();
 		map = null;
 		styleLoaded = false;
@@ -228,19 +250,42 @@
 			return;
 		}
 		void loadGpxTracks(currentTracks).then((loaded) => {
-			if (destroyed || version !== trackSyncVersion || map !== m) return;
+			if (destroyed || version !== trackSyncVersion || map !== m || !maplibre) return;
 			clearTrackLayers(m);
+			const maplibregl = maplibre;
 			const visibility = untrack(() => showTracks) ? 'visible' : 'none';
 			const layerIds: string[] = [];
+			const openTrackPopup = (lngLat: LngLatLike, title: string, subtitle: string | null) => {
+				activePopup?.remove();
+				activePopup = new maplibregl.Popup({ closeButton: false })
+					.setLngLat(lngLat)
+					.setDOMContent(createGpxPopupContent(title, subtitle))
+					.addTo(m);
+				activePopupIsGpx = true;
+			};
+			const bindPointer = (layerId: string) => {
+				const enter = () => {
+					m.getCanvas().style.cursor = 'pointer';
+				};
+				const leave = () => {
+					m.getCanvas().style.cursor = '';
+				};
+				m.on('mouseenter', layerId, enter);
+				m.on('mouseleave', layerId, leave);
+				trackListenerCleanups.push(() => m.off('mouseenter', layerId, enter));
+				trackListenerCleanups.push(() => m.off('mouseleave', layerId, leave));
+			};
 			loaded.forEach((track, i) => {
 				const source = `gpx-track-${version}-${i}`;
 				const casingId = `${source}-casing`;
 				const lineId = `${source}-line`;
+				const waypointsId = `${source}-waypoints`;
 				m.addSource(source, { type: 'geojson', data: track.geojson });
 				m.addLayer({
 					id: casingId,
 					type: 'line',
 					source,
+					filter: ['!=', ['geometry-type'], 'Point'],
 					layout: { visibility },
 					paint: { 'line-color': '#ffffff', 'line-width': 5, 'line-opacity': 0.6 }
 				});
@@ -248,11 +293,48 @@
 					id: lineId,
 					type: 'line',
 					source,
+					filter: ['!=', ['geometry-type'], 'Point'],
 					layout: { visibility },
 					paint: { 'line-color': track.color, 'line-width': 2.5 }
 				});
+				m.addLayer({
+					id: waypointsId,
+					type: 'circle',
+					source,
+					filter: ['==', ['geometry-type'], 'Point'],
+					layout: { visibility },
+					paint: {
+						'circle-color': track.color,
+						'circle-radius': 6,
+						'circle-stroke-width': 2,
+						'circle-stroke-color': '#ffffff'
+					}
+				});
+				const onWaypointClick = (e: MapLayerMouseEvent) => {
+					const feature = e.features?.[0];
+					if (!feature || feature.geometry.type !== 'Point') return;
+					const coords = feature.geometry.coordinates as [number, number];
+					const rawName = feature.properties?.name;
+					const name = typeof rawName === 'string' && rawName.trim() ? rawName.trim() : 'Waypoint';
+					const ele = formatWaypointElevation(feature.properties?.ele);
+					openTrackPopup(coords, name, ele ? `Elevation: ${ele}` : null);
+				};
+				const onLineClick = (e: MapLayerMouseEvent) => {
+					if (m.queryRenderedFeatures?.(e.point, { layers: [waypointsId] })?.length) return;
+					const rawFeatureName = e.features?.[0]?.properties?.name;
+					const featureName = typeof rawFeatureName === 'string' ? rawFeatureName.trim() : '';
+					const title = track.label?.trim() || featureName || 'GPX track';
+					const distance = formatTrackDistance(track.stats?.distanceM);
+					openTrackPopup(e.lngLat, title, distance || null);
+				};
+				m.on('click', waypointsId, onWaypointClick);
+				m.on('click', lineId, onLineClick);
+				trackListenerCleanups.push(() => m.off('click', waypointsId, onWaypointClick));
+				trackListenerCleanups.push(() => m.off('click', lineId, onLineClick));
+				bindPointer(lineId);
+				bindPointer(waypointsId);
 				trackSourceIds.push(source);
-				layerIds.push(casingId, lineId);
+				layerIds.push(casingId, lineId, waypointsId);
 				if (track.bounds) loadedTrackBounds.push(track.bounds);
 			});
 			trackLayerIds = layerIds;
@@ -266,6 +348,7 @@
 		const currentMarkers = markers;
 		activePopup?.remove();
 		activePopup = null;
+		activePopupIsGpx = false;
 		(m.getSource('places') as GeoJSONSource | undefined)?.setData(toGeoJSON(currentMarkers));
 		fitMapBounds(m, currentMarkers);
 	});
@@ -277,6 +360,7 @@
 		for (const id of trackLayerIds) {
 			if (m.getLayer(id)) m.setLayoutProperty(id, 'visibility', visible);
 		}
+		if (!showTracks) closeGpxPopup();
 	});
 </script>
 

@@ -1,9 +1,15 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { browser } from '$app/env';
-	import type { Map as MapType, Marker as MarkerType } from 'maplibre-gl';
+	import type { LngLatLike, Map as MapType, Marker as MarkerType, Popup as PopupType } from 'maplibre-gl';
 	import Icon from '$lib/components/Icon.svelte';
-	import { loadGpxTracks, type GpxTrackRef } from '$lib/gpxTracks';
+	import {
+		createGpxPopupContent,
+		formatTrackDistance,
+		formatWaypointElevation,
+		loadGpxTracks,
+		type GpxTrackRef
+	} from '$lib/gpxTracks';
 
 	let {
 		lat,
@@ -32,6 +38,7 @@
 	let showTracks = $state(true);
 	// Layer ids of loaded GPX tracks, for the visibility toggle.
 	let trackLayerIds = $state<string[]>([]);
+	let activePopup: PopupType | null = null;
 	// Set in onDestroy so an in-flight dynamic import that resolves after the
 	// component is gone removes the map it just built instead of leaking it.
 	let destroyed = false;
@@ -80,23 +87,73 @@
 		if (destroyed) return;
 		const bounds = new maplibregl.LngLatBounds();
 		let hasBounds = false;
+		const openTrackPopup = (lngLat: LngLatLike, title: string, subtitle: string | null) => {
+			activePopup?.remove();
+			activePopup = new maplibregl.Popup({ closeButton: false })
+				.setLngLat(lngLat)
+				.setDOMContent(createGpxPopupContent(title, subtitle))
+				.addTo(instance);
+		};
+		const bindPointer = (layerId: string) => {
+			instance.on('mouseenter', layerId, () => {
+				instance.getCanvas().style.cursor = 'pointer';
+			});
+			instance.on('mouseleave', layerId, () => {
+				instance.getCanvas().style.cursor = '';
+			});
+		};
 		loaded.forEach((t, i) => {
-			instance.addSource(`gpx-track-${i}`, { type: 'geojson', data: t.geojson });
+			const source = `gpx-track-${i}`;
+			instance.addSource(source, { type: 'geojson', data: t.geojson });
 			const casingId = `gpx-track-casing-${i}`;
 			const lineId = `gpx-track-line-${i}`;
+			const waypointsId = `gpx-track-waypoints-${i}`;
 			instance.addLayer({
 				id: casingId,
 				type: 'line',
-				source: `gpx-track-${i}`,
+				source,
+				filter: ['!=', ['geometry-type'], 'Point'],
 				paint: { 'line-color': '#ffffff', 'line-width': 5, 'line-opacity': 0.6 }
 			});
 			instance.addLayer({
 				id: lineId,
 				type: 'line',
-				source: `gpx-track-${i}`,
+				source,
+				filter: ['!=', ['geometry-type'], 'Point'],
 				paint: { 'line-color': t.color, 'line-width': 2.5 }
 			});
-			trackLayerIds = [...trackLayerIds, casingId, lineId];
+			instance.addLayer({
+				id: waypointsId,
+				type: 'circle',
+				source,
+				filter: ['==', ['geometry-type'], 'Point'],
+				paint: {
+					'circle-color': t.color,
+					'circle-radius': 6,
+					'circle-stroke-width': 2,
+					'circle-stroke-color': '#ffffff'
+				}
+			});
+			trackLayerIds = [...trackLayerIds, casingId, lineId, waypointsId];
+			instance.on('click', waypointsId, (e) => {
+				const feature = e.features?.[0];
+				if (!feature || feature.geometry.type !== 'Point') return;
+				const coords = feature.geometry.coordinates as [number, number];
+				const rawName = feature.properties?.name;
+				const name = typeof rawName === 'string' && rawName.trim() ? rawName.trim() : 'Waypoint';
+				const ele = formatWaypointElevation(feature.properties?.ele);
+				openTrackPopup(coords, name, ele ? `Elevation: ${ele}` : null);
+			});
+			instance.on('click', lineId, (e) => {
+				if (instance.queryRenderedFeatures?.(e.point, { layers: [waypointsId] })?.length) return;
+				const rawFeatureName = e.features?.[0]?.properties?.name;
+				const featureName = typeof rawFeatureName === 'string' ? rawFeatureName.trim() : '';
+				const title = t.label?.trim() || featureName || 'GPX track';
+				const distance = formatTrackDistance(t.stats?.distanceM);
+				openTrackPopup(e.lngLat, title, distance || null);
+			});
+			bindPointer(lineId);
+			bindPointer(waypointsId);
 			if (t.bounds) {
 				bounds.extend([t.bounds.minLng, t.bounds.minLat]);
 				bounds.extend([t.bounds.maxLng, t.bounds.maxLat]);
@@ -108,6 +165,8 @@
 
 	onDestroy(() => {
 		destroyed = true;
+		activePopup?.remove();
+		activePopup = null;
 		map?.remove();
 		map = null;
 		marker = null;
@@ -125,6 +184,10 @@
 		const visible = showTracks ? 'visible' : 'none';
 		for (const id of trackLayerIds) {
 			if (m.getLayer(id)) m.setLayoutProperty(id, 'visibility', visible);
+		}
+		if (!showTracks) {
+			activePopup?.remove();
+			activePopup = null;
 		}
 	});
 </script>

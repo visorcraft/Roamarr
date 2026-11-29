@@ -15,11 +15,13 @@ import TripMap from './TripMap.svelte';
 // @ts-ignore — internal Svelte client runtime
 vi.mock('svelte', async () => await import('../../../node_modules/svelte/src/index-client.js'));
 
-const { created, removed, markers, MapMock, MarkerMock } = vi.hoisted(() => {
+const { created, removed, markers, popups, MapMock, MarkerMock, PopupMock } = vi.hoisted(() => {
 	const created: MapMock[] = [];
 	const removed: MapMock[] = [];
 	const markers: MarkerMock[] = [];
 	class MapMock {
+		listeners: { event: string; layer?: string; fn: (...args: any[]) => void }[] = [];
+		canvas = { style: { cursor: '' } };
 		constructor() {
 			created.push(this);
 		}
@@ -34,6 +36,19 @@ const { created, removed, markers, MapMock, MarkerMock } = vi.hoisted(() => {
 			return this.addLayer.mock.calls.some(([layer]) => layer.id === id);
 		}
 		setLayoutProperty = vi.fn();
+		on(event: string, layerOrFn: string | ((...args: any[]) => void), fn?: (...args: any[]) => void) {
+			if (typeof layerOrFn === 'function') this.listeners.push({ event, fn: layerOrFn });
+			else if (fn) this.listeners.push({ event, layer: layerOrFn, fn });
+			return this;
+		}
+		once(event: string, fn: (...args: any[]) => void) {
+			return this.on(event, fn);
+		}
+		off = vi.fn();
+		getCanvas() {
+			return this.canvas;
+		}
+		queryRenderedFeatures = vi.fn(() => [] as unknown[]);
 	}
 	class MarkerMock {
 		setLngLat = vi.fn(() => this);
@@ -42,7 +57,36 @@ const { created, removed, markers, MapMock, MarkerMock } = vi.hoisted(() => {
 			return this;
 		}
 	}
-	return { created, removed, markers, MapMock, MarkerMock };
+	const popups: PopupMock[] = [];
+	class PopupMock {
+		options: unknown;
+		lngLat: unknown = null;
+		dom: HTMLElement | null = null;
+		removed = false;
+		constructor(options: unknown) {
+			this.options = options;
+			popups.push(this);
+		}
+		setLngLat(lngLat: unknown) {
+			this.lngLat = lngLat;
+			return this;
+		}
+		setDOMContent(dom: HTMLElement) {
+			this.dom = dom;
+			return this;
+		}
+		setText() {
+			return this;
+		}
+		addTo() {
+			return this;
+		}
+		remove() {
+			this.removed = true;
+			return this;
+		}
+	}
+	return { created, removed, markers, popups, MapMock, MarkerMock, PopupMock };
 });
 
 // The component gates mount work on `$app/env` browser. Vitest loads
@@ -52,14 +96,28 @@ vi.mock('$app/env', () => ({ browser: true, dev: false, building: false, version
 vi.mock('maplibre-gl', () => ({
 	Map: MapMock,
 	Marker: MarkerMock,
+	Popup: PopupMock,
 	LngLatBounds: class {},
 	setWorkerUrl: vi.fn()
 }));
 vi.mock('maplibre-gl/dist/maplibre-gl.css', () => ({}));
 vi.mock('maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url', () => ({ default: 'blob:worker' }));
-vi.mock('$lib/gpxTracks', () => ({
-	loadGpxTracks: async () => [{ geojson: { type: 'FeatureCollection', features: [] }, bounds: null, color: '#123456' }]
-}));
+vi.mock('$lib/gpxTracks', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/gpxTracks')>();
+	return {
+		...actual,
+		loadGpxTracks: async () => [
+			{
+				url: '/track.gpx',
+				color: '#123456',
+				label: 'Alpine loop',
+				geojson: { type: 'FeatureCollection', features: [] },
+				bounds: null,
+				stats: { points: 4, distanceM: 15400 }
+			}
+		]
+	};
+});
 
 const baseProps = {
 	lat: 1,
@@ -80,7 +138,12 @@ beforeEach(() => {
 	created.length = 0;
 	removed.length = 0;
 	markers.length = 0;
+	popups.length = 0;
 });
+
+function handlers(map: InstanceType<typeof MapMock>, event: string, layer: string) {
+	return map.listeners.filter((listener) => listener.event === event && listener.layer === layer);
+}
 
 afterEach(() => {
 	document.body.innerHTML = '';
@@ -149,7 +212,8 @@ describe('TripMap controls', () => {
 		expect(checkbox.checked).toBe(true);
 		expect(visibility.mock.calls).toEqual([
 			['gpx-track-casing-0', 'visibility', 'visible'],
-			['gpx-track-line-0', 'visibility', 'visible']
+			['gpx-track-line-0', 'visibility', 'visible'],
+			['gpx-track-waypoints-0', 'visibility', 'visible']
 		]);
 
 		visibility.mockClear();
@@ -157,7 +221,8 @@ describe('TripMap controls', () => {
 		expect(checkbox.checked).toBe(false);
 		expect(visibility.mock.calls).toEqual([
 			['gpx-track-casing-0', 'visibility', 'none'],
-			['gpx-track-line-0', 'visibility', 'none']
+			['gpx-track-line-0', 'visibility', 'none'],
+			['gpx-track-waypoints-0', 'visibility', 'none']
 		]);
 
 		visibility.mockClear();
@@ -165,7 +230,8 @@ describe('TripMap controls', () => {
 		expect(checkbox.checked).toBe(true);
 		expect(visibility.mock.calls).toEqual([
 			['gpx-track-casing-0', 'visibility', 'visible'],
-			['gpx-track-line-0', 'visibility', 'visible']
+			['gpx-track-line-0', 'visibility', 'visible'],
+			['gpx-track-waypoints-0', 'visibility', 'visible']
 		]);
 		expect(onExpand).not.toHaveBeenCalled();
 
@@ -188,5 +254,97 @@ describe('TripMap controls', () => {
 
 		const css = readFileSync('src/app.css', 'utf8');
 		expect(css).toMatch(/\.trip-hero-map-layer\s+:where\(button,\s*\.map-track-toggle\)\s*\{\s*pointer-events:\s*auto;/);
+	});
+});
+
+const trackProps = {
+	...baseProps,
+	tracks: [{ url: '/track.gpx', color: '#123456', label: 'Alpine loop' }]
+};
+
+describe('TripMap GPX popups', () => {
+	it('adds a circle waypoint layer and toggles it with the line layers', async ({ onTestFinished }) => {
+		const app = mountMap(trackProps);
+		onTestFinished(() => unmount(app));
+		await flush();
+
+		const layers = created[0].addLayer.mock.calls.map(([layer]) => layer);
+		expect(layers.map((layer) => layer.id)).toEqual([
+			'gpx-track-casing-0',
+			'gpx-track-line-0',
+			'gpx-track-waypoints-0'
+		]);
+		expect(layers[2]).toMatchObject({
+			type: 'circle',
+			source: 'gpx-track-0',
+			filter: ['==', ['geometry-type'], 'Point'],
+			paint: {
+				'circle-color': '#123456',
+				'circle-radius': 6,
+				'circle-stroke-width': 2,
+				'circle-stroke-color': '#ffffff'
+			}
+		});
+	});
+
+	it('opens an escaped waypoint popup and closes it when tracks are hidden', async ({ onTestFinished }) => {
+		const app = mountMap(trackProps);
+		onTestFinished(() => unmount(app));
+		await flush();
+
+		const onWaypointClick = handlers(created[0], 'click', 'gpx-track-waypoints-0')[0]?.fn;
+		expect(onWaypointClick).toEqual(expect.any(Function));
+		onWaypointClick!({
+			point: { x: 1, y: 2 },
+			lngLat: { lng: 1, lat: 2 },
+			features: [
+				{
+					geometry: { type: 'Point', coordinates: [8, 46.5] },
+					properties: { name: '<script>alert(1)</script>', ele: 3000.5 }
+				}
+			]
+		});
+
+		expect(popups).toHaveLength(1);
+		const popup = popups[0]!;
+		expect(popup.options).toEqual({ closeButton: false });
+		expect(popup.lngLat).toEqual([8, 46.5]);
+		expect(popup.dom?.textContent).toContain('<script>alert(1)</script>');
+		expect(popup.dom?.textContent).toContain('Elevation: 3001 m');
+		expect(popup.dom?.querySelector('script')).toBeNull();
+		expect(popup.dom?.innerHTML ?? '').not.toMatch(/<script/i);
+
+		const toggle = document.querySelector<HTMLLabelElement>('.map-track-toggle')!;
+		flushSync(() => toggle.click());
+		expect(popup.removed).toBe(true);
+	});
+
+	it('opens a track popup with label and distance, unless a waypoint is under the click', async ({
+		onTestFinished
+	}) => {
+		const app = mountMap(trackProps);
+		onTestFinished(() => unmount(app));
+		await flush();
+
+		const map = created[0];
+		const onLineClick = handlers(map, 'click', 'gpx-track-line-0')[0]?.fn;
+		expect(onLineClick).toEqual(expect.any(Function));
+		const lngLat = { lng: 7.1, lat: 46.05 };
+		map.queryRenderedFeatures.mockReturnValueOnce([{ geometry: { type: 'Point' } }]);
+		onLineClick({ point: { x: 3, y: 4 }, lngLat, features: [] });
+		expect(popups).toHaveLength(0);
+		expect(map.queryRenderedFeatures).toHaveBeenCalledWith({ x: 3, y: 4 }, {
+			layers: ['gpx-track-waypoints-0']
+		});
+
+		onLineClick({
+			point: { x: 3, y: 4 },
+			lngLat,
+			features: [{ geometry: { type: 'LineString', coordinates: [] }, properties: { name: 'Segment' } }]
+		});
+		expect(popups).toHaveLength(1);
+		expect(popups[0]!.lngLat).toBe(lngLat);
+		expect(popups[0]!.dom?.textContent).toContain('Alpine loop');
+		expect(popups[0]!.dom?.textContent).toContain('15.4 km');
 	});
 });

@@ -36,7 +36,7 @@ export function getRpConfig(): RpConfig {
 	return {
 		rpID: url.hostname,
 		rpName: getSettings().instanceName || 'Roamarr',
-		origins: [origin]
+		origins: [url.origin]
 	};
 }
 
@@ -91,11 +91,12 @@ function storeChallenge(challenge: string, userId: number | null, purpose: 'regi
 	} as any).executeSync();
 }
 
-// Challenge consumption is atomic: the row is deleted only after WebAuthn
-// verification succeeds. A failed verification therefore leaves the challenge
-// reusable for a legitimate retry, while a successful verification deletes it
-// and prevents replay. `userId` is null for auth challenges (discoverable
-// login), so it must not double as the validity signal.
+// Challenge consumption is atomic: after WebAuthn verification succeeds, one
+// DELETE is the single-use gate (`deleteChallenge` returns 1). A failed
+// verification returns before that delete, so a legitimate retry can reuse the
+// challenge. Two verifications that both observed the live row cannot both
+// commit. `userId` is null for auth challenges (discoverable login), so it
+// must not double as the validity signal.
 function findChallenge(
 	challenge: string,
 	purpose: string
@@ -112,9 +113,19 @@ function findChallenge(
 	return { ok: true, userId: row.user_id != null ? Number(row.user_id) : null };
 }
 
-function deleteChallenge(challenge: string): void {
+function deleteChallenge(challenge: string): number {
 	const hash = hashChallenge(challenge);
-	kit.deleteFrom(webauthnChallenges).where(kitEq(webauthnChallenges.challenge_hash, hash)).executeSync();
+	const deleted = kit
+		.deleteFrom(webauthnChallenges)
+		.where(kitEq(webauthnChallenges.challenge_hash, hash))
+		.executeSync();
+	return Number(deleted);
+}
+
+// WebAuthn user handles are at most 64 bytes. A 32-byte hash of the numeric id
+// stays stable across email changes and carries no address or display name.
+function userIdHandle(userId: number): Uint8Array<ArrayBuffer> {
+	return Uint8Array.from(createHash('sha256').update(`roamarr:user:${userId}`).digest());
 }
 
 export function purgeExpiredChallenges(): number {
@@ -138,6 +149,7 @@ export async function createRegistrationOptions(userId: number, email: string) {
 		rpName: rp.rpName,
 		rpID: rp.rpID,
 		userName: email,
+		userID: userIdHandle(userId),
 		excludeCredentials: existing.map((id) => ({ id: id, type: 'public-key' as const })),
 		authenticatorSelection: { residentKey: 'required', userVerification: 'preferred' }
 	});
@@ -177,7 +189,9 @@ export async function verifyRegistration(
 		return { ok: false, error: 'Registration verification failed' };
 	}
 
-	if (matchedChallenge) deleteChallenge(matchedChallenge);
+	if (!matchedChallenge || deleteChallenge(matchedChallenge) !== 1) {
+		return { ok: false, error: 'Registration challenge already used or expired' };
+	}
 
 	const info = verification.registrationInfo;
 	const cred = info.credential;
@@ -256,7 +270,9 @@ export async function verifyAuth(
 
 	if (!verification.verified) return { ok: false, error: 'Authentication failed' };
 
-	if (matchedChallenge) deleteChallenge(matchedChallenge);
+	if (!matchedChallenge || deleteChallenge(matchedChallenge) !== 1) {
+		return { ok: false, error: 'Authentication challenge already used or expired' };
+	}
 
 	const userId = Number(passkey.user_id);
 	// Passkey login is a primary credential; a disabled user must not slip past the

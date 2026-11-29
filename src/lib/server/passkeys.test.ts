@@ -79,14 +79,14 @@ function makeRegResponse(challenge = 'reg-challenge') {
 	};
 }
 
-function makeRegVerificationInfo() {
+function makeRegVerificationInfo(credentialId = 'test-credential-id') {
 	return {
 		verified: true,
 		registrationInfo: {
 			fmt: 'none' as const,
 			counter: 0,
 			credential: {
-				id: 'test-credential-id',
+				id: credentialId,
 				publicKey: new Uint8Array([1, 2, 3]),
 				counter: 0,
 				transports: ['internal' as const]
@@ -155,6 +155,20 @@ describe('passkeys', () => {
 	test('getRpConfig throws when ORIGIN is missing', () => {
 		delete process.env.ORIGIN;
 		expect(() => getRpConfig()).toThrow('ORIGIN');
+	});
+
+	test('getRpConfig normalizes trailing slash, path, and non-default port', () => {
+		process.env.ORIGIN = 'https://roamarr.example.com/';
+		expect(getRpConfig()).toMatchObject({
+			rpID: 'roamarr.example.com',
+			origins: ['https://roamarr.example.com']
+		});
+
+		process.env.ORIGIN = 'https://roamarr.example.com:8443/sub/path/';
+		expect(getRpConfig()).toMatchObject({
+			rpID: 'roamarr.example.com',
+			origins: ['https://roamarr.example.com:8443']
+		});
 	});
 
 	test('purgeExpiredChallenges removes only expired rows', () => {
@@ -236,6 +250,29 @@ describe('passkeys', () => {
 		// the real owner still can
 		expect(deletePasskey(userId, pkId)).toBe(true);
 		expect(passkeyCount(userId)).toBe(0);
+	});
+
+	test('createRegistrationOptions passes a stable opaque userID', async () => {
+		const seen: Uint8Array[] = [];
+		swa.generateRegistrationOptions.mockImplementation(async (opts: { userID: Uint8Array }) => {
+			seen.push(Uint8Array.from(opts.userID));
+			return makeRegOptions(`reg-challenge-${seen.length}`);
+		});
+
+		await createRegistrationOptions(userId, 'user@example.com');
+		await createRegistrationOptions(userId, 'renamed@example.com');
+		const other = makeUser(ctx.kit, { email: 'second-passkey@x.c' });
+		await createRegistrationOptions(other.id, 'user@example.com');
+
+		const [first, sameUser, otherUser] = seen;
+		expect(first).toBeInstanceOf(Uint8Array);
+		expect(Buffer.isBuffer(first)).toBe(false);
+		expect(first.byteLength).toBeGreaterThan(0);
+		expect(first.byteLength).toBeLessThanOrEqual(64);
+		expect(Buffer.from(sameUser).equals(Buffer.from(first))).toBe(true);
+		expect(Buffer.from(otherUser).equals(Buffer.from(first))).toBe(false);
+		const expected = Uint8Array.from(createHash('sha256').update(`roamarr:user:${userId}`).digest());
+		expect(Buffer.from(first).equals(Buffer.from(expected))).toBe(true);
 	});
 
 	test('createRegistrationOptions requires discoverable credentials', async () => {
@@ -594,6 +631,203 @@ describe('passkeys', () => {
 		expect(dupOtherUser).toEqual({ ok: false, error: 'This passkey is already registered' });
 
 		expect(ctx.kit.selectFrom(passkeys).executeSync()).toHaveLength(1);
+	});
+
+	test('concurrent verifyAuth consumes the challenge exactly once', async () => {
+		ctx.kit.insertInto(webauthnChallenges).values({
+			challenge_hash: hashChallenge('auth-challenge'),
+			user_id: null,
+			purpose: 'auth',
+			expires_at: new Date(Date.now() + 5 * 60 * 1000).toISOString()
+		} as any).executeSync();
+		ctx.kit.insertInto(passkeys).values({
+			user_id: BigInt(userId),
+			credential_id: 'test-credential-id',
+			public_key: Buffer.from(new Uint8Array([1, 2, 3])).toString('base64'),
+			counter: 0n,
+			transports: '[]',
+			device_type: 'singleDevice',
+			name: 'Key',
+			created_at: new Date().toISOString(),
+			last_used_at: null
+		} as any).executeSync();
+
+		// Both verifiers pass expectedChallenge while the row is still present,
+		// then wait. The first to resume deletes it; the other must observe 0.
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let arrived = 0;
+		swa.verifyAuthenticationResponse.mockImplementation(async (opts: any) => {
+			expect(await opts.expectedChallenge('auth-challenge')).toBe(true);
+			const ticket = ++arrived;
+			if (arrived === 2) {
+				expect(ctx.kit.selectFrom(webauthnChallenges).executeSync()).toHaveLength(1);
+				release();
+			}
+			await gate;
+			return makeAuthVerificationInfo(ticket === 1 ? 5 : 9);
+		});
+
+		const [a, b] = await Promise.all([verifyAuth(makeAuthResponse()), verifyAuth(makeAuthResponse())]);
+		const results = [a, b];
+		expect(results.filter((r) => r.ok)).toEqual([{ ok: true, userId }]);
+		expect(results.filter((r) => !r.ok)).toEqual([
+			{ ok: false, error: 'Authentication challenge already used or expired' }
+		]);
+		expect(arrived).toBe(2);
+
+		const row = ctx.kit.selectFrom(passkeys).executeSync()[0];
+		expect(Number(row.counter)).toBe(5);
+		expect(ctx.kit.selectFrom(webauthnChallenges).executeSync()).toHaveLength(0);
+		const audits = ctx.kit
+			.selectFrom(auditLogs)
+			.where(kitEq(auditLogs.user_id, BigInt(userId)))
+			.executeSync()
+			.filter((r) => r.action === 'passkey_auth');
+		expect(audits).toHaveLength(1);
+	});
+
+	test('concurrent verifyRegistration consumes the challenge exactly once', async () => {
+		ctx.kit.insertInto(webauthnChallenges).values({
+			challenge_hash: hashChallenge('reg-challenge'),
+			user_id: BigInt(userId),
+			purpose: 'register',
+			expires_at: new Date(Date.now() + 5 * 60 * 1000).toISOString()
+		} as any).executeSync();
+
+		// Distinct credential ids: the passkeys unique index must not be what
+		// rejects the loser. deleteChallenge() === 1 is the only gate.
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let arrived = 0;
+		swa.verifyRegistrationResponse.mockImplementation(async (opts: any) => {
+			expect(await opts.expectedChallenge('reg-challenge')).toBe(true);
+			const ticket = ++arrived;
+			if (arrived === 2) {
+				expect(ctx.kit.selectFrom(webauthnChallenges).executeSync()).toHaveLength(1);
+				release();
+			}
+			await gate;
+			return makeRegVerificationInfo(ticket === 1 ? 'cred-winner' : 'cred-loser');
+		});
+
+		const [a, b] = await Promise.all([
+			verifyRegistration(userId, makeRegResponse(), 'YubiKey'),
+			verifyRegistration(userId, makeRegResponse(), 'YubiKey')
+		]);
+		const results = [a, b];
+		expect(results.filter((r) => r.ok)).toEqual([{ ok: true }]);
+		expect(results.filter((r) => !r.ok)).toEqual([
+			{ ok: false, error: 'Registration challenge already used or expired' }
+		]);
+		expect(arrived).toBe(2);
+
+		const rows = ctx.kit.selectFrom(passkeys).executeSync();
+		expect(rows).toHaveLength(1);
+		expect(rows[0].credential_id as string).toBe('cred-winner');
+		expect(ctx.kit.selectFrom(webauthnChallenges).executeSync()).toHaveLength(0);
+		const audits = ctx.kit
+			.selectFrom(auditLogs)
+			.where(kitEq(auditLogs.user_id, BigInt(userId)))
+			.executeSync()
+			.filter((r) => r.action === 'passkey_register');
+		expect(audits).toHaveLength(1);
+	});
+
+	test('verified registration without a matched challenge does not commit', async () => {
+		ctx.kit.insertInto(webauthnChallenges).values({
+			challenge_hash: hashChallenge('reg-challenge'),
+			user_id: BigInt(userId),
+			purpose: 'register',
+			expires_at: new Date(Date.now() + 5 * 60 * 1000).toISOString()
+		} as any).executeSync();
+		swa.verifyRegistrationResponse.mockResolvedValue(makeRegVerificationInfo());
+
+		const result = await verifyRegistration(userId, makeRegResponse(), 'YubiKey');
+		expect(result).toEqual({ ok: false, error: 'Registration challenge already used or expired' });
+		expect(ctx.kit.selectFrom(passkeys).executeSync()).toHaveLength(0);
+		expect(ctx.kit.selectFrom(webauthnChallenges).executeSync()).toHaveLength(1);
+		const audits = ctx.kit
+			.selectFrom(auditLogs)
+			.where(kitEq(auditLogs.user_id, BigInt(userId)))
+			.executeSync()
+			.filter((r) => r.action === 'passkey_register');
+		expect(audits).toHaveLength(0);
+	});
+
+	test('verified authentication without a matched challenge does not commit', async () => {
+		ctx.kit.insertInto(webauthnChallenges).values({
+			challenge_hash: hashChallenge('auth-challenge'),
+			user_id: null,
+			purpose: 'auth',
+			expires_at: new Date(Date.now() + 5 * 60 * 1000).toISOString()
+		} as any).executeSync();
+		ctx.kit.insertInto(passkeys).values({
+			user_id: BigInt(userId),
+			credential_id: 'test-credential-id',
+			public_key: Buffer.from(new Uint8Array([1, 2, 3])).toString('base64'),
+			counter: 0n,
+			transports: '[]',
+			device_type: 'singleDevice',
+			name: 'Key',
+			created_at: new Date().toISOString(),
+			last_used_at: null
+		} as any).executeSync();
+		swa.verifyAuthenticationResponse.mockResolvedValue(makeAuthVerificationInfo(5));
+
+		const result = await verifyAuth(makeAuthResponse());
+		expect(result).toEqual({ ok: false, error: 'Authentication challenge already used or expired' });
+		const row = ctx.kit.selectFrom(passkeys).executeSync()[0];
+		expect(Number(row.counter)).toBe(0);
+		expect(row.last_used_at).toBeNull();
+		expect(ctx.kit.selectFrom(webauthnChallenges).executeSync()).toHaveLength(1);
+		const audits = ctx.kit
+			.selectFrom(auditLogs)
+			.where(kitEq(auditLogs.user_id, BigInt(userId)))
+			.executeSync()
+			.filter((r) => r.action === 'passkey_auth');
+		expect(audits).toHaveLength(0);
+	});
+
+	test('failed authentication verification leaves challenge reusable', async () => {
+		ctx.kit.insertInto(webauthnChallenges).values({
+			challenge_hash: hashChallenge('auth-challenge'),
+			user_id: null,
+			purpose: 'auth',
+			expires_at: new Date(Date.now() + 5 * 60 * 1000).toISOString()
+		} as any).executeSync();
+		ctx.kit.insertInto(passkeys).values({
+			user_id: BigInt(userId),
+			credential_id: 'test-credential-id',
+			public_key: Buffer.from(new Uint8Array([1, 2, 3])).toString('base64'),
+			counter: 0n,
+			transports: '[]',
+			device_type: 'singleDevice',
+			name: 'Key',
+			created_at: new Date().toISOString(),
+			last_used_at: null
+		} as any).executeSync();
+		swa.verifyAuthenticationResponse.mockRejectedValue(new Error('Invalid signature'));
+
+		const first = await verifyAuth(makeAuthResponse());
+		expect(first.ok).toBe(false);
+		expect(ctx.kit.selectFrom(webauthnChallenges).executeSync()).toHaveLength(1);
+		const untouched = ctx.kit.selectFrom(passkeys).executeSync()[0];
+		expect(Number(untouched.counter)).toBe(0);
+		expect(untouched.last_used_at).toBeNull();
+
+		swa.verifyAuthenticationResponse.mockImplementation(async (opts: any) => {
+			await opts.expectedChallenge('auth-challenge');
+			return makeAuthVerificationInfo(5);
+		});
+		const second = await verifyAuth(makeAuthResponse());
+		expect(second).toEqual({ ok: true, userId });
+		expect(Number(ctx.kit.selectFrom(passkeys).executeSync()[0].counter)).toBe(5);
+		expect(ctx.kit.selectFrom(webauthnChallenges).executeSync()).toHaveLength(0);
 	});
 
 	afterEach(() => {

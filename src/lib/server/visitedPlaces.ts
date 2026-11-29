@@ -25,6 +25,25 @@ export interface VisitedPlace {
 
 export type PlaceKind = 'country' | 'state';
 
+interface VisitMarkOpts {
+	visitedOn?: string | null;
+	firstVisitedOn?: string | null;
+	lastVisitedOn?: string | null;
+	source?: string;
+}
+
+function visitInsert(opts: VisitMarkOpts) {
+	const first = opts.firstVisitedOn ?? opts.visitedOn ?? null;
+	const last = opts.lastVisitedOn ?? opts.visitedOn ?? first;
+	const visitedOn = opts.visitedOn ?? first ?? last;
+	return {
+		visited_on: visitedOn,
+		first_visited_on: first,
+		last_visited_on: last,
+		source: opts.source ?? 'manual'
+	};
+}
+
 const COUNTRY_CODES = new Set<string>(COUNTRIES.map((c) => c.code));
 const uid = (id: number): bigint => BigInt(id);
 
@@ -152,7 +171,7 @@ function validateState(code: string): string {
 export function markCountryVisited(
 	userId: number,
 	code: string,
-	opts: { visitedOn?: string | null; source?: string } = {}
+	opts: VisitMarkOpts = {}
 ): { created: boolean } {
 	const normalized = validateCountry(code);
 	const exists = kit
@@ -165,10 +184,7 @@ export function markCountryVisited(
 		.values({
 			user_id: uid(userId),
 			country_code: normalized,
-			visited_on: opts.visitedOn ?? null,
-			first_visited_on: opts.visitedOn ?? null,
-			last_visited_on: opts.visitedOn ?? null,
-			source: opts.source ?? 'manual'
+			...visitInsert(opts)
 		})
 		.executeSync();
 	logAudit(userId, 'places_visit_add', 'visited_country', Number(inserted.id), {
@@ -182,7 +198,7 @@ export function markCountryVisited(
 export function markStateVisited(
 	userId: number,
 	code: string,
-	opts: { visitedOn?: string | null; source?: string } = {}
+	opts: VisitMarkOpts = {}
 ): { created: boolean } {
 	const normalized = validateState(code);
 	const exists = kit
@@ -195,10 +211,7 @@ export function markStateVisited(
 		.values({
 			user_id: uid(userId),
 			state_code: normalized,
-			visited_on: opts.visitedOn ?? null,
-			first_visited_on: opts.visitedOn ?? null,
-			last_visited_on: opts.visitedOn ?? null,
-			source: opts.source ?? 'manual'
+			...visitInsert(opts)
 		})
 		.executeSync();
 	logAudit(userId, 'places_visit_add', 'visited_state', Number(inserted.id), {
@@ -256,7 +269,7 @@ export function markVisited(
 	userId: number,
 	kind: PlaceKind,
 	code: string,
-	opts: { visitedOn?: string | null; source?: string } = {}
+	opts: VisitMarkOpts = {}
 ): { created: boolean } {
 	return kind === 'country'
 		? markCountryVisited(userId, code, opts)
@@ -328,32 +341,81 @@ function dateFromTimestamp(ts: string | null): string | null {
 	return ts.slice(0, 10);
 }
 
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+function asIsoDate(value: string | null | undefined): string | null {
+	if (!value) return null;
+	const date = value.slice(0, 10);
+	return ISO_DATE.test(date) ? date : null;
+}
+
+type DateSpan = { first: string | null; last: string | null };
+
+function remember(spans: Map<string, DateSpan>, code: string, dates: (string | null | undefined)[]) {
+	let span = spans.get(code);
+	if (!span) {
+		span = { first: null, last: null };
+		spans.set(code, span);
+	}
+	for (const value of dates) {
+		const date = asIsoDate(value);
+		if (!date) continue;
+		if (span.first == null || date < span.first) span.first = date;
+		if (span.last == null || date > span.last) span.last = date;
+	}
+}
+
+function resolveUsState(
+	admin1Code: string | null | undefined,
+	lat: number | null | undefined,
+	lng: number | null | undefined
+): string | null {
+	const trimmed = admin1Code?.trim();
+	if (trimmed) {
+		const normalized = normalizeUsStateCode(trimmed);
+		if (isUsStateCode(normalized)) return normalized;
+	}
+	if (lat != null && lng != null) return lookupUsStateFromLatLng(lat, lng);
+	return null;
+}
+
+function tripMarkOpts(span: DateSpan) {
+	const first = span.first;
+	const last = span.last;
+	return {
+		visitedOn: first ?? last,
+		firstVisitedOn: first ?? last,
+		lastVisitedOn: last ?? first,
+		source: 'trip' as const
+	};
+}
+
 export interface AutoMarkResult {
 	countries: string[];
 	states: string[];
 }
 
 /**
- * Derive distinct country codes (and U.S. state codes when lat/lng place the
- * location inside a state boundary) from a trip's destination and segments.
- * Idempotent; never overwrites an existing row's `visited_on`. Only considers
- * trips that are completed or already started/past.
+ * Derive distinct country codes and U.S. state codes from a trip's destination
+ * and segments. U.S. states prefer `admin1_code` before falling back to lat/lng
+ * lookup. Earliest and latest qualifying trip and segment dates are recorded on
+ * creation. Idempotent; never overwrites an existing row. Only considers trips
+ * that are completed or already started/past.
  */
 export function autoMarkFromTrip(userId: number, tripId: number, today: string = todayForUser(userId)): AutoMarkResult {
 	const trip = requireOwnedTrip(userId, tripId);
 	const considerTrip = tripQualifies(trip, today);
 
-	const candidateCountries = new Set<string>();
-	const candidateStates = new Set<string>();
+	const countrySpans = new Map<string, DateSpan>();
+	const stateSpans = new Map<string, DateSpan>();
 
 	if (considerTrip && trip.destinationCountryCode) {
-		candidateCountries.add(trip.destinationCountryCode.toUpperCase());
-		if (trip.destinationCountryCode.toUpperCase() === 'US') {
-			const state =
-				trip.destinationCityLat != null && trip.destinationCityLng != null
-					? lookupUsStateFromLatLng(trip.destinationCityLat, trip.destinationCityLng)
-					: null;
-			if (state) candidateStates.add(state);
+		const cc = trip.destinationCountryCode.toUpperCase();
+		const tripDates = [trip.startDate, trip.endDate];
+		remember(countrySpans, cc, tripDates);
+		if (cc === 'US') {
+			const state = resolveUsState(trip.destinationAdmin1Code, trip.destinationCityLat, trip.destinationCityLng);
+			if (state) remember(stateSpans, state, tripDates);
 		}
 	}
 
@@ -365,24 +427,25 @@ export function autoMarkFromTrip(userId: number, tripId: number, today: string =
 		const inPast = startAt != null && dateFromTimestamp(startAt)! <= today;
 		if (!considerTrip && !inPast) continue;
 
-		candidateCountries.add(cc);
+		const start = dateFromTimestamp(startAt);
+		const end = dateFromTimestamp(s.end_at || null);
+		const dates = !start && !end && considerTrip ? [trip.startDate, trip.endDate] : [start, end];
+		remember(countrySpans, cc, dates);
 		if (cc === 'US') {
-			const lat = s.city_lat;
-			const lng = s.city_lng;
-			const state = lat != null && lng != null ? lookupUsStateFromLatLng(lat, lng) : null;
-			if (state) candidateStates.add(state);
+			const state = resolveUsState(s.admin1_code, s.city_lat, s.city_lng);
+			if (state) remember(stateSpans, state, dates);
 		}
 	}
 
 	const markedCountries: string[] = [];
-	for (const code of candidateCountries) {
+	for (const [code, span] of countrySpans) {
 		if (!COUNTRY_CODES.has(code)) continue;
-		if (markCountryVisited(userId, code, { source: 'trip' }).created) markedCountries.push(code);
+		if (markCountryVisited(userId, code, tripMarkOpts(span)).created) markedCountries.push(code);
 	}
 
 	const markedStates: string[] = [];
-	for (const code of candidateStates) {
-		if (markStateVisited(userId, code, { source: 'trip' }).created) markedStates.push(code);
+	for (const [code, span] of stateSpans) {
+		if (markStateVisited(userId, code, tripMarkOpts(span)).created) markedStates.push(code);
 	}
 
 	return { countries: markedCountries, states: markedStates };

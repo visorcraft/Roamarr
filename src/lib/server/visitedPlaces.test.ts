@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, vi } from 'vitest';
-import type { KitDatabase } from '@visorcraft/mongreldb-kit';
+import { eq, type KitDatabase } from '@visorcraft/mongreldb-kit';
 
 const ctx = vi.hoisted(() => ({ kit: null as unknown as KitDatabase }));
 vi.mock('$lib/server/db', async () => {
@@ -42,7 +42,33 @@ describe('visitedPlaces', () => {
 		const { countries } = listVisited(userId);
 		expect(countries.map((c) => c.code)).toEqual(['JP']);
 		expect(countries[0].visitedOn).toBe('2024-05-01');
+		expect(countries[0].firstVisitedOn).toBe('2024-05-01');
+		expect(countries[0].lastVisitedOn).toBe('2024-05-01');
 		expect(countries[0].source).toBe('manual');
+	});
+
+	test('mark stores distinct first and last dates when both are provided', () => {
+		markCountryVisited(userId, 'jp', {
+			visitedOn: '2020-01-01',
+			firstVisitedOn: '2019-05-01',
+			lastVisitedOn: '2021-08-01'
+		});
+		markStateVisited(userId, 'ny', { firstVisitedOn: '2024-03-10', lastVisitedOn: '2024-03-15', source: 'trip' });
+		const { countries, usStates } = listVisited(userId);
+		expect(countries[0]).toMatchObject({
+			code: 'JP',
+			visitedOn: '2020-01-01',
+			firstVisitedOn: '2019-05-01',
+			lastVisitedOn: '2021-08-01',
+			source: 'manual'
+		});
+		expect(usStates[0]).toMatchObject({
+			code: 'US-NY',
+			visitedOn: '2024-03-10',
+			firstVisitedOn: '2024-03-10',
+			lastVisitedOn: '2024-03-15',
+			source: 'trip'
+		});
 	});
 
 	test('mark and list US states', () => {
@@ -138,6 +164,164 @@ describe('visitedPlaces', () => {
 		const added = autoMarkFromTrip(userId, t.id);
 		expect(added.countries).toEqual(['US']);
 		expect(added.states).toEqual([]);
+	});
+
+	function setTripAdmin1(tripId: number, admin1: string) {
+		ctx.kit
+			.updateTable(trips)
+			.set({ destination_admin1_code: admin1 })
+			.where(eq(trips.id, BigInt(tripId)))
+			.executeSync();
+	}
+
+	function setSegmentAdmin1(segmentId: number, admin1: string, lat: number | null = null, lng: number | null = null) {
+		ctx.kit
+			.updateTable(segments)
+			.set({ admin1_code: admin1, city_lat: lat, city_lng: lng })
+			.where(eq(segments.id, BigInt(segmentId)))
+			.executeSync();
+	}
+
+	test('autoMarkFromTrip marks a US trip from admin1 when maps are disabled', () => {
+		const t = makeTrip(ctx.kit, userId, {
+			destinationCountryCode: 'US',
+			destinationCityLat: null,
+			destinationCityLng: null,
+			startDate: '2024-06-01',
+			endDate: '2024-06-10',
+			status: 'completed'
+		});
+		setTripAdmin1(t.id, 'HI');
+		const added = autoMarkFromTrip(userId, t.id);
+		expect(added.countries).toEqual(['US']);
+		expect(added.states).toEqual(['US-HI']);
+		const { countries, usStates } = listVisited(userId);
+		expect(countries[0]).toMatchObject({
+			code: 'US',
+			visitedOn: '2024-06-01',
+			firstVisitedOn: '2024-06-01',
+			lastVisitedOn: '2024-06-10',
+			source: 'trip'
+		});
+		expect(usStates[0]).toMatchObject({
+			code: 'US-HI',
+			visitedOn: '2024-06-01',
+			firstVisitedOn: '2024-06-01',
+			lastVisitedOn: '2024-06-10',
+			source: 'trip'
+		});
+		expect(autoMarkFromTrip(userId, t.id)).toEqual({ countries: [], states: [] });
+	});
+
+	test.each(['ny', 'NY', 'US-NY'])(
+		'autoMarkFromTrip marks US-NY from segment admin1 %s when lat/lng are missing',
+		(admin1) => {
+			const t = makeTrip(ctx.kit, userId, { status: 'completed' });
+			const segment = makeSegment(ctx.kit, t.id, {
+				countryCode: 'US',
+				startAt: '2024-03-10T10:00:00Z',
+				endAt: '2024-03-15T18:00:00Z'
+			});
+			setSegmentAdmin1(segment.id, admin1);
+			const added = autoMarkFromTrip(userId, t.id);
+			expect(added.countries).toEqual(['US']);
+			expect(added.states).toEqual(['US-NY']);
+			const { countries, usStates } = listVisited(userId);
+			expect(countries[0]).toMatchObject({
+				code: 'US',
+				firstVisitedOn: '2024-03-10',
+				lastVisitedOn: '2024-03-15',
+				source: 'trip'
+			});
+			expect(usStates[0]).toMatchObject({
+				code: 'US-NY',
+				firstVisitedOn: '2024-03-10',
+				lastVisitedOn: '2024-03-15',
+				source: 'trip'
+			});
+		}
+	);
+
+	test('autoMarkFromTrip prefers admin1 over coordinates and records the full date span', () => {
+		const t = makeTrip(ctx.kit, userId, {
+			destinationCountryCode: 'US',
+			destinationCityLat: 38.5816,
+			destinationCityLng: -121.4944,
+			startDate: '2024-06-01',
+			endDate: '2024-06-10',
+			status: 'completed'
+		});
+		setTripAdmin1(t.id, 'HI');
+		const segment = makeSegment(ctx.kit, t.id, {
+			countryCode: 'US',
+			cityLat: 30.2672,
+			cityLng: -97.7431,
+			startAt: '2024-03-10T10:00:00Z',
+			endAt: '2024-07-01T00:00:00Z'
+		});
+		setSegmentAdmin1(segment.id, 'ny', 30.2672, -97.7431);
+		const added = autoMarkFromTrip(userId, t.id);
+		expect(added.states.sort()).toEqual(['US-HI', 'US-NY']);
+		const { countries, usStates } = listVisited(userId);
+		expect(countries[0]).toMatchObject({ firstVisitedOn: '2024-03-10', lastVisitedOn: '2024-07-01' });
+		expect(usStates.find((s) => s.code === 'US-HI')).toMatchObject({
+			firstVisitedOn: '2024-06-01',
+			lastVisitedOn: '2024-06-10'
+		});
+		expect(usStates.find((s) => s.code === 'US-NY')).toMatchObject({
+			firstVisitedOn: '2024-03-10',
+			lastVisitedOn: '2024-07-01'
+		});
+	});
+
+	test('autoMarkFromTrip falls back to lat/lng when admin1 is not a US state', () => {
+		const t = makeTrip(ctx.kit, userId, {
+			destinationCountryCode: 'US',
+			destinationCityLat: 38.5816,
+			destinationCityLng: -121.4944,
+			status: 'completed'
+		});
+		setTripAdmin1(t.id, 'ON');
+		const segment = makeSegment(ctx.kit, t.id, {
+			countryCode: 'US',
+			cityLat: 30.2672,
+			cityLng: -97.7431,
+			startAt: '2020-01-01T00:00:00.000Z'
+		});
+		setSegmentAdmin1(segment.id, 'ZZ', 30.2672, -97.7431);
+		const added = autoMarkFromTrip(userId, t.id);
+		expect(added.countries).toEqual(['US']);
+		expect(added.states.sort()).toEqual(['US-CA', 'US-TX']);
+	});
+
+	test('autoMarkFromTrip does not overwrite existing manual visit dates', () => {
+		markCountryVisited(userId, 'US', { visitedOn: '2010-01-01' });
+		markStateVisited(userId, 'HI', { visitedOn: '2010-02-02' });
+		const t = makeTrip(ctx.kit, userId, {
+			destinationCountryCode: 'US',
+			destinationCityLat: null,
+			destinationCityLng: null,
+			startDate: '2024-06-01',
+			endDate: '2024-06-10',
+			status: 'completed'
+		});
+		setTripAdmin1(t.id, 'HI');
+		expect(autoMarkFromTrip(userId, t.id)).toEqual({ countries: [], states: [] });
+		const { countries, usStates } = listVisited(userId);
+		expect(countries[0]).toMatchObject({
+			code: 'US',
+			visitedOn: '2010-01-01',
+			firstVisitedOn: '2010-01-01',
+			lastVisitedOn: '2010-01-01',
+			source: 'manual'
+		});
+		expect(usStates[0]).toMatchObject({
+			code: 'US-HI',
+			visitedOn: '2010-02-02',
+			firstVisitedOn: '2010-02-02',
+			lastVisitedOn: '2010-02-02',
+			source: 'manual'
+		});
 	});
 
 	test('autoMarkFromAllTrips aggregates across owned trips', () => {

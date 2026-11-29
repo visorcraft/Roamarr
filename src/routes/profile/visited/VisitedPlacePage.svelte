@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { applyAction, enhance, type SubmitFunction } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
 	import { html } from 'gridjs';
 	import ConfirmButton from '$lib/components/ConfirmButton.svelte';
@@ -13,6 +14,8 @@
 
 	let adding = $state(false);
 	let editingCode = $state<string | null>(null);
+	let listFilter = $state('');
+	let gridTable: GridTable | undefined = $state();
 
 	const isCountry = $derived(kind === 'country');
 	const pageHref = $derived(isCountry ? '/profile/visited/countries' : '/profile/visited/states');
@@ -145,7 +148,20 @@
 		}
 		editingCode = null;
 		await invalidateAll();
+		gridTable?.reload();
 	}
+
+	// Stay on the list: a full navigation would jump the long country/state list back to the top.
+	const enhanceListToggle: SubmitFunction = () => {
+		return async ({ result }) => {
+			if (result.type === 'redirect' || result.type === 'success') {
+				await invalidateAll();
+				gridTable?.reload();
+				return;
+			}
+			await applyAction(result);
+		};
+	};
 
 	async function handleTableAction(e: Event) {
 		tableError = null;
@@ -169,6 +185,37 @@
 	});
 	const sortedContinents = $derived(
 		Object.keys(countriesByContinent).sort((a, b) => continentSortKey(a) - continentSortKey(b))
+	);
+	const listQuery = $derived(listFilter.trim().toLowerCase());
+	const filteredContinentGroups = $derived(
+		sortedContinents
+			.map((continent) => {
+				const all = countriesByContinent[continent];
+				const countries = listQuery
+					? all.filter(
+							(c) => c.name.toLowerCase().includes(listQuery) || c.code.toLowerCase().includes(listQuery)
+						)
+					: all;
+				return {
+					continent,
+					countries,
+					visited: all.filter((c) => visitedCodes.has(c.code)).length,
+					total: all.length
+				};
+			})
+			.filter((group) => group.countries.length > 0)
+	);
+	const filteredStates = $derived(
+		listQuery
+			? US_STATES.filter((s) => {
+					const display = usStateDisplayCode(s.code).toLowerCase();
+					return (
+						s.name.toLowerCase().includes(listQuery) ||
+						s.code.toLowerCase().includes(listQuery) ||
+						display.includes(listQuery)
+					);
+				})
+			: US_STATES
 	);
 </script>
 
@@ -255,6 +302,7 @@
 		{/if}
 
 		<GridTable
+			bind:this={gridTable}
 			{columns}
 			{fetchData}
 			actions={tableActions}
@@ -270,8 +318,15 @@
 	<section class="card visited-tab-panel p-5 sm:p-6">
 		<div class="mb-4 flex flex-wrap items-center gap-3">
 			<p class="meta">Toggle {plural} you have visited.</p>
+			<input
+				type="search"
+				bind:value={listFilter}
+				placeholder={`Filter ${plural}…`}
+				aria-label={`Filter ${plural}`}
+				class="input w-full sm:w-64"
+			/>
 			{#if data.visitedCodes.length > 0}
-				<form method="POST" action="?/clear" class="ml-auto">
+				<form method="POST" action="?/clear" class="ml-auto" use:enhance={enhanceListToggle}>
 					<input type="hidden" name="returnTo" value={data.currentPath} />
 					<ConfirmButton class="btn btn-danger" message={`Clear all visited ${plural}?`}>Clear all</ConfirmButton>
 				</form>
@@ -279,15 +334,21 @@
 		</div>
 
 		{#if isCountry}
-			{#each sortedContinents as continent (continent)}
+			{#each filteredContinentGroups as group (group.continent)}
 				<div class="mb-4">
-					<h2 class="mb-2 text-sm font-semibold uppercase tracking-wide text-muted">{continent}</h2>
+					<h2 class="mb-2 text-sm font-semibold uppercase tracking-wide text-muted">
+						{group.continent}
+						<span class="ml-2 font-mono">{group.visited} / {group.total}</span>
+					</h2>
 					<div class="grid grid-cols-2 gap-1 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-						{#each countriesByContinent[continent] as c (c.code)}
-							<form method="POST" action={visitedCodes.has(c.code) ? '?/unmark' : '?/mark'}>
+						{#each group.countries as c (c.code)}
+							<form method="POST" action={visitedCodes.has(c.code) ? '?/unmark' : '?/mark'} use:enhance={enhanceListToggle}>
 								<input type="hidden" name="returnTo" value={data.currentPath} />
 								<input type="hidden" name="code" value={c.code} />
-								<button class="badge {visitedCodes.has(c.code) ? 'badge-brand' : 'badge-slate'} badge-compact w-full cursor-pointer justify-start rounded-md text-left transition hover:opacity-80">
+								<button
+									class="badge {visitedCodes.has(c.code) ? 'badge-brand' : 'badge-slate'} badge-compact w-full cursor-pointer justify-start rounded-md text-left transition hover:opacity-80"
+									aria-pressed={visitedCodes.has(c.code)}
+								>
 									<span class="font-mono text-[10px] opacity-70">{c.code}</span>
 									<span class="truncate">{c.name}</span>
 								</button>
@@ -295,16 +356,22 @@
 						{/each}
 					</div>
 				</div>
+			{:else}
+				<p class="text-sm text-muted">No {plural} match this filter.</p>
 			{/each}
+		{:else if filteredStates.length === 0}
+			<p class="text-sm text-muted">No {plural} match this filter.</p>
 		{:else}
 			<div class="grid grid-cols-3 gap-1 sm:grid-cols-5 md:grid-cols-7 lg:grid-cols-9">
-				{#each US_STATES as s (s.code)}
-					<form method="POST" action={visitedCodes.has(s.code) ? '?/unmark' : '?/mark'}>
+				{#each filteredStates as s (s.code)}
+					<form method="POST" action={visitedCodes.has(s.code) ? '?/unmark' : '?/mark'} use:enhance={enhanceListToggle}>
 						<input type="hidden" name="returnTo" value={data.currentPath} />
 						<input type="hidden" name="code" value={s.code} />
 						<button
 							class="badge {visitedCodes.has(s.code) ? 'badge-brand' : 'badge-slate'} badge-compact w-full cursor-pointer justify-center rounded-md transition hover:opacity-80"
 							title={s.name}
+							aria-label={s.name}
+							aria-pressed={visitedCodes.has(s.code)}
 						>
 							{usStateDisplayCode(s.code)}
 						</button>

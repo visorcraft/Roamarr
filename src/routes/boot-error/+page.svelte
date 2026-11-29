@@ -23,10 +23,10 @@
 			<strong>ROAMARR_SECRET is missing or invalid.</strong>
 			The encryption secret required to read the existing database is not
 			available. Restore the original <code class="code-chip">ROAMARR_SECRET</code>
-			environment variable — a different secret cannot decrypt your data.
+			environment variable to decrypt your data.
 		{:else if data.bootError}
 			<strong>Boot error:</strong>
-			<pre class="mt-2 whitespace-pre-wrap font-mono text-xs">{data.bootError}</pre>
+			<p class="mt-2 text-sm">{data.bootError}</p>
 		{:else}
 			Unknown boot failure.
 		{/if}

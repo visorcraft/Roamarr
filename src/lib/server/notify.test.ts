@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { test, expect, vi, beforeEach } from 'vitest';
 
 const ctx = vi.hoisted(() => ({ kit: null as never }));
@@ -18,9 +19,10 @@ vi.stubGlobal('fetch', async (url: string | URL | Request, init?: RequestInit) =
 	return new Response('ok', { status: 200 });
 });
 
-import { deliver, isAllowedWebhookTarget, isAllowedWebhookUrl, isValidNtfyServerUrl, isValidNtfyTopic, sendMail, setWebhookDnsLookupForTests, withDeadline, SMTP_SEND_DEADLINE_MS } from './notify';
+import { absoluteNotificationLink, deliver, isAllowedWebhookTarget, isAllowedWebhookUrl, isValidNtfyServerUrl, isValidNtfyTopic, sendMail, setWebhookDnsLookupForTests, withDeadline, SMTP_SEND_DEADLINE_MS } from './notify';
 import { SMTP_SOCKET_TIMEOUT_MS } from './smtpConfig';
 import { notifications } from './db/mongrelSchema';
+import { listNotificationsForUser } from './repositories/remindersRepo';
 import * as usersRepo from './repositories/usersRepo';
 import { decrypt, encrypt } from './crypto';
 import { getSettings, updateSettings } from './settings';
@@ -49,6 +51,43 @@ function makeUser(over: MakeUserOver = {}) {
 	} as import('./repositories/usersRepo').CreateUserInput);
 }
 
+async function withOrigin(origin: string | undefined, run: () => void | Promise<void>) {
+	const previous = process.env.ORIGIN;
+	try {
+		if (origin === undefined) delete process.env.ORIGIN;
+		else process.env.ORIGIN = origin;
+		await run();
+	} finally {
+		if (previous === undefined) delete process.env.ORIGIN;
+		else process.env.ORIGIN = previous;
+	}
+}
+
+test('keeps absolute HTTP(S) links without a configured origin', () => withOrigin(undefined, () => {
+	for (const link of ['http://roamarr.example/trips/42', 'https://roamarr.example/trips/42?tab=budget#top']) {
+		expect(absoluteNotificationLink(link)).toBe(link);
+		expect(absoluteNotificationLink(` ${link} `)).toBe(link);
+	}
+	expect(absoluteNotificationLink()).toBeUndefined();
+	expect(absoluteNotificationLink('  ')).toBeUndefined();
+}));
+
+test.each(['https://roamarr.example', ' https://roamarr.example/ '])('resolves root-relative links with ORIGIN %j', (origin) => withOrigin(origin, () => {
+	expect(absoluteNotificationLink(' /trips/42 ')).toBe('https://roamarr.example/trips/42');
+	expect(absoluteNotificationLink('/trips/42?tab=budget#top')).toBe('https://roamarr.example/trips/42?tab=budget#top');
+}));
+
+test.each([undefined, '  ', 'invalid', 'file:///tmp'])('omits root-relative links with ORIGIN %j', (origin) => withOrigin(origin, () => {
+	expect(absoluteNotificationLink('/trips/42')).toBeUndefined();
+}));
+
+test.each([
+	'javascript:alert(1)', 'data:text/html,x', 'file:///etc/passwd', 'mailto:a@b.c',
+	'//evil.com/x', '/\\evil.com/x', '/\t/evil.com/x', 'trips/42'
+])('rejects external notification link %j', (link) => withOrigin('https://roamarr.example', () => {
+	expect(absoluteNotificationLink(link)).toBeUndefined();
+}));
+
 test('always writes in-app; emails only when SMTP configured', async () => {
 	const kit = (ctx as { kit: import('@visorcraft/mongreldb-kit').KitDatabase }).kit;
 	const u = makeUser({ email: 'a@x.c', display_name: 'A' });
@@ -72,6 +111,22 @@ test('sends a labeled HTML link with a plain-text fallback', async () => {
 	expect(sent.at(-1)?.text).toContain('View Trip: https://roamarr.example/trips/1');
 	expect(sent.at(-1)?.html).toContain('<a href="https://roamarr.example/trips/1">View Trip</a>');
 });
+
+test('sendMail resolves relative links, escapes HTML, and preserves optional headers', () => withOrigin('https://roamarr.example', async () => {
+	updateSettings({ smtpHost: 'smtp.x', smtpPort: 587, smtpFrom: 'r@x.c', smtpPass: encrypt('pw') });
+	const msg = { title: 'Trip added', body: `<script>&"'`, link: '/trips/42?tab=budget&view=all', linkLabel: 'View <trip>' };
+	const headers = { 'Auto-Submitted': 'auto-replied' };
+	expect(await sendMail('a@x.c', msg, undefined, { headers })).toBe(true);
+	expect(sent.at(-1)).toMatchObject({
+		text: `${msg.body}\n\nView <trip>: https://roamarr.example/trips/42?tab=budget&view=all`,
+		html: '<p>&lt;script&gt;&amp;&quot;&#39;</p><p><a href="https://roamarr.example/trips/42?tab=budget&amp;view=all">View &lt;trip&gt;</a></p>',
+		headers
+	});
+	await sendMail('a@x.c', msg);
+	expect(sent.at(-1)).not.toHaveProperty('headers');
+	await sendMail('a@x.c', msg, undefined, { headers: {} });
+	expect(sent.at(-1)).not.toHaveProperty('headers');
+}));
 
 test('POSTs JSON to webhookUrl when configured', async () => {
 	const u = makeUser({ email: 'b@x.c', display_name: 'B' });
@@ -318,20 +373,25 @@ test.each([
 	expect(isValidNtfyServerUrl(url)).toBe(false);
 });
 
-test('POSTs to the default ntfy server when only a topic is configured', async () => {
+test('POSTs UTF-8 JSON to the default ntfy server when only a topic is configured', async () => {
 	const u = makeUser({ email: 'n1@x.c', display_name: 'N1' });
 	updateSettings({ webhookUrl: null, ntfyServerUrl: null, ntfyTopic: 'roamarr-alerts', ntfyToken: null });
 	const before = fetches.length;
-	await deliver(Number(u.id), { title: 'Trip soon', body: 'Pack up', link: 'https://r/t/1' });
+	await deliver(Number(u.id), { title: '東京 trip ✈️', body: 'Montréal → 東京 🧳', link: 'https://r/t/1' });
 	expect(fetches.length).toBe(before + 1);
 	const call = fetches.at(-1)!;
-	expect(call.url).toBe('https://ntfy.sh/roamarr-alerts');
-	expect(call.init.method).toBe('POST');
-	const headers = call.init.headers as Record<string, string>;
-	expect(headers.Title).toBe('Trip soon');
-	expect(headers.Click).toBe('https://r/t/1');
-	expect(headers.Authorization).toBeUndefined();
-	expect(call.init.body).toBe('Pack up');
+	expect(call.url).toBe('https://ntfy.sh');
+	const request = new Request(call.url, call.init);
+	expect(request.method).toBe('POST');
+	expect(request.redirect).toBe('manual');
+	expect(Object.fromEntries(request.headers)).toEqual({ 'content-type': 'application/json; charset=utf-8' });
+	expect(await request.json()).toEqual({
+		topic: 'roamarr-alerts',
+		title: '東京 trip ✈️',
+		message: 'Montréal → 東京 🧳',
+		tags: ['airplane'],
+		click: 'https://r/t/1'
+	});
 });
 
 test('ntfy token is encrypted at rest and sent as a Bearer header', async () => {
@@ -348,11 +408,19 @@ test('ntfy token is encrypted at rest and sent as a Bearer header', async () => 
 	expect(decrypt(stored!)).toBe('tk_secret');
 
 	const before = fetches.length;
-	await deliver(Number(u.id), { title: 'T', body: 'B' });
+	await deliver(Number(u.id), { title: 'T', body: 'B', link: 'https://r/t/1' });
 	expect(fetches.length).toBe(before + 1);
 	const call = fetches.at(-1)!;
-	expect(call.url).toBe('https://ntfy.example.com/secure-topic');
-	expect((call.init.headers as Record<string, string>).Authorization).toBe('Bearer tk_secret');
+	expect(call.url).toBe('https://ntfy.example.com');
+	const request = new Request(call.url, call.init);
+	expect(request.method).toBe('POST');
+	expect(Object.fromEntries(request.headers)).toEqual({
+		'content-type': 'application/json; charset=utf-8',
+		authorization: 'Bearer tk_secret'
+	});
+	expect(await request.json()).toEqual({
+		topic: 'secure-topic', title: 'T', message: 'B', tags: ['airplane'], click: 'https://r/t/1'
+	});
 });
 
 test('skips ntfy when the user disabled the channel or the topic is invalid', async () => {
@@ -481,3 +549,53 @@ test('non-2xx webhook and ntfy responses log an error while deliver resolves cle
 		updateSettings({ webhookUrl: null, ntfyTopic: null });
 	}
 });
+
+test.each([
+	{ origin: 'https://roamarr.example', externalLink: 'https://roamarr.example/trips/42' },
+	{ origin: undefined, externalLink: undefined }
+])('delivers a relative notification link with ORIGIN $origin', ({ origin, externalLink }) => withOrigin(origin, async () => {
+	const userId = Number(makeUser().id);
+	const webhookUrl = 'https://hooks.example.com/roamarr';
+	const ntfyBase = 'https://ntfy.example.com/base';
+	updateSettings({
+		smtpHost: 'smtp.x', smtpPort: 587, smtpFrom: 'r@x.c', smtpPass: encrypt('pw'),
+		webhookUrl, ntfyServerUrl: `${ntfyBase}/`, ntfyTopic: 'roamarr-alerts', ntfyToken: null
+	});
+	const markup = `<script>&"'`;
+	const escaped = '&lt;script&gt;&amp;&quot;&#39;';
+	const msg = { title: 'Trip added', body: markup, link: '/trips/42', linkLabel: markup };
+	const beforeFetches = fetches.length;
+	const beforeSent = sent.length;
+	await deliver(userId, msg);
+	expect(listNotificationsForUser(userId)).toMatchObject([{ link: '/trips/42' }]);
+
+	expect(sent.length).toBe(beforeSent + 1);
+	const mail = sent.at(-1)!;
+	if (externalLink) {
+		expect(mail.text).toBe(`${markup}\n\n${markup}: ${externalLink}`);
+		expect(mail.html).toBe(`<p>${escaped}</p><p><a href="${externalLink}">${escaped}</a></p>`);
+	} else {
+		expect(mail.text).toBe(markup);
+		expect(mail.html).toBeUndefined();
+	}
+
+	const calls = fetches.slice(beforeFetches);
+	expect(calls).toHaveLength(2);
+	const webhook = calls.find(({ url }) => url === webhookUrl)!;
+	const body = webhook.init.body as string;
+	expect(JSON.parse(body)).toEqual({ title: msg.title, body: msg.body, link: externalLink ?? null });
+	const headers = new Headers(webhook.init.headers);
+	const timestamp = headers.get('X-Roamarr-Timestamp');
+	expect(timestamp).toMatch(/^\d+$/);
+	expect(headers.get('X-Roamarr-Signature')).toBe(
+		createHmac('sha256', process.env.ROAMARR_SECRET!).update(`${timestamp}.${body}`).digest('hex')
+	);
+
+	const ntfy = calls.find(({ url }) => url === ntfyBase)!;
+	expect(ntfy.init.method).toBe('POST');
+	const payload = JSON.parse(ntfy.init.body as string);
+	expect(payload).toEqual({
+		topic: 'roamarr-alerts', title: msg.title, message: msg.body, tags: ['airplane'],
+		...(externalLink ? { click: externalLink } : {})
+	});
+}));

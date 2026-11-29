@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { eq as kitEq } from '@visorcraft/mongreldb-kit';
+import { escapeHtml } from '$lib/escapeHtml';
 import { kit } from './db';
 import { users } from './db/mongrelSchema';
 import { createNotification } from './repositories/remindersRepo';
@@ -225,13 +226,41 @@ export function withDeadline<T>(promise: Promise<T>, ms: number, label: string):
 
 export type NotificationMessage = { title: string; body: string; link?: string; linkLabel?: string };
 
-function escapeHtml(value: string): string {
-	return value.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!);
+export function absoluteNotificationLink(link?: string): string | undefined {
+	const trimmed = link?.trim();
+	if (!trimmed) return undefined;
+	try {
+		if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\')) {
+			const rawOrigin = process.env.ORIGIN?.trim();
+			if (!rawOrigin) return undefined;
+			const base = new URL(rawOrigin);
+			if (base.protocol !== 'http:' && base.protocol !== 'https:') return undefined;
+			const resolved = new URL(trimmed, base);
+			if ((resolved.protocol === 'http:' || resolved.protocol === 'https:') && resolved.origin === base.origin) {
+				return resolved.toString();
+			}
+			return undefined;
+		}
+		const parsed = new URL(trimmed);
+		if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return trimmed;
+	} catch {
+		return undefined;
+	}
+	return undefined;
 }
 
 function mailHtml(msg: NotificationMessage): string | undefined {
 	if (!msg.link) return undefined;
 	return `<p>${escapeHtml(msg.body).replaceAll('\n', '<br>')}</p><p><a href="${escapeHtml(msg.link)}">${escapeHtml(msg.linkLabel ?? msg.link)}</a></p>`;
+}
+
+function mailContent(msg: NotificationMessage) {
+	const link = absoluteNotificationLink(msg.link);
+	const externalMsg: NotificationMessage = { ...msg, link };
+	return {
+		text: msg.body + (link ? `\n\n${msg.linkLabel ? `${msg.linkLabel}: ` : ''}${link}` : ''),
+		html: mailHtml(externalMsg)
+	};
 }
 
 function loadNotifyUser(userId: number) {
@@ -261,7 +290,7 @@ const smtpChannel: Channel = {
 				from: resolved.from,
 				to: u.email,
 				subject: msg.title,
-				text: msg.body + (msg.link ? `\n\n${msg.link}` : '')
+				...mailContent(msg)
 			}),
 			SMTP_SEND_DEADLINE_MS,
 			'SMTP send'
@@ -284,7 +313,8 @@ const webhookChannel: Channel = {
 		if (u?.webhook_notifications === false) return;
 		const s = getSettings();
 		if (!s.webhookUrl || !(await isAllowedWebhookTarget(s.webhookUrl))) return;
-		const body = JSON.stringify({ title: msg.title, body: msg.body, link: msg.link ?? null });
+		const link = absoluteNotificationLink(msg.link) ?? null;
+		const body = JSON.stringify({ title: msg.title, body: msg.body, link });
 		const { signature, timestamp } = signWebhookBody(body);
 		const res = await fetch(s.webhookUrl, {
 			method: 'POST',
@@ -311,16 +341,22 @@ const ntfyChannel: Channel = {
 		if (!isValidNtfyServerUrl(server)) return;
 		if (!(await isAllowedWebhookTarget(server))) return;
 		const headers: Record<string, string> = {
-			Title: msg.title,
-			Tags: 'airplane'
+			'Content-Type': 'application/json; charset=utf-8'
 		};
-		if (msg.link) headers.Click = msg.link;
 		if (s.ntfyToken) headers.Authorization = `Bearer ${decrypt(s.ntfyToken)}`;
-		const res = await fetch(`${server}/${s.ntfyTopic}`, {
+		const click = absoluteNotificationLink(msg.link);
+		const payload: Record<string, unknown> = {
+			topic: s.ntfyTopic,
+			title: msg.title,
+			message: msg.body,
+			tags: ['airplane']
+		};
+		if (click) payload.click = click;
+		const res = await fetch(server, {
 			method: 'POST',
 			redirect: 'manual',
 			headers,
-			body: msg.body,
+			body: JSON.stringify(payload),
 			signal: AbortSignal.timeout(10_000)
 		});
 		if (!res.ok) throw new Error(`ntfy returned HTTP ${res.status}`);
@@ -354,8 +390,7 @@ export async function sendMail(
 			from: resolved.from,
 			to,
 			subject: msg.title,
-			text: msg.body + (msg.link ? `\n\n${msg.linkLabel ? `${msg.linkLabel}: ` : ''}${msg.link}` : ''),
-			html: mailHtml(msg),
+			...mailContent(msg),
 			...(headers ? { headers } : {})
 		}),
 		SMTP_SEND_DEADLINE_MS,

@@ -6,13 +6,13 @@ vi.mock('$lib/server/db', async () => {
 	Object.assign(ctx, freshDb());
 	return ctx;
 });
-const delivered = vi.hoisted(() => [] as Array<{ uid: number; m: any }>);
 vi.mock('$lib/server/notify', () => ({
-	deliver: async (uid: number, m: any) => delivered.push({ uid, m })
+	sendMail: vi.fn(async () => true)
 }));
 
 import { _requestReset, actions } from './+page.server';
-import { users, passwordResetTokens } from '$lib/server/db/mongrelSchema';
+import { sendMail } from '$lib/server/notify';
+import { notifications, users, passwordResetTokens } from '$lib/server/db/mongrelSchema';
 import { checkRateLimit, resetRateLimit, DEFAULT_MAX_ATTEMPTS } from '$lib/server/rateLimit';
 import { makeKitUser } from '../../../tests/kitHelpers';
 
@@ -25,10 +25,20 @@ const origin = 'https://example.com';
 beforeEach(() => {
 	const kit = kitDb();
 	// Cascading delete on kit users removes sessions and reset tokens too.
+	kit.deleteFrom(notifications).executeSync();
 	kit.deleteFrom(passwordResetTokens).executeSync();
 	kit.deleteFrom(users).executeSync();
-	delivered.length = 0;
+	vi.mocked(sendMail).mockReset();
+	vi.mocked(sendMail).mockResolvedValue(true);
 });
+
+function formEvent(email: string, ip = '203.0.113.20') {
+	return {
+		request: { formData: async () => new Map([['email', email]]) },
+		url: new URL('https://example.com/forgot-password'),
+		getClientAddress: () => ip
+	} as any;
+}
 
 test('sends reset email for existing active user', async () => {
 	const kit = kitDb();
@@ -36,9 +46,16 @@ test('sends reset email for existing active user', async () => {
 	await _requestReset('A@B.c', origin);
 	const row = kit.selectFrom(passwordResetTokens).executeSync()[0];
 	expect(row.user_id).toBe(u.id);
-	expect(delivered).toHaveLength(1);
-	expect(delivered[0].uid).toBe(Number(u.id));
-	expect(delivered[0].m.link).toMatch(new RegExp(`^${origin}/reset-password/`));
+	expect(vi.mocked(sendMail)).toHaveBeenCalledOnce();
+	expect(vi.mocked(sendMail).mock.calls[0]).toHaveLength(2);
+	expect(vi.mocked(sendMail).mock.calls[0][0]).toBe('a@b.c');
+	expect(vi.mocked(sendMail).mock.calls[0][1]).toMatchObject({
+		title: 'Reset your Roamarr password',
+		body: 'Click the link below to reset your password. This link expires in 1 hour.',
+		linkLabel: 'Reset password'
+	});
+	expect(vi.mocked(sendMail).mock.calls[0][1].link).toMatch(new RegExp(`^${origin}/reset-password/`));
+	expect(kit.selectFrom(notifications).executeSync()).toHaveLength(0);
 });
 
 test('does not send email for unknown or disabled user', async () => {
@@ -48,7 +65,35 @@ test('does not send email for unknown or disabled user', async () => {
 	await _requestReset('d@b.c', origin);
 	expect(kit.selectFrom(users).executeSync()[0]).toBeDefined();
 	expect(kit.selectFrom(passwordResetTokens).executeSync()).toHaveLength(0);
-	expect(delivered).toHaveLength(0);
+	expect(vi.mocked(sendMail)).not.toHaveBeenCalled();
+});
+
+test('reset mail uses ORIGIN and still sends when email notifications are off', async () => {
+	makeKitUser({ email: 'quiet@b.c', password_hash: 'x', display_name: 'Q', email_notifications: false });
+	const previous = process.env.ORIGIN;
+	process.env.ORIGIN = 'https://from-env.example/';
+	try {
+		await _requestReset('quiet@b.c', origin);
+		expect(vi.mocked(sendMail)).toHaveBeenCalledOnce();
+		expect(vi.mocked(sendMail).mock.calls[0]).toHaveLength(2);
+		expect(vi.mocked(sendMail).mock.calls[0][1].link).toMatch(/^https:\/\/from-env\.example\/reset-password\//);
+		expect(vi.mocked(sendMail).mock.calls[0][1].linkLabel).toBe('Reset password');
+		expect(kitDb().selectFrom(notifications).executeSync()).toHaveLength(0);
+	} finally {
+		if (previous === undefined) delete process.env.ORIGIN;
+		else process.env.ORIGIN = previous;
+	}
+});
+
+test('SMTP failure still looks like success', async () => {
+	makeKitUser({ email: 'a@b.c', password_hash: 'x', display_name: 'A' });
+	vi.mocked(sendMail).mockResolvedValue(false);
+	await expect(_requestReset('a@b.c', origin)).resolves.toBeUndefined();
+	expect(await actions.default(formEvent('a@b.c'))).toEqual({ success: true });
+
+	vi.mocked(sendMail).mockRejectedValue(new Error('smtp down'));
+	await expect(_requestReset('a@b.c', origin)).resolves.toBeUndefined();
+	expect(await actions.default(formEvent('a@b.c', '203.0.113.21'))).toEqual({ success: true });
 });
 
 test('action always returns success even for unknown email', async () => {

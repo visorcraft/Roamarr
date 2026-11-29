@@ -12,7 +12,7 @@ vi.mock('$lib/server/db', async () => {
 });
 
 vi.mock('$lib/server/notify', () => ({
-	deliver: vi.fn(async () => {})
+	sendMail: vi.fn(async () => true)
 }));
 
 beforeEach(() => {
@@ -21,6 +21,8 @@ beforeEach(() => {
 	ctx.kit.deleteFrom(users).executeSync();
 	ctx.kit.deleteFrom(auditLogs).executeSync();
 	resetRateLimit();
+	vi.mocked(sendMail).mockReset();
+	vi.mocked(sendMail).mockResolvedValue(true);
 });
 
 afterAll(() => {
@@ -34,7 +36,7 @@ import { makeAdminLocals, makeUserLocals } from '../../../../../tests/eventHelpe
 import { makeKitUser } from '../../../../../tests/kitHelpers';
 import * as OTPAuth from 'otpauth';
 import { generateSecret, enableTwoFactor, isTwoFactorEnabled } from '$lib/server/twoFactor';
-import { deliver } from '$lib/server/notify';
+import { sendMail } from '$lib/server/notify';
 import { resetRateLimit } from '$lib/server/rateLimit';
 
 function validToken(secret: string): string {
@@ -173,13 +175,34 @@ test('sendReset delivers a reset link and logs audit', async () => {
 		expect.objectContaining({ status: 303 })
 	);
 
-	expect(vi.mocked(deliver)).toHaveBeenCalledOnce();
-	expect(vi.mocked(deliver).mock.calls[0][1].link).toMatch(/^https:\/\/roamarr\.test\/reset-password\//);
+	expect(vi.mocked(sendMail)).toHaveBeenCalledOnce();
+	expect(vi.mocked(sendMail).mock.calls[0]).toHaveLength(2);
+	expect(vi.mocked(sendMail).mock.calls[0][0]).toBe('target@x.c');
+	expect(vi.mocked(sendMail).mock.calls[0][1]).toMatchObject({
+		linkLabel: 'Reset password'
+	});
+	expect(vi.mocked(sendMail).mock.calls[0][1].link).toMatch(/^https:\/\/roamarr\.test\/reset-password\//);
 
 	const logs = ctx.kit.selectFrom(auditLogs).executeSync();
 	expect(logs).toHaveLength(1);
 	expect(logs[0].action).toBe('user_password_reset_sent');
 	expect(Number(logs[0].entity_id)).toBe(Number(target.id));
+});
+
+test('sendReset returns 400 and skips the audit log when mail is not sent', async () => {
+	const admin = makeAdminLocals(ctx.kit);
+	const target = makeKitUser({ email: 'target@x.c', password_hash: 'x', display_name: 'T', role: 'user' });
+	vi.mocked(sendMail).mockResolvedValueOnce(false);
+
+	const result = (await actions.sendReset(event(admin.user, { id: String(target.id) }))) as {
+		status: number;
+		data: { error: string };
+	};
+
+	expect(result.status).toBe(400);
+	expect(result.data.error).toMatch(/could not be sent/i);
+	const logs = ctx.kit.selectFrom(auditLogs).executeSync();
+	expect(logs.some((l) => l.action === 'user_password_reset_sent')).toBe(false);
 });
 
 test('disableTwoFactor removes 2FA for another user', async () => {

@@ -1,4 +1,4 @@
-import { eq as kitEq } from '@visorcraft/mongreldb-kit';
+import { and as kitAnd, eq as kitEq } from '@visorcraft/mongreldb-kit';
 import { randomBytes } from 'node:crypto';
 import { hashPassword, invalidateAllSessions, invalidateOtherSessions } from './auth';
 import { logAudit } from './audit';
@@ -6,8 +6,10 @@ import { kit } from './db';
 import { users } from './db/mongrelSchema';
 import * as usersRepo from './repositories/usersRepo';
 import { createPasswordResetToken } from './passwordReset';
-import { deliver } from './notify';
+import { sendMail } from './notify';
+import { resolveOrigin } from './oidc';
 import { revokeTokensForUser } from './oauth';
+import { revokeApiKeysForUser } from './apiKeys';
 import { getSettings } from './settings';
 
 export function normalizeEmail(raw: string): string {
@@ -65,19 +67,19 @@ export async function registerUser(emailRaw: string, password: string, displayNa
 	};
 }
 
-function countAdmins() {
-	return kit.selectFrom(users).where(kitEq(users.role, 'admin')).executeSync().length;
+function countActiveAdmins() {
+	return kit
+		.selectFrom(users)
+		.where(kitAnd(kitEq(users.role, 'admin'), kitEq(users.disabled, false)))
+		.executeSync().length;
 }
 
 function assertCanChangeAdminAccess(
 	target: usersRepo.KitUser,
-	patch: { role?: 'admin' | 'user'; disabled?: boolean },
-	actorId: number
+	patch: { role?: 'admin' | 'user'; disabled?: boolean }
 ) {
-	const demoting = patch.role === 'user' && target.role === 'admin';
-	const disabling = patch.disabled === true && !target.disabled;
-	const affectsSelf = Number(target.id) === actorId;
-	if ((demoting || disabling) && affectsSelf && countAdmins() <= 1) {
+	const isActiveAdmin = target.role === 'admin' && !target.disabled;
+	if (isActiveAdmin && (patch.role === 'user' || patch.disabled === true) && countActiveAdmins() <= 1) {
 		throw new Error('Cannot remove the last admin.');
 	}
 }
@@ -97,6 +99,7 @@ export async function adminCreateUser(actorId: number, input: AdminCreateUserInp
 	const duplicate = usersRepo.getUserByEmail(email);
 	if (duplicate) throw new Error('That email is already in use.');
 
+	const defaults = getSettings();
 	const role = input.role === 'admin' ? 'admin' : 'user';
 	const temporaryPassword = randomBytes(16).toString('base64url');
 	const passwordHash = await hashPassword(temporaryPassword);
@@ -105,13 +108,20 @@ export async function adminCreateUser(actorId: number, input: AdminCreateUserInp
 		email,
 		password_hash: passwordHash,
 		display_name: displayName,
+		role,
+		disabled: false,
 		must_reset_password: true,
+		timezone: defaults.defaultTimezone,
+		flight_checkin_lead_hours: BigInt(defaults.defaultFlightCheckinLeadHours),
+		document_expiry_lead_days: BigInt(defaults.defaultDocumentExpiryLeadDays),
+		mail_hold_lead_days: BigInt(defaults.defaultMailHoldLeadDays),
+		email_notifications: true,
+		webhook_notifications: true,
+		theme_id: 'system',
+		default_currency: defaults.defaultCurrency,
 		calendar_token: null,
 		calendar_token_expires_at: null
 	} as usersRepo.CreateUserInput);
-	if (role === 'admin') {
-		usersRepo.updateUser(Number(created.id), { role: 'admin' });
-	}
 
 	logAudit(actorId, 'user_create', 'user', Number(created.id), { role });
 	return { user: created, temporaryPassword };
@@ -121,7 +131,7 @@ export async function adminDeleteUser(actorId: number, userId: number) {
 	const target = usersRepo.getUserById(userId);
 	if (!target) throw new Error('User not found.');
 
-	if (target.role === 'admin' && countAdmins() <= 1) {
+	if (target.role === 'admin' && !target.disabled && countActiveAdmins() <= 1) {
 		throw new Error('Cannot delete the last admin.');
 	}
 
@@ -129,6 +139,7 @@ export async function adminDeleteUser(actorId: number, userId: number) {
 	// oauth_tokens has no FK cascade, so revoke MCP tokens explicitly to avoid
 	// leaving orphaned (otherwise-valid-looking) rows behind.
 	revokeTokensForUser(userId);
+	revokeApiKeysForUser(userId, actorId);
 	logAudit(actorId, 'user_delete', 'user', userId, { email: target.email, role: target.role });
 }
 
@@ -158,7 +169,7 @@ export async function adminUpdateUser(
 	const duplicate = usersRepo.getUserByEmail(email);
 	if (duplicate && Number(duplicate.id) !== userId) throw new Error('That email is already in use.');
 
-	assertCanChangeAdminAccess(target, { role: input.role, disabled: input.disabled }, actorId);
+	assertCanChangeAdminAccess(target, { role: input.role, disabled: input.disabled });
 
 	const patch: Partial<usersRepo.KitUser> = {
 		display_name: displayName,
@@ -168,10 +179,10 @@ export async function adminUpdateUser(
 		must_reset_password: input.mustResetPassword
 	};
 
-	const newPassword = input.newPassword?.trim() ?? '';
-	const confirmPassword = input.confirmPassword?.trim() ?? '';
+	const newPassword = input.newPassword ?? '';
+	const confirmPassword = input.confirmPassword ?? '';
 	let passwordChanged = false;
-	if (newPassword || confirmPassword) {
+	if (newPassword.length > 0 || confirmPassword.length > 0) {
 		if (newPassword.length < 8) throw new Error('New password must be at least 8 characters.');
 		if (newPassword !== confirmPassword) throw new Error('New passwords do not match.');
 		patch.password_hash = await hashPassword(newPassword);
@@ -185,7 +196,10 @@ export async function adminUpdateUser(
 	usersRepo.updateUser(userId, patch);
 
 	if (passwordChanged || disabledNow || demotedAdmin) invalidateAllSessions(userId);
-	if (disabledNow) revokeTokensForUser(userId);
+	if (disabledNow) {
+		revokeTokensForUser(userId);
+		revokeApiKeysForUser(userId, actorId);
+	}
 
 	logAudit(actorId, 'user_update', 'user', userId, {
 		changed: Object.keys(patch),
@@ -201,12 +215,16 @@ export async function adminSendPasswordReset(userId: number, origin: string) {
 	if (target.disabled) throw new Error('Cannot reset password for a disabled account.');
 
 	const token = createPasswordResetToken(Number(target.id));
-	const link = `${origin}/reset-password/${token}`;
-	await deliver(Number(target.id), {
+	const link = `${resolveOrigin(origin)}/reset-password/${token}`;
+	const sent = await sendMail(target.email, {
 		title: 'Reset your Roamarr password',
 		body: 'An administrator requested a password reset. Click the link below to choose a new password. This link expires in 1 hour.',
-		link
+		link,
+		linkLabel: 'Reset password'
 	});
+	if (!sent) {
+		throw new Error('Password reset email could not be sent because outbound SMTP is not configured.');
+	}
 }
 
 export async function completeRequiredPasswordChange(

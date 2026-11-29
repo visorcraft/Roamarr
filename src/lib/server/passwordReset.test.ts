@@ -24,7 +24,8 @@ import {
 	validatePasswordResetToken,
 	consumePasswordResetToken
 } from './passwordReset';
-import { oauthTokens, passwordResetTokens, sessions, users } from './db/mongrelSchema';
+import { apiKeys, oauthTokens, passwordResetTokens, sessions, users } from './db/mongrelSchema';
+import { createApiKey, verifyApiKey } from './apiKeys';
 import { verifyPassword, createSession } from './auth';
 import {
 	createAuthorizationCode,
@@ -74,6 +75,7 @@ function makeKitUser(over: UserInsert = {}) {
 }
 
 function resetKitTables() {
+	ctx.kit.deleteFrom(apiKeys).executeSync();
 	ctx.kit.deleteFrom(passwordResetTokens).executeSync();
 	ctx.kit.deleteFrom(oauthTokens).executeSync();
 	ctx.kit.deleteFrom(users).executeSync();
@@ -183,4 +185,18 @@ test('consume revokes existing OAuth access and refresh tokens', async () => {
 	expect(refreshAccessToken({ refreshToken: tokens.refreshToken, clientId, clientSecret: plaintextSecret })).toEqual({
 		error: 'invalid_grant'
 	});
+});
+
+test('consume revokes the user personal API keys and leaves other users alone', async () => {
+	const userId = Number(makeKitUser().id);
+	const otherId = Number(makeKitUser().id);
+	const { token } = createApiKey(userId, { name: 'mine', scopes: ['trips:read'] });
+	const other = createApiKey(otherId, { name: 'theirs', scopes: ['trips:read'] });
+	const reset = createPasswordResetToken(userId);
+	await expect(consumePasswordResetToken(reset, 'newpassword')).resolves.toBe(true);
+	expect(verifyApiKey(token)).toBeNull();
+	expect(verifyApiKey(other.token)?.userId).toBe(otherId);
+	const rows = ctx.kit.selectFrom(apiKeys).executeSync();
+	expect(rows.find((row) => Number(row.user_id) === userId)?.revoked_at).toBeTruthy();
+	expect(rows.find((row) => Number(row.user_id) === otherId)?.revoked_at).toBeFalsy();
 });

@@ -1,4 +1,5 @@
 import { describe, test, expect, beforeEach, vi } from 'vitest';
+import { eq } from '@visorcraft/mongreldb-kit';
 import type { KitDatabase } from '@visorcraft/mongreldb-kit';
 
 const ctx = vi.hoisted(() => ({ kit: null as unknown as KitDatabase }));
@@ -8,12 +9,13 @@ vi.mock('$lib/server/db', async () => {
 	return ctx;
 });
 
-import { apiKeys } from './db/mongrelSchema';
+import { apiKeys, auditLogs } from './db/mongrelSchema';
 import {
 	API_KEY_PREFIX,
 	createApiKey,
 	listApiKeys,
 	revokeApiKey,
+	revokeApiKeysForUser,
 	renameApiKey,
 	verifyApiKey,
 	extractApiKeyToken,
@@ -162,6 +164,44 @@ describe('apiKeys', () => {
 		updateSettings({ allowMcpPii: false });
 		expect(getApiKeyScopes()).not.toContain('private-details:read');
 		expect(getAvailableScopes().length).toBeLessThanOrEqual(ALL_SCOPES.length);
+	});
+
+	test('revokeApiKeysForUser revokes active keys, keeps prior timestamps, and audits', () => {
+		const { token: activeToken } = newKey();
+		const second = createApiKey(userId, { name: 'second', scopes: ['trips:read'] });
+		const already = createApiKey(userId, { name: 'old', scopes: ['trips:read'] });
+		ctx.kit
+			.updateTable(apiKeys)
+			.set({ revoked_at: '2020-01-01T00:00:00.000Z' })
+			.where(eq(apiKeys.id, BigInt(already.key.id)))
+			.executeSync();
+		const stamped = ctx.kit.selectFrom(apiKeys).where(eq(apiKeys.id, BigInt(already.key.id))).executeSync()[0]!.revoked_at;
+		const other = makeUser(ctx.kit).id;
+		const otherKey = createApiKey(other, { name: 'other user', scopes: ['trips:read'] });
+
+		expect(revokeApiKeysForUser(userId)).toBe(2);
+		expect(verifyApiKey(activeToken)).toBeNull();
+		expect(verifyApiKey(second.token)).toBeNull();
+		expect(verifyApiKey(otherKey.token)?.userId).toBe(other);
+		expect(ctx.kit.selectFrom(apiKeys).where(eq(apiKeys.id, BigInt(already.key.id))).executeSync()[0]?.revoked_at).toBe(stamped);
+
+		const logs = ctx.kit.selectFrom(auditLogs).executeSync().filter((row) => row.action === 'api_key_revoke_all');
+		expect(logs).toHaveLength(1);
+		expect(Number(logs[0]?.user_id)).toBe(userId);
+		expect(Number(logs[0]?.entity_id)).toBe(0);
+		expect(JSON.parse(String(logs[0]?.meta_json))).toEqual({ userId, count: 2 });
+
+		expect(revokeApiKeysForUser(userId)).toBe(0);
+		expect(ctx.kit.selectFrom(auditLogs).executeSync().filter((row) => row.action === 'api_key_revoke_all')).toHaveLength(1);
+		expect(ctx.kit.selectFrom(apiKeys).where(eq(apiKeys.id, BigInt(already.key.id))).executeSync()[0]?.revoked_at).toBe(stamped);
+	});
+
+	test('revokeApiKeysForUser skips the audit write when the actor no longer exists', () => {
+		const { token } = newKey();
+		const before = ctx.kit.selectFrom(auditLogs).executeSync().filter((row) => row.action === 'api_key_revoke_all').length;
+		expect(revokeApiKeysForUser(userId, 9_999_999)).toBe(1);
+		expect(verifyApiKey(token)).toBeNull();
+		expect(ctx.kit.selectFrom(auditLogs).executeSync().filter((row) => row.action === 'api_key_revoke_all')).toHaveLength(before);
 	});
 
 	test('extractApiKeyToken reads X-Api-Token and rk_-prefixed Bearer only', () => {

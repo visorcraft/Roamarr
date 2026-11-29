@@ -2,6 +2,7 @@ import { randomBytes, createHash } from 'node:crypto';
 import * as usersRepo from './repositories/usersRepo';
 import { hashPassword, invalidateAllSessions } from './auth';
 import { revokeTokensForUser } from './oauth';
+import { revokeApiKeysForUser } from './apiKeys';
 import { nowIso, utcIsoAfter } from './tz';
 
 const th = (t: string) => createHash('sha256').update(t).digest('hex');
@@ -47,5 +48,6 @@ export async function consumePasswordResetToken(token: string, newPassword: stri
 	usersRepo.deletePasswordResetTokensByUserId(userId);
 	invalidateAllSessions(userId);
 	revokeTokensForUser(userId);
+	revokeApiKeysForUser(userId);
 	return true;
 }

@@ -127,6 +127,30 @@ export function revokeApiKey(userId: number, id: number): boolean {
 	return true;
 }
 
+/** Revoke every still-active personal API key for a user. Already-revoked rows keep their timestamp. */
+export function revokeApiKeysForUser(userId: number, actorId: number = userId): number {
+	const active = kit
+		.selectFrom(apiKeys)
+		.where(kitEq(apiKeys.user_id, BigInt(userId)))
+		.executeSync()
+		.filter((row) => !row.revoked_at);
+	if (active.length === 0) return 0;
+	const revokedAt = nowIso();
+	for (const row of active) {
+		kit
+			.updateTable(apiKeys)
+			.set({ revoked_at: revokedAt })
+			.where(kitEq(apiKeys.id, row.id))
+			.executeSync();
+	}
+	// audit_logs.user_id references users.id. Skip the write when the actor is
+	// already gone (for example a self-delete) so the FK does not fail the revocation.
+	if (getUserById(actorId)) {
+		logAudit(actorId, 'api_key_revoke_all', 'api_key', 0, { userId, count: active.length });
+	}
+	return active.length;
+}
+
 export function renameApiKey(userId: number, id: number, name: string): boolean {
 	const trimmed = name.trim();
 	if (!trimmed || trimmed.length > MAX_API_KEY_NAME_LENGTH) return false;

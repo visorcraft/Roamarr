@@ -1,6 +1,6 @@
-import { fail, redirect, type Actions } from '@sveltejs/kit';
+import { fail, isHttpError, isRedirect, redirect, type Actions } from '@sveltejs/kit';
 import { createReadStream, createWriteStream, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createGunzip } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
@@ -11,13 +11,18 @@ import { setFlash } from '$lib/server/flash';
 import { checkRateLimit } from '$lib/server/rateLimit';
 import { getDatabasePath } from '$lib/server/db/paths';
 import {
+	RESTORE_WRAPPER_PREFIX,
+	cancelPendingRestore,
+	cleanupStagedRestoreWrapper,
 	findMongrelDbDirectory,
 	findAttachmentsDirectory,
+	getPendingRestoreInfo,
+	readRestoreMarker,
 	validateRestoredDirectory,
 	writeRestoreMarker
 } from '$lib/server/restore';
 import { updateSettings } from '$lib/server/settings';
-import { autoBackupStatus } from '$lib/server/autoBackup';
+import { autoBackupStatus, deleteAutoBackup, isValidAutoBackupFilename, listAutoBackupDetails, runAutoBackupNow } from '$lib/server/autoBackup';
 import { extract } from 'tar-stream';
 import type { PageServerLoad } from './$types';
 
@@ -87,7 +92,11 @@ async function extractRestoreArchive(archivePath: string, extractRoot: string): 
 
 export const load: PageServerLoad = ({ locals }) => {
 	requireAdmin(locals);
-	return { autoBackup: autoBackupStatus() };
+	return {
+		autoBackup: autoBackupStatus(),
+		pendingRestore: getPendingRestoreInfo(),
+		storedBackups: listAutoBackupDetails()
+	};
 };
 
 export const actions: Actions = {
@@ -108,6 +117,47 @@ export const actions: Actions = {
 			changed: ['backupAutoEnabled', 'backupIntervalHours', 'backupRetentionCount']
 		});
 		setFlash(cookies, 'Auto-backup settings saved.');
+		throw redirect(303, '/backup');
+	},
+
+	cancelRestore: ({ locals, cookies }) => {
+		const u = requireAdmin(locals);
+		const { cancelled, removedDirs } = cancelPendingRestore();
+		if (cancelled) {
+			logAudit(u.id, 'db_restore_cancel', 'settings', 1, { removedDirs: removedDirs.length });
+			setFlash(cookies, 'Pending restore cancelled.');
+		} else {
+			setFlash(cookies, 'No pending restore to cancel.');
+		}
+		throw redirect(303, '/backup');
+	},
+
+	runAutoBackupNow: async ({ locals, cookies, getClientAddress }) => {
+		const u = requireAdmin(locals);
+		const limit = checkRateLimit(getClientAddress(), 'backup:run-now', { maxAttempts: 3, windowMs: 60_000 });
+		if (!limit.allowed) {
+			return fail(429, { error: 'Too many attempts. Try again later.', retryAfter: limit.retryAfter });
+		}
+		try {
+			const res = await runAutoBackupNow();
+			if (!res.ran) return fail(409, { error: 'An automatic backup is already in progress.' });
+			const file = basename(res.file);
+			logAudit(u.id, 'db_auto_backup_run', 'settings', 1, { file, sha256: res.sha256, pruned: res.pruned.length });
+			setFlash(cookies, `Automatic backup created (${file}).`);
+			throw redirect(303, '/backup');
+		} catch (e) {
+			if (isRedirect(e) || isHttpError(e)) throw e;
+			return fail(400, { error: userFacingError(e, 'Failed to run automatic backup') });
+		}
+	},
+
+	deleteAutoBackup: async ({ locals, request, cookies }) => {
+		const u = requireAdmin(locals);
+		const name = String((await request.formData()).get('file') ?? '').trim();
+		if (!isValidAutoBackupFilename(name)) return fail(400, { error: 'Invalid backup filename.' });
+		if (!deleteAutoBackup(name)) return fail(404, { error: 'Backup file not found.' });
+		logAudit(u.id, 'db_auto_backup_delete', 'settings', 1, { file: name });
+		setFlash(cookies, `Deleted automatic backup ${name}.`);
 		throw redirect(303, '/backup');
 	},
 
@@ -132,7 +182,7 @@ export const actions: Actions = {
 
 		const dbPath = resolve(getDatabasePath());
 		const dbParent = dirname(dbPath);
-		const extractRoot = mkdtempSync(join(dbParent, '.roamarr-restore-'));
+		const extractRoot = mkdtempSync(join(dbParent, RESTORE_WRAPPER_PREFIX));
 		let uploadRoot: string | undefined;
 		let markerWritten = false;
 
@@ -159,8 +209,10 @@ export const actions: Actions = {
 			}
 
 			const restoredAttachmentsPath = findAttachmentsDirectory(extractRoot);
+			const previousMarker = readRestoreMarker(dbPath);
 			writeRestoreMarker(restoredDbPath, restoredAttachmentsPath ?? undefined, dbPath);
 			markerWritten = true;
+			cleanupStagedRestoreWrapper(previousMarker, dbPath, { exclude: extractRoot });
 
 			logAudit(u.id, 'db_restore', 'settings', 1);
 			setFlash(cookies, 'Restore pending. Restart the app to complete.');
@@ -186,5 +238,5 @@ export const actions: Actions = {
 				} catch {}
 			}
 		}
-		}
-	};
+	}
+};

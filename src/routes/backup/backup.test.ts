@@ -1,6 +1,6 @@
 import { test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createHash, randomBytes } from 'node:crypto';
-import { cpSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createGunzip, createGzip } from 'node:zlib';
@@ -25,9 +25,13 @@ vi.mock('$lib/server/db', async (importOriginal) => {
 });
 
 import { GET } from './+server';
-import { actions } from './+page.server';
+import { GET as getStored } from './stored/+server';
+import { actions, load } from './+page.server';
 import * as usersRepo from '$lib/server/repositories/usersRepo';
-import { applyPendingRestore, getRestoreMarkerPath } from '$lib/server/restore';
+import { applyPendingRestore, cancelPendingRestore, getRestoreMarkerPath, writeRestoreMarker } from '$lib/server/restore';
+import { getAutoBackupDir, runAutoBackupNow } from '$lib/server/autoBackup';
+import { listAuditLogs } from '$lib/server/audit';
+import { getSettings, updateSettings } from '$lib/server/settings';
 import { checkRateLimit, resetRateLimit } from '$lib/server/rateLimit';
 
 const CRED_USER = 'backup-user';
@@ -155,7 +159,8 @@ test('backup downloads a tar.gz archive of the database directory and attachment
 	const attachment = randomBytes(256 * 1024);
 	writeFileSync(join(attachmentsDir, 'sample.bin'), attachment);
 
-	const res = await GET({ locals: adminLocals(), getClientAddress: () => '127.0.0.1' } as any);
+	const locals = adminLocals();
+	const res = await GET({ locals, getClientAddress: () => '127.0.0.1' } as any);
 	const file = vi.mocked(createReadStream).mock.results.at(-1)!.value as ReturnType<typeof createReadStream>;
 	const tempPath = String(file.path);
 	expect(res.status).toBe(200);
@@ -173,6 +178,9 @@ test('backup downloads a tar.gz archive of the database directory and attachment
 	const shaHeader = res.headers.get('X-Backup-SHA256');
 	expect(shaHeader).toMatch(/^[0-9a-f]{64}$/);
 	expect(shaHeader).toBe(createHash('sha256').update(archiveBody).digest('hex'));
+	expect(listAuditLogs({ userId: locals.user.id, action: 'db_backup_download' }).logs).toMatchObject([
+		{ entityType: 'settings', entityId: 1, meta: { sha256: shaHeader } }
+	]);
 	expect(existsSync(tempPath)).toBe(false);
 
 	const archivePath = join(testRoot, 'downloaded.tar.gz');
@@ -402,17 +410,17 @@ test('restore accepts a valid backup and writes a pending restore marker', async
 
 	const archivePath = await createBackupArchive(sourceDbDir);
 
-	const form = new FormData();
-	form.append('file', fileFrom(archivePath, 'backup.mongreldb.tar.gz'));
-	const request = new Request('http://localhost/backup', { method: 'POST', body: form });
-	await expect(
-		actions.restore({
+	function stageRestore() {
+		const form = new FormData();
+		form.append('file', fileFrom(archivePath, 'backup.mongreldb.tar.gz'));
+		return actions.restore({
 			locals: adminLocals(),
-			request,
+			request: new Request('http://localhost/backup', { method: 'POST', body: form }),
 			cookies: { set: vi.fn() },
 			getClientAddress: () => '127.0.0.1'
-		} as any)
-	).rejects.toMatchObject({ status: 303, location: '/backup' });
+		} as any);
+	}
+	await expect(stageRestore()).rejects.toMatchObject({ status: 303, location: '/backup' });
 
 	const markerPath = getRestoreMarkerPath(targetDbDir);
 	expect(existsSync(markerPath)).toBe(true);
@@ -424,6 +432,10 @@ test('restore accepts a valid backup and writes a pending restore marker', async
 		name.startsWith('.roamarr-restore-')
 	);
 	expect(pendingWrappers.length).toBe(1);
+
+	await expect(stageRestore()).rejects.toMatchObject({ status: 303, location: '/backup' });
+	expect(existsSync(join(targetParent, pendingWrappers[0]))).toBe(false);
+	expect(readdirSync(targetParent).filter((name) => name.startsWith('.roamarr-restore-'))).toHaveLength(1);
 
 	applyPendingRestore(targetDbDir);
 
@@ -574,11 +586,202 @@ test('saveAutoBackup persists valid settings and redirects', async () => {
 		actions.saveAutoBackup({ locals: adminLocals(), request, cookies } as any)
 	).rejects.toMatchObject({ status: 303, location: '/backup' });
 
-	const { getSettings, updateSettings } = await import('$lib/server/settings');
 	const s = getSettings();
 	expect(s.backupAutoEnabled).toBe(true);
 	expect(s.backupIntervalHours).toBe(12);
 	expect(s.backupRetentionCount).toBe(3);
 	// Reset so no other suite in this process sees auto-backups enabled.
 	updateSettings({ backupAutoEnabled: false, backupIntervalHours: 24, backupRetentionCount: 7 });
+});
+
+const storedName = 'auto-roamarr-backup-2026-11-29T12-00-00.mongreldb.tar.gz';
+
+function storeBackup(name = storedName, contents = Buffer.from('backup archive')) {
+	const dir = getAutoBackupDir();
+	mkdirSync(dir, { recursive: true });
+	const path = join(dir, name);
+	const sha256 = createHash('sha256').update(contents).digest('hex');
+	writeFileSync(path, contents);
+	writeFileSync(`${path}.sha256`, `${sha256}  ${name}\n`);
+	return { path, sha256, contents };
+}
+
+test('backup load exposes pending restore status and details for stored automatic backups', async () => {
+	const dbPath = join(testRoot, 'db');
+	process.env.DATABASE_PATH = dbPath;
+	const event = { locals: adminLocals() } as any;
+	expect(await load(event)).toMatchObject({ pendingRestore: null, storedBackups: [] });
+
+	const wrapper = join(testRoot, '.roamarr-restore-staged');
+	writeRestoreMarker(join(wrapper, 'db'), join(wrapper, 'attachments'), dbPath);
+	const { path, sha256, contents } = storeBackup();
+	const olderName = 'auto-roamarr-backup-2026-11-28T12-00-00.mongreldb.tar.gz';
+	writeFileSync(join(getAutoBackupDir(), olderName), 'older');
+	storeBackup('auto-other.mongreldb.tar.gz');
+	symlinkSync(path, join(getAutoBackupDir(), 'auto-roamarr-backup-link.mongreldb.tar.gz'));
+
+	const data = await load(event);
+	expect(data?.pendingRestore).toEqual({
+		stagedAt: statSync(getRestoreMarkerPath(dbPath)).mtime.toISOString(),
+		hasAttachments: true
+	});
+	expect(data?.storedBackups).toEqual([
+		{ name: storedName, sizeBytes: contents.length, createdAt: statSync(path).mtime.toISOString(), hasSha256: true, sha256 },
+		expect.objectContaining({ name: olderName, hasSha256: false, sha256: null })
+	]);
+});
+
+test('cancelling a restore removes the marker and its wrapper and audits one removal', async () => {
+	const dbPath = join(testRoot, 'db');
+	process.env.DATABASE_PATH = dbPath;
+	const wrapper = join(testRoot, '.roamarr-restore-staged');
+	mkdirSync(join(wrapper, 'db'), { recursive: true });
+	mkdirSync(join(wrapper, 'attachments'));
+	writeRestoreMarker(join(wrapper, 'db'), join(wrapper, 'attachments'), dbPath);
+	const locals = adminLocals();
+	const cookies = { set: vi.fn() };
+	const cancel = async () => actions.cancelRestore({ locals, cookies } as any);
+
+	await expect(cancel()).rejects.toMatchObject({ status: 303, location: '/backup' });
+	expect(existsSync(getRestoreMarkerPath(dbPath))).toBe(false);
+	expect(existsSync(wrapper)).toBe(false);
+	expect(cookies.set).toHaveBeenLastCalledWith(expect.any(String), 'Pending restore cancelled.', expect.any(Object));
+	await expect(cancel()).rejects.toMatchObject({ status: 303, location: '/backup' });
+	expect(cookies.set).toHaveBeenLastCalledWith(expect.any(String), 'No pending restore to cancel.', expect.any(Object));
+	expect(listAuditLogs({ userId: locals.user.id, action: 'db_restore_cancel' }).logs).toMatchObject([
+		{ entityType: 'settings', entityId: 1, meta: { removedDirs: 1 } }
+	]);
+});
+
+test('cancelling restores preserves ordinary directories, outside wrappers, and symlink targets', () => {
+	const dbParent = join(testRoot, 'live');
+	const dbPath = join(dbParent, '.roamarr-restore-live-db');
+	const unrelated = join(dbParent, 'unrelated');
+	const outside = join(testRoot, '.roamarr-restore-outside');
+	const link = join(dbParent, '.roamarr-restore-link');
+	const regular = join(dbParent, '.roamarr-restore-file');
+	for (const dir of [dbPath, unrelated, outside]) mkdirSync(dir, { recursive: true });
+	symlinkSync(outside, link, 'dir');
+	writeFileSync(regular, 'keep');
+
+	for (const target of [unrelated, outside, link, regular, dbPath]) {
+		writeRestoreMarker(target, undefined, dbPath);
+		expect(cancelPendingRestore(dbPath)).toEqual({ cancelled: true, removedDirs: [] });
+		expect(existsSync(getRestoreMarkerPath(dbPath))).toBe(false);
+		expect(existsSync(target)).toBe(true);
+		expect(existsSync(outside)).toBe(true);
+	}
+});
+
+test('run backup now packs while scheduling is disabled and rejects an overlapping run', async () => {
+	process.env.DATABASE_PATH = makeDbDir();
+	const { backupAutoEnabled, backupLastAutoAt } = getSettings();
+	updateSettings({ backupAutoEnabled: false, backupLastAutoAt: new Date().toISOString() });
+	const locals = adminLocals();
+	const event = { locals, cookies: { set: vi.fn() }, getClientAddress: () => '127.0.0.1' } as any;
+	try {
+		const first = expect(actions.runAutoBackupNow(event)).rejects.toMatchObject({ status: 303, location: '/backup' });
+		await expect(actions.runAutoBackupNow(event)).resolves.toMatchObject({ status: 409 });
+		await first;
+		const dir = getAutoBackupDir();
+		const names = readdirSync(dir).sort();
+		const [name] = names;
+		expect(name).toMatch(/^auto-roamarr-backup-.+\.mongreldb\.tar\.gz$/);
+		expect(names).toEqual([name, `${name}.sha256`]);
+		const sha256 = createHash('sha256').update(readFileSync(join(dir, name))).digest('hex');
+		expect(readFileSync(join(dir, `${name}.sha256`), 'utf8')).toBe(`${sha256}  ${name}\n`);
+		expect(getSettings().backupAutoEnabled).toBe(false);
+		expect(listAuditLogs({ userId: locals.user.id, action: 'db_auto_backup_run' }).logs).toMatchObject([
+			{ entityType: 'settings', entityId: 1, meta: { file: name, sha256, pruned: 0 } }
+		]);
+		const second = await runAutoBackupNow(new Date(getSettings().backupLastAutoAt!));
+		expect(second.ran).toBe(true);
+		expect(readFileSync(join(dir, `${name}.sha256`), 'utf8')).toBe(`${sha256}  ${name}\n`);
+		expect(readdirSync(dir)).toHaveLength(4);
+	} finally {
+		updateSettings({ backupAutoEnabled, backupLastAutoAt });
+	}
+});
+
+function storedDownloadEvent(name: string, locals = adminLocals()) {
+	const url = new URL('http://localhost/backup/stored');
+	url.searchParams.set('file', name);
+	return { url, locals, getClientAddress: () => '127.0.0.1' } as Parameters<typeof getStored>[0];
+}
+
+test('stored backup download streams and audits the file and cancellation preserves it', async () => {
+	process.env.DATABASE_PATH = join(testRoot, 'db');
+	const { path, sha256, contents } = storeBackup(storedName, randomBytes(512 * 1024));
+	const locals = adminLocals();
+	const res = await getStored(storedDownloadEvent(storedName, locals));
+	expect(res.status).toBe(200);
+	expect(Object.fromEntries(res.headers)).toMatchObject({
+		'content-type': 'application/gzip',
+		'content-disposition': `attachment; filename="${storedName}"`,
+		'content-length': String(contents.length),
+		'cache-control': 'private, no-store',
+		'x-backup-sha256': sha256
+	});
+	expect(Buffer.from(await res.arrayBuffer())).toEqual(contents);
+	expect(listAuditLogs({ userId: locals.user.id, action: 'db_backup_download' }).logs).toMatchObject([
+		{ entityType: 'settings', entityId: 1, meta: { file: storedName, stored: true, sha256 } }
+	]);
+	const second = await getStored(storedDownloadEvent(storedName, locals));
+	const stream = vi.mocked(createReadStream).mock.results.at(-1)!.value as ReturnType<typeof createReadStream>;
+	await vi.waitFor(() => {
+		expect(stream.bytesRead).toBeGreaterThan(0);
+		expect(stream.isPaused()).toBe(true);
+	});
+	expect(stream.bytesRead).toBeLessThan(contents.length);
+	await second.body!.cancel();
+	expect(stream.destroyed).toBe(true);
+	expect(existsSync(path)).toBe(true);
+	expect(existsSync(`${path}.sha256`)).toBe(true);
+});
+
+test('stored backup downloads require admin access and reject invalid and missing files', async () => {
+	process.env.DATABASE_PATH = join(testRoot, 'db');
+	const { path } = storeBackup();
+	const locals = adminLocals();
+	const get = async (name: string) => getStored(storedDownloadEvent(name, locals));
+	const nonAdmin = storedDownloadEvent(storedName);
+	nonAdmin.locals.user = { ...nonAdmin.locals.user!, role: 'user' };
+	await expect(async () => getStored(nonAdmin)).rejects.toMatchObject({ status: 403 });
+	for (const name of [`../${storedName}`, 'auto-other.mongreldb.tar.gz', `${storedName}.sha256`, `${storedName}.tmp`]) {
+		await expect(get(name)).rejects.toMatchObject({ status: 400 });
+	}
+	const symlink = 'auto-roamarr-backup-link.mongreldb.tar.gz';
+	symlinkSync(path, join(getAutoBackupDir(), symlink));
+	for (const name of [symlink, 'auto-roamarr-backup-missing.mongreldb.tar.gz']) {
+		await expect(get(name)).rejects.toMatchObject({ status: 404 });
+	}
+});
+
+test('deleting a stored backup removes its archive and sidecar while preserving manual files', async () => {
+	process.env.DATABASE_PATH = join(testRoot, 'db');
+	const { path } = storeBackup();
+	const manualNames = ['roamarr-backup-manual.mongreldb.tar.gz', 'auto-other.mongreldb.tar.gz'];
+	const manualPaths = manualNames.map((name) => storeBackup(name).path);
+	const locals = adminLocals();
+	function remove(name: string) {
+		return actions.deleteAutoBackup({
+			locals,
+			cookies: { set: vi.fn() },
+			request: new Request('http://localhost/backup', { method: 'POST', body: new URLSearchParams({ file: name }) })
+		} as any);
+	}
+	for (const name of [...manualNames, `../${storedName}`]) {
+		await expect(remove(name)).resolves.toMatchObject({ status: 400 });
+	}
+	await expect(remove(storedName)).rejects.toMatchObject({ status: 303, location: '/backup' });
+	expect(existsSync(path)).toBe(false);
+	expect(existsSync(`${path}.sha256`)).toBe(false);
+	await expect(remove(storedName)).resolves.toMatchObject({ status: 404 });
+	for (const manualPath of manualPaths) {
+		expect(existsSync(manualPath)).toBe(true);
+		expect(existsSync(`${manualPath}.sha256`)).toBe(true);
+	}
+	expect(listAuditLogs({ userId: locals.user.id, action: 'db_auto_backup_delete' }).logs).toMatchObject([
+		{ entityType: 'settings', entityId: 1, meta: { file: storedName } }
+	]);
 });

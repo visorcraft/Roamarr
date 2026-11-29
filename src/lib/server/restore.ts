@@ -6,9 +6,10 @@ import {
 	renameSync,
 	cpSync,
 	rmSync,
+	lstatSync,
 	statSync
 } from 'node:fs';
-import { dirname, join, resolve, basename } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import mongreldb from '@visorcraft/mongreldb';
 import type { Database as NativeDatabase } from '@visorcraft/mongreldb/native.js';
 import { getDatabasePath } from './db/paths';
@@ -72,6 +73,8 @@ export type RestoreMarker = {
 	attachmentsPath?: string;
 };
 
+export const RESTORE_WRAPPER_PREFIX = '.roamarr-restore-';
+
 export function getRestoreMarkerPath(dbPath: string = getDatabasePath()): string {
 	return join(resolve(dirname(dbPath)), 'restore-pending.json');
 }
@@ -104,6 +107,79 @@ export function removeRestoreMarker(dbPath: string = getDatabasePath()): void {
 	} catch {
 		// ignore best-effort cleanup failures
 	}
+}
+
+export function resolveSafeRestoreWrapperDirs(
+	marker: RestoreMarker,
+	dbPath: string = getDatabasePath()
+): string[] {
+	const liveDb = resolve(dbPath);
+	const dbParent = dirname(liveDb);
+	const liveAttachments = resolve(getAttachmentsPath(dbPath));
+	const wrappers = new Set<string>();
+	for (const path of [marker.databasePath, marker.attachmentsPath]) {
+		if (typeof path !== 'string' || !path) continue;
+		const rel = relative(dbParent, resolve(path));
+		if (!rel || rel === '.' || rel.startsWith('..') || isAbsolute(rel)) continue;
+		const topSegment = rel.split(sep)[0];
+		if (!topSegment.startsWith(RESTORE_WRAPPER_PREFIX) || topSegment === RESTORE_WRAPPER_PREFIX) continue;
+		const wrapper = join(dbParent, topSegment);
+		if (dirname(wrapper) !== dbParent || wrapper === liveDb || wrapper === liveAttachments) continue;
+		if (liveAttachments.startsWith(wrapper + sep)) continue;
+		try {
+			if (lstatSync(wrapper).isDirectory()) wrappers.add(wrapper);
+		} catch {
+			// Skip wrappers that cannot be verified.
+		}
+	}
+	return [...wrappers];
+}
+
+export function cleanupStagedRestoreWrapper(
+	marker: RestoreMarker | null,
+	dbPath: string = getDatabasePath(),
+	opts?: { exclude?: string }
+): string[] {
+	if (!marker) return [];
+	const excluded = opts?.exclude ? resolve(opts.exclude) : undefined;
+	const removed: string[] = [];
+	for (const wrapper of resolveSafeRestoreWrapperDirs(marker, dbPath)) {
+		if (wrapper === excluded) continue;
+		try {
+			rmSync(wrapper, { recursive: true, force: true });
+			removed.push(wrapper);
+		} catch {
+			// Continue cleaning up other verified wrappers.
+		}
+	}
+	return removed;
+}
+
+export function cancelPendingRestore(dbPath: string = getDatabasePath()): {
+	cancelled: boolean;
+	removedDirs: string[];
+} {
+	const marker = readRestoreMarker(dbPath);
+	if (!marker) return { cancelled: false, removedDirs: [] };
+	removeRestoreMarker(dbPath);
+	if (lstatSync(getRestoreMarkerPath(dbPath), { throwIfNoEntry: false })) {
+		throw new Error('Could not remove the pending restore marker');
+	}
+	return { cancelled: true, removedDirs: cleanupStagedRestoreWrapper(marker, dbPath) };
+}
+
+export type PendingRestoreInfo = { stagedAt: string | null; hasAttachments: boolean };
+
+export function getPendingRestoreInfo(dbPath: string = getDatabasePath()): PendingRestoreInfo | null {
+	const marker = readRestoreMarker(dbPath);
+	if (!marker) return null;
+	let stagedAt: string | null = null;
+	try {
+		stagedAt = statSync(getRestoreMarkerPath(dbPath)).mtime.toISOString();
+	} catch {
+		// The marker may have disappeared since it was read.
+	}
+	return { stagedAt, hasAttachments: Boolean(marker.attachmentsPath) };
 }
 
 function isMongrelDbDirectory(dir: string): boolean {
@@ -237,23 +313,6 @@ export function applyPendingRestore(dbPath: string = getDatabasePath()): void {
 		}
 	}
 
-	// Capture the wrapper directory (mkdtemp-created `.roamarr-restore-*` next
-	// to the live database) before swapDirectory consumes the inner subtree via
-	// rename. After the swaps, this wrapper is empty and must be removed.
-	const wrapperDirs = new Set<string>();
-	for (const p of [marker.databasePath, marker.attachmentsPath]) {
-		if (!p) continue;
-		let dir = p;
-		for (let i = 0; i < 3 && dir !== dirname(dir); i++) {
-			const base = basename(dir);
-			if (base.startsWith('.roamarr-restore-')) {
-				wrapperDirs.add(dir);
-				break;
-			}
-			dir = dirname(dir);
-		}
-	}
-
 	swapDirectory(dbPath, marker.databasePath);
 
 	if (marker.attachmentsPath) {
@@ -270,12 +329,5 @@ export function applyPendingRestore(dbPath: string = getDatabasePath()): void {
 	}
 
 	removeRestoreMarker(dbPath);
-
-	for (const wrapper of wrapperDirs) {
-		try {
-			rmSync(wrapper, { recursive: true, force: true });
-		} catch {
-			// ignore best-effort cleanup failures
-		}
-	}
+	cleanupStagedRestoreWrapper(marker, dbPath);
 }

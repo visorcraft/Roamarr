@@ -5,6 +5,7 @@ import { error, type RequestHandler } from '@sveltejs/kit';
 import { requireAdmin } from '$lib/server/auth';
 import { checkRateLimit } from '$lib/server/rateLimit';
 import { createBackupArchive } from '$lib/server/backupArchive';
+import { logAudit } from '$lib/server/audit';
 
 const BACKUP_DOWNLOAD_RATE_LIMIT = { maxAttempts: 3, windowMs: 60_000 };
 
@@ -22,7 +23,7 @@ function cleanupTemp(path: string) {
 }
 
 export const GET: RequestHandler = async ({ locals, getClientAddress }) => {
-	requireAdmin(locals);
+	const u = requireAdmin(locals);
 	const limit = checkRateLimit(getClientAddress(), 'backup:download', BACKUP_DOWNLOAD_RATE_LIMIT);
 	if (!limit.allowed) throw error(429, `Rate limited. Try again in ${limit.retryAfter ?? 1} seconds.`);
 
@@ -34,6 +35,7 @@ export const GET: RequestHandler = async ({ locals, getClientAddress }) => {
 	let sha256: string;
 	try {
 		({ sha256 } = await createBackupArchive(tmpPath));
+		logAudit(u.id, 'db_backup_download', 'settings', 1, { sha256 });
 	} catch (err) {
 		cleanupTemp(tmpPath);
 		throw err;

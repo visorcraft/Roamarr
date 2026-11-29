@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import { onMount } from 'svelte';
-	import type { SubmitFunction } from '@sveltejs/kit';
 	import TimezoneSelect from '$lib/components/TimezoneSelect.svelte';
 	import AdminEmailTabs from '$lib/components/AdminEmailTabs.svelte';
 	import {
@@ -73,10 +72,12 @@
 	let placeSearchGoogleApiKey = $state(initialTiles.placeSearchGoogleApiKey);
 	let mapAction = $state('');
 
-	const enhanceMaps: SubmitFunction = ({ submitter }) => {
+	const enhanceMaps: NonNullable<Parameters<typeof enhance>[1]> = ({ submitter }) => {
 		mapAction = submitter?.getAttribute('formaction') ?? '?/saveMaps';
 		return async ({ update }) => {
 			await update();
+			tileApiKey = data.mapSettings.mapsTileApiKey ?? '';
+			placeSearchGoogleApiKey = data.mapSettings.placeSearchGoogleApiKey ?? '';
 			mapAction = '';
 		};
 	};
@@ -230,7 +231,7 @@
 							type="number"
 							min="0"
 							step="1"
-							value={s.defaultFlightCheckinLeadHours || 24}
+							value={s.defaultFlightCheckinLeadHours ?? 24}
 							required
 							class="input"
 						/>
@@ -247,7 +248,7 @@
 							type="number"
 							min="0"
 							step="1"
-							value={s.defaultDocumentExpiryLeadDays || 90}
+							value={s.defaultDocumentExpiryLeadDays ?? 90}
 							required
 							class="input"
 						/>
@@ -368,7 +369,7 @@
 								{#if m.textureReady}
 									ready{#if m.textureImportedAt} (downloaded {formatDateTime(m.textureImportedAt)}){/if}
 								{:else}
-									<span class="text-amber-400">not downloaded — use “Re-import textures”</span>
+									<span class="text-[var(--theme-readable-warning)]">Not downloaded. Use “Re-import textures”.</span>
 								{/if}
 							</li>
 							<li>Country borders: bundled (Natural Earth, public domain)</li>
@@ -410,7 +411,7 @@
 						Tile provider attribution is shown on each map.
 					</p>
 
-					<div class="mt-6 border-t border-white/10 pt-6" style="border-color: var(--theme-line)">
+					<div class="mt-6 border-t border-(--theme-line) pt-6">
 						<h3 class="subsection-title mb-4">Map tiles</h3>
 						<div class="settings-rows">
 							<div class="settings-row">
@@ -439,6 +440,16 @@
 										placeholder="API key"
 										class="input"
 									/>
+								</div>
+							{/if}
+
+							{#if m.mapsTileApiKey}
+								<div class="settings-row">
+									<div>
+										<label class="label" for="clearMapsTileApiKey">Clear API key</label>
+										<p class="field-help">Remove the stored map tile API key.</p>
+									</div>
+									<input id="clearMapsTileApiKey" name="clearMapsTileApiKey" type="checkbox" class="checkbox" />
 								</div>
 							{/if}
 
@@ -475,7 +486,7 @@
 						</div>
 					</div>
 
-					<div class="mt-6 border-t border-white/10 pt-6" style="border-color: var(--theme-line)">
+					<div class="mt-6 border-t border-(--theme-line) pt-6">
 						<h3 class="subsection-title mb-4">Place search</h3>
 						<div class="settings-rows">
 							<div class="settings-row">
@@ -560,7 +571,7 @@
 								<label class="label" for="smtpPort">Port</label>
 								<p class="field-help">Typically 587 (STARTTLS) or 465 (TLS).</p>
 							</div>
-							<input id="smtpPort" name="smtpPort" type="number" value={s.smtpPort ?? ''} placeholder="587" class="input" />
+							<input id="smtpPort" name="smtpPort" type="number" min="1" max="65535" step="1" value={s.smtpPort ?? ''} placeholder="587" class="input" />
 						</div>
 
 						<div class="settings-row">
@@ -569,7 +580,8 @@
 								<p class="field-help">Explicitly select STARTTLS (587) or implicit TLS (465) to match your server.</p>
 							</div>
 							<select id="smtpSecurity" name="smtpSecurity" class="input">
-								<option value="starttls" selected={s.smtpSecurity === 'starttls' || !s.smtpSecurity}>STARTTLS (recommended)</option>
+								<option value="" selected={!s.smtpSecurity}>Default (STARTTLS)</option>
+								<option value="starttls" selected={s.smtpSecurity === 'starttls'}>STARTTLS (recommended)</option>
 								<option value="ssl/tls" selected={s.smtpSecurity === 'ssl/tls'}>SSL/TLS (implicit, port 465)</option>
 								<option value="none" selected={s.smtpSecurity === 'none'}>None (plaintext)</option>
 							</select>
@@ -623,10 +635,21 @@
 						<div class="settings-row"><div><label class="checkbox-label" for="globalImapEnabled"><input id="globalImapEnabled" name="globalImapEnabled" type="checkbox" class="checkbox" bind:checked={globalImapEnabled} />Enable global inbox processing</label></div></div>
 						{#if globalImapEnabled}
 						<div class="settings-row"><label class="label" for="globalImapHost">IMAP host</label><input id="globalImapHost" name="globalImapHost" class="input" value={s.globalImapHost ?? ''} /></div>
-						<div class="settings-row"><label class="label" for="globalImapPort">IMAP port</label><input id="globalImapPort" name="globalImapPort" type="number" class="input" value={s.globalImapPort ?? ''} placeholder="993" /></div>
+						<div class="settings-row"><label class="label" for="globalImapPort">IMAP port</label><input id="globalImapPort" name="globalImapPort" type="number" min="1" max="65535" step="1" class="input" value={s.globalImapPort ?? ''} placeholder="993" /></div>
 						<div class="settings-row"><label class="label" for="globalImapSecurity">Security</label><select id="globalImapSecurity" name="globalImapSecurity" class="input"><option value="ssl/tls" selected={s.globalImapSecurity === 'ssl/tls'}>SSL/TLS</option><option value="starttls" selected={s.globalImapSecurity === 'starttls'}>STARTTLS</option><option value="none" selected={s.globalImapSecurity === 'none'}>None</option></select></div>
 						<div class="settings-row"><label class="label" for="globalImapUsername">Username</label><input id="globalImapUsername" name="globalImapUsername" class="input" value={s.globalImapUsername ?? ''} /></div>
-						<div class="settings-row"><label class="label" for="globalImapPassword">Password</label><input id="globalImapPassword" name="globalImapPassword" type="password" class="input" value={s.globalImapPassword} /></div>
+						<div class="settings-row">
+							<label class="label" for="globalImapPassword">Password</label>
+							<div>
+								<input id="globalImapPassword" name="globalImapPassword" type="password" class="input" value={s.globalImapPassword} />
+								{#if s.globalImapPassword}
+									<label class="checkbox-label mt-2 text-xs">
+										<input type="checkbox" name="clearGlobalImapPassword" class="checkbox" />
+										Clear the stored password
+									</label>
+								{/if}
+							</div>
+						</div>
 						<div class="settings-row"><label class="label" for="globalImapMailbox">Mailbox</label><input id="globalImapMailbox" name="globalImapMailbox" class="input" value={s.globalImapMailbox} /></div>
 						{/if}
 					</div>

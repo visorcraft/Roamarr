@@ -53,9 +53,20 @@ export interface ResolvedTileConfig {
 	apiKey: string | null;
 }
 
+export function isValidMapTileUrl(raw: string): boolean {
+	const url = raw.trim();
+	if (!url) return false;
+	try {
+		const parsed = new URL(url.replaceAll('{s}', 'a').replaceAll('{key}', 'key'));
+		return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.hostname);
+	} catch {
+		return false;
+	}
+}
+
 function expandTileUrl(url: string): string[] {
 	if (!url.includes('{s}')) return [url];
-	return ['a', 'b', 'c', 'd'].map((s) => url.replace('{s}', s));
+	return ['a', 'b', 'c', 'd'].map((s) => url.replaceAll('{s}', s));
 }
 
 // Origins (scheme://host) the browser must reach for the configured map tiles, for the
@@ -67,15 +78,13 @@ export function tileCspOrigins(): string[] {
 		const provider = s.mapsTileProvider as MapTileProvider;
 		const rawUrl = s.mapsTileUrl || defaultTileUrl(provider);
 		if (!rawUrl) return [];
-		const candidates = rawUrl.includes('{s}')
-			? ['a', 'b', 'c', 'd'].map((sub) => rawUrl.replace('{s}', sub))
-			: [rawUrl];
 		const origins = new Set<string>();
-		for (const u of candidates) {
+		for (const u of expandTileUrl(rawUrl)) {
 			try {
-				origins.add(new URL(u).origin);
+				const parsed = new URL(u);
+				if (parsed.protocol === 'http:' || parsed.protocol === 'https:') origins.add(parsed.origin);
 			} catch {
-				// Unparseable template (e.g. an unexpanded {s} left in the host) — skip it.
+				// Skip unparseable templates.
 			}
 		}
 		return [...origins];
@@ -89,9 +98,9 @@ export function resolveTileConfig(): ResolvedTileConfig | null {
 	const provider = s.mapsTileProvider as MapTileProvider;
 	const rawUrl = s.mapsTileUrl || defaultTileUrl(provider);
 	const attribution = s.mapsTileAttribution || defaultTileAttribution(provider);
-	if (!rawUrl) return null;
+	if (!rawUrl || !isValidMapTileUrl(rawUrl)) return null;
 	const apiKey = s.mapsTileApiKey ? decrypt(s.mapsTileApiKey) : null;
-	const url = apiKey ? rawUrl.replace('{key}', apiKey) : rawUrl;
+	const url = apiKey ? rawUrl.replaceAll('{key}', () => apiKey) : rawUrl;
 	return {
 		provider,
 		tileUrls: expandTileUrl(url),

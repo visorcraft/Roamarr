@@ -1,4 +1,9 @@
 import { test, expect, vi, beforeEach } from 'vitest';
+import { mkdtempSync } from 'node:fs';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { render } from 'svelte/server';
 
 const ctx = vi.hoisted(() => ({ kit: null as never }));
 vi.mock('$lib/server/db', async () => {
@@ -6,16 +11,19 @@ vi.mock('$lib/server/db', async () => {
 	Object.assign(ctx, freshDb());
 	return ctx;
 });
-vi.mock('$lib/server/notify', () => ({
+vi.mock('$lib/server/notify', async (importOriginal) => ({
+	...await importOriginal<typeof import('$lib/server/notify')>(),
 	sendMail: vi.fn(async () => true),
 	deliver: vi.fn(async () => undefined)
 }));
 
 import { _saveAdminSettings as saveAdminSettings, actions, load } from './+page.server';
+import GeneralPage from './+page.svelte';
 import { getMapSettings, updateSettings, getSettings } from '$lib/server/settings';
 import { users, auditLogs, settings } from '$lib/server/db/mongrelSchema';
 import { decrypt } from '$lib/server/crypto';
-import { resolveTileConfig } from '$lib/server/mapTiles';
+import { resolveTileConfig, tileCspOrigins } from '$lib/server/mapTiles';
+import { getMapsAssetDir, importMapTexture, MAX_MAP_TEXTURE_BYTES, textureFilePath } from '$lib/server/mapsAssets';
 import { eq } from '@visorcraft/mongreldb-kit';
 import * as usersRepo from '$lib/server/repositories/usersRepo';
 import { checkRateLimit, resetRateLimit, DEFAULT_MAX_ATTEMPTS } from '$lib/server/rateLimit';
@@ -469,4 +477,292 @@ test('map download actions return 429 when rate limited', async () => {
 	expect(result.status).toBe(429);
 	expect(result.data.error).toMatch(/too many/i);
 	expect(result.data.retryAfter).toBeGreaterThan(0);
+});
+
+function adminSettingsEvent(values: Record<string, string> = {}, route = '/general') {
+	const u = makeUser('settings-admin@x.c', 'Admin', 'admin');
+	const url = new URL(route, 'http://x');
+	return {
+		locals: { user: { id: Number(u.id), role: 'admin' } },
+		url,
+		request: new Request(url, {
+			method: 'POST',
+			body: new URLSearchParams({ defaultCurrency: 'USD', ...values })
+		}),
+		cookies: { set: vi.fn() }
+	} as const;
+}
+
+test('load masks both map API keys and returns empty strings for unset keys', async () => {
+	const event = adminSettingsEvent();
+	const read = () => load(event as unknown as Parameters<typeof load>[0]);
+	expect((await read()).settings).toMatchObject({ mapsTileApiKey: '', placeSearchGoogleApiKey: '' });
+
+	saveAdminSettings(event.locals.user.id, {
+		mapsTileApiKey: 'tile-secret',
+		placeSearchGoogleApiKey: 'google-secret'
+	});
+
+	const stored = getSettings();
+	expect(stored.mapsTileApiKey).toMatch(/^v1\./);
+	expect(stored.placeSearchGoogleApiKey).toMatch(/^v1\./);
+	expect((await read()).settings).toMatchObject({
+		mapsTileApiKey: '********',
+		placeSearchGoogleApiKey: '********'
+	});
+});
+
+const currencyError = 'Default currency must be a 3-letter currency code';
+const timezoneError = 'Default timezone must be a valid IANA timezone';
+const tileUrlError = 'Tile URL must be a valid http(s) URL';
+const smtpPortError = 'SMTP port must be an integer between 1 and 65535';
+const imapPortError = 'IMAP port must be an integer between 1 and 65535';
+
+test.each([
+	['saveGeneral', 'defaultCurrency', 'US', currencyError],
+	['saveGeneral', 'defaultTimezone', 'Not/A_Zone', timezoneError],
+	['saveGeneral', 'defaultTimezone', 'UTC+5', timezoneError],
+	['saveGeneral', 'defaultTimezone', '', timezoneError],
+	['saveGeneral', 'emailPollIntervalMinutes', '1441', 'Email poll interval must be between 1 and 1440 minutes'],
+	['saveWebhook', 'ntfyServerUrl', 'http://ntfy.example.com', 'ntfy server URL must be a valid https URL without credentials'],
+	['saveWebhook', 'ntfyTopic', 'invalid topic', 'ntfy topic may only contain letters, digits, dashes and underscores (max 64)'],
+	['saveMaps', 'mapsTileUrl', 'javascript:alert(1)', tileUrlError],
+	['saveMaps', 'mapsTileUrl', 'data:text/html,invalid', tileUrlError],
+	['saveMaps', 'mapsTileUrl', 'file:///etc/passwd', tileUrlError],
+	['saveMaps', 'mapsTileUrl', 'ftp://tiles.example.com', tileUrlError],
+	['saveMaps', 'mapsTileUrl', '//tiles.example.com', tileUrlError],
+	['saveMaps', 'mapsTileUrl', 'https://[invalid', tileUrlError],
+	['save', 'defaultCurrency', 'US', currencyError],
+	['save', 'defaultTimezone', 'Not/A_Zone', timezoneError],
+	['save', 'smtpPort', 'abc', smtpPortError],
+	['save', 'mapsTileUrl', 'javascript:alert(1)', tileUrlError]
+])('%s returns a 400 for %s = %j', async (action, field, value, error) => {
+	const event = adminSettingsEvent({ [field]: value });
+	await expect(actions[action](event as any)).resolves.toMatchObject({ status: 400, data: { error } });
+	expect(event.cookies.set).not.toHaveBeenCalled();
+});
+
+test.each(['abc', '0', '70000', '1e3', '993.5'])('saveEmail rejects invalid port %j', async (port) => {
+	const event = adminSettingsEvent({ section: 'outbound', smtpPort: port });
+	await expect(actions.saveEmail(event as any)).resolves.toMatchObject({
+		status: 400,
+		data: { error: smtpPortError }
+	});
+	const inbound = {
+		...event,
+		request: new Request(event.url, {
+			method: 'POST',
+			body: new URLSearchParams({ section: 'inbound', globalImapEnabled: 'on', globalImapPort: port })
+		})
+	};
+	await expect(actions.saveEmail(inbound as any)).resolves.toMatchObject({
+		status: 400,
+		data: { error: imapPortError }
+	});
+	expect(event.cookies.set).not.toHaveBeenCalled();
+});
+
+test('saveGeneral trims and stores a valid IANA timezone', async () => {
+	const event = adminSettingsEvent({ defaultTimezone: ' America/Chicago ' });
+	await expect(actions.saveGeneral(event as any)).rejects.toMatchObject({ status: 303 });
+	expect(getSettings().defaultTimezone).toBe('America/Chicago');
+});
+
+test('saveMaps accepts and trims an HTTP(S) tile template', async () => {
+	const mapsTileUrl = 'https://{s}.tiles.example.com/{z}/{x}/{y}.png';
+	const event = adminSettingsEvent({ mapsTileProvider: 'custom', mapsTileUrl: ` ${mapsTileUrl} ` });
+	await expect(actions.saveMaps(event as any)).rejects.toMatchObject({ status: 303 });
+	expect(getSettings().mapsTileUrl).toBe(mapsTileUrl);
+});
+
+test.each(['saveWebhook', 'save'])('%s clears an empty webhook URL', async (action) => {
+	updateSettings({ webhookUrl: 'https://hooks.example.com/roamarr' });
+	const event = adminSettingsEvent({ webhookUrl: ' ' });
+	await expect(actions[action](event as any)).rejects.toMatchObject({ status: 303 });
+	expect(getSettings().webhookUrl).toBeNull();
+});
+
+test.each(['saveEmail', 'save'])('%s clears empty SMTP fields', async (action) => {
+	updateSettings({
+		smtpHost: 'smtp.example.com', smtpPort: 587, smtpSecurity: 'starttls', smtpUser: 'test', smtpFrom: 'test@example.com'
+	});
+	const event = adminSettingsEvent({
+		section: 'outbound', smtpHost: '', smtpPort: ' ', smtpSecurity: '', smtpUser: '', smtpFrom: ''
+	});
+	await expect(actions[action](event as any)).rejects.toMatchObject({ status: 303 });
+	expect(getSettings()).toMatchObject({
+		smtpHost: null, smtpPort: null, smtpSecurity: null, smtpUser: null, smtpFrom: null
+	});
+});
+
+test.each(['saveMaps', 'save'])('%s preserves a masked tile key and honors explicit clear', async (action) => {
+	const event = adminSettingsEvent({ mapsTileApiKey: '********' });
+	saveAdminSettings(event.locals.user.id, { mapsTileApiKey: 'tile-secret' });
+	const storedKey = getSettings().mapsTileApiKey;
+	await expect(actions[action](event as any)).rejects.toMatchObject({ status: 303 });
+	expect(getSettings().mapsTileApiKey).toBe(storedKey);
+
+	const clear = {
+		...event,
+		request: new Request(event.url, {
+			method: 'POST',
+			body: new URLSearchParams({
+				defaultCurrency: 'USD', mapsTileApiKey: '********', clearMapsTileApiKey: 'on'
+			})
+		})
+	};
+	await expect(actions[action](clear as any)).rejects.toMatchObject({ status: 303 });
+	expect(getSettings().mapsTileApiKey).toBeNull();
+	expect(getMapSettings().mapsTileApiKey).toBe('');
+
+	const kit = (ctx as { kit: import('@visorcraft/mongreldb-kit').KitDatabase }).kit;
+	const logs = kit.selectFrom(auditLogs).where(eq(auditLogs.user_id, BigInt(event.locals.user.id))).executeSync();
+	const metadata = logs.map((log) => JSON.parse(log.meta_json as string));
+	expect(metadata.map((meta) => meta.mapsTileApiKeySet)).toEqual([true, false, true]);
+	for (const meta of metadata) expect(meta.changed).not.toContain('mapsTileApiKey');
+});
+
+test('saveEmail clears the stored IMAP password and port', async () => {
+	const event = adminSettingsEvent({
+		section: 'inbound', globalImapEnabled: 'on', globalImapPort: '',
+		globalImapPassword: '********', clearGlobalImapPassword: 'on'
+	});
+	saveAdminSettings(event.locals.user.id, { globalImapPassword: 'imap-secret', globalImapPort: 993 });
+	await expect(actions.saveEmail(event as any)).rejects.toMatchObject({ status: 303 });
+	expect(getSettings()).toMatchObject({ globalImapPassword: null, globalImapPort: null });
+});
+
+test('tile config and CSP expand every subdomain placeholder across a–d', () => {
+	const u = makeUser('tile-template@x.c');
+	saveAdminSettings(Number(u.id), {
+		mapsTileProvider: 'custom',
+		mapsTileUrl: 'https://{s}.{s}.tiles.example.com/{s}/{z}/{key}?key={key}',
+		mapsTileApiKey: 'tile-key'
+	});
+	const subdomains = ['a', 'b', 'c', 'd'];
+	expect(resolveTileConfig()?.tileUrls).toEqual(
+		subdomains.map((sub) => `https://${sub}.${sub}.tiles.example.com/${sub}/{z}/tile-key?key=tile-key`)
+	);
+	expect(tileCspOrigins()).toEqual(subdomains.map((sub) => `https://${sub}.${sub}.tiles.example.com`));
+});
+
+test.each(['javascript:alert(1)', 'data:text/html,invalid', 'file:///etc/passwd', 'ftp://tiles.example.com'])(
+	'tile config and CSP ignore an existing %s template',
+	(mapsTileUrl) => {
+		updateSettings({ mapsTileProvider: 'custom', mapsTileUrl });
+		expect(resolveTileConfig()).toBeNull();
+		expect(tileCspOrigins()).toEqual([]);
+	}
+);
+
+function textureResponse(chunks: Uint8Array[], headers?: HeadersInit) {
+	let index = 0;
+	return new Response(new ReadableStream({
+		pull(controller) {
+			if (index === chunks.length) controller.close();
+			else controller.enqueue(chunks[index++]);
+		}
+	}), { headers });
+}
+
+test.each([
+	{
+		name: 'valid JPEG with a split prefix',
+		response: () => textureResponse([Uint8Array.of(0xff), Uint8Array.of(0xd8), Uint8Array.of(0xff, 0xe0)])
+	},
+	{
+		name: 'HTML response',
+		response: () => new Response('<html>Unexpected response</html>'),
+		error: /not a valid JPEG/
+	},
+	{
+		name: 'truncated prefix',
+		response: () => textureResponse([Uint8Array.of(0xff, 0xd8)]),
+		error: /not a valid JPEG/
+	},
+	{
+		name: 'empty body',
+		response: () => textureResponse([]),
+		error: /not a valid JPEG/
+	},
+	{
+		name: 'oversized Content-Length',
+		response: () => textureResponse([Uint8Array.of(0xff, 0xd8, 0xff)], {
+			'content-length': String(MAX_MAP_TEXTURE_BYTES + 1)
+		}),
+		error: /exceeds maximum allowed size/
+	},
+	{
+		name: 'oversized stream without Content-Length',
+		response: () => textureResponse([Uint8Array.of(0xff, 0xd8, 0xff), new Uint8Array(MAX_MAP_TEXTURE_BYTES)]),
+		error: /exceeds maximum allowed size/
+	}
+])('imports a map texture from a $name', async ({ response, error }) => {
+	const dir = mkdtempSync(join(tmpdir(), 'roamarr-map-texture-'));
+	const previousPath = process.env.DATABASE_PATH;
+	process.env.DATABASE_PATH = join(dir, 'database');
+	try {
+		const original = Buffer.from([0xff, 0xd8, 0xff, 0xe1]);
+		if (error) {
+			await mkdir(getMapsAssetDir());
+			await writeFile(textureFilePath(), original);
+		}
+		const download = response();
+		const cancel = vi.spyOn(download.body!, 'cancel');
+		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(download));
+
+		if (error) {
+			await expect(importMapTexture()).rejects.toThrow(error);
+			expect(await readFile(textureFilePath())).toEqual(original);
+			if (download.headers.has('content-length')) expect(cancel).toHaveBeenCalledOnce();
+		} else {
+			await importMapTexture();
+			expect(await readFile(textureFilePath())).toEqual(Buffer.from([0xff, 0xd8, 0xff, 0xe0]));
+		}
+		expect(await readdir(getMapsAssetDir())).toEqual(['earth-day.jpg']);
+	} finally {
+		vi.unstubAllGlobals();
+		if (previousPath === undefined) delete process.env.DATABASE_PATH;
+		else process.env.DATABASE_PATH = previousPath;
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+async function renderGeneral(route: string, input: Parameters<typeof saveAdminSettings>[1] = {}) {
+	const event = adminSettingsEvent({}, route);
+	saveAdminSettings(event.locals.user.id, input);
+	const data = await load(event as unknown as Parameters<typeof load>[0]);
+	return render(GeneralPage, { props: { data: data as import('./$types').PageData, form: null } }).body;
+}
+
+test('General renders zero reminder lead times', async () => {
+	const html = await renderGeneral('/general', {
+		defaultFlightCheckinLeadHours: 0,
+		defaultDocumentExpiryLeadDays: 0
+	});
+	expect(html).toMatch(/<input[^>]+id="defaultFlightCheckinLeadHours"[^>]+value="0"/);
+	expect(html).toMatch(/<input[^>]+id="defaultDocumentExpiryLeadDays"[^>]+value="0"/);
+});
+
+test('Maps renders a clear control even with a provider that needs no key and uses themed styles', async () => {
+	updateSettings({ mapsEnabled: true });
+	const html = await renderGeneral('/general/maps', { mapsTileProvider: 'carto', mapsTileApiKey: 'tile-secret' });
+	expect(html).toContain('name="clearMapsTileApiKey"');
+	expect(html).not.toContain('name="mapsTileApiKey"');
+	expect(html).toContain('text-[var(--theme-readable-warning)]');
+	expect(html.match(/border-\(--theme-line\)/g)).toHaveLength(2);
+	expect(html).not.toMatch(/text-amber-400|border-white\/10|style="border-color/);
+});
+
+test('Inbound email renders a clear control for the stored IMAP password and bounds the port', async () => {
+	const inbound = await renderGeneral('/general/email?section=inbound', {
+		globalImapEnabled: true, globalImapPassword: 'imap-secret'
+	});
+	expect(inbound).toContain('name="clearGlobalImapPassword"');
+	expect(inbound).toMatch(/id="globalImapPort"[^>]+min="1" max="65535" step="1"/);
+});
+
+test('Outbound email bounds the SMTP port', async () => {
+	const html = await renderGeneral('/general/email?section=outbound');
+	expect(html).toMatch(/id="smtpPort"[^>]+min="1" max="65535" step="1"/);
 });

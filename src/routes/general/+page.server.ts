@@ -1,5 +1,6 @@
-import { fail, redirect, type Actions } from '@sveltejs/kit';
+import { fail, isHttpError, isRedirect, redirect, type Actions } from '@sveltejs/kit';
 import { Readable } from 'node:stream';
+import { Info } from 'luxon';
 import { requireAdmin } from '$lib/server/auth';
 import { getMapSettings, getSettings, updateSettings } from '$lib/server/settings';
 import { importMapTexture, hasMapTexture } from '$lib/server/mapsAssets';
@@ -11,7 +12,7 @@ import { checkRateLimit } from '$lib/server/rateLimit';
 import { isValidNtfyServerUrl, isValidNtfyTopic } from '$lib/server/notify';
 import { currency as parseCurrency, nonNegativeInteger } from '$lib/server/validation';
 import { importCitiesFromReadable, importCitiesFromUrl } from '$lib/server/geonames';
-import { MAP_TILE_PROVIDERS, type MapTileProvider } from '$lib/server/mapTiles';
+import { isValidMapTileUrl, MAP_TILE_PROVIDERS, type MapTileProvider } from '$lib/server/mapTiles';
 import { PLACE_SEARCH_PROVIDERS, type PlaceSearchProvider } from '$lib/server/placeSearch';
 import { oidcRedirectUri, resolveOrigin } from '$lib/server/oidc';
 import { SESSION_COOKIE_SAME_SITE_VALUES } from '$lib/server/db/mongrelSchema';
@@ -40,6 +41,8 @@ function rateLimitFailure(ip: string, route: string, opts: { maxAttempts: number
 	return fail(429, { error: 'Too many attempts. Try again later.', retryAfter: limit.retryAfter });
 }
 
+class SettingsValidationError extends Error {}
+
 export function _saveAdminSettings(
 	userId: number,
 	i: {
@@ -54,7 +57,7 @@ export function _saveAdminSettings(
 		defaultMailHoldLeadDays?: number;
 		emailPollIntervalMinutes?: number;
 		smtpHost?: string;
-		smtpPort?: number;
+		smtpPort?: number | null;
 		smtpSecurity?: string;
 		smtpUser?: string;
 		smtpPass?: string | null;
@@ -88,7 +91,7 @@ export function _saveAdminSettings(
 		mapsTileProvider?: MapTileProvider;
 		mapsTileUrl?: string | null;
 		mapsTileAttribution?: string | null;
-		mapsTileApiKey?: string;
+		mapsTileApiKey?: string | null;
 		placeSearchProvider?: PlaceSearchProvider;
 		placeSearchGoogleApiKey?: string | null;
 		sessionCookieSameSite?: SessionCookieSameSite;
@@ -106,56 +109,62 @@ export function _saveAdminSettings(
 		i.defaultFlightCheckinLeadHours !== undefined &&
 		!nonNegativeInteger(i.defaultFlightCheckinLeadHours)
 	)
-		throw new Error('Default flight check-in lead must be a non-negative integer');
+		throw new SettingsValidationError('Default flight check-in lead must be a non-negative integer');
 	if (
 		i.defaultDocumentExpiryLeadDays !== undefined &&
 		!nonNegativeInteger(i.defaultDocumentExpiryLeadDays)
 	)
-		throw new Error('Default document expiry lead must be a non-negative integer');
+		throw new SettingsValidationError('Default document expiry lead must be a non-negative integer');
 	if (i.defaultMailHoldLeadDays !== undefined && !nonNegativeInteger(i.defaultMailHoldLeadDays))
-		throw new Error('Default mail hold lead must be a non-negative integer');
+		throw new SettingsValidationError('Default mail hold lead must be a non-negative integer');
 	if (i.emailPollIntervalMinutes !== undefined && (!Number.isInteger(i.emailPollIntervalMinutes) || i.emailPollIntervalMinutes < 1 || i.emailPollIntervalMinutes > 1440))
-		throw new Error('Email poll interval must be between 1 and 1440 minutes');
+		throw new SettingsValidationError('Email poll interval must be between 1 and 1440 minutes');
 	if (i.defaultCurrency !== undefined) {
 		const defaultCurrency = parseCurrency(i.defaultCurrency, 'Default currency');
-		if (!defaultCurrency.ok) throw new Error(defaultCurrency.error);
+		if (!defaultCurrency.ok) throw new SettingsValidationError(defaultCurrency.error);
 		i = { ...i, defaultCurrency: defaultCurrency.value };
 	}
 	if (i.defaultDateFormat !== undefined && !DATE_FORMAT_OPTIONS.some((o) => o.value === i.defaultDateFormat)) {
-		throw new Error('Invalid default date format');
+		throw new SettingsValidationError('Invalid default date format');
 	}
 	if (
 		i.defaultDatetimeFormat !== undefined &&
 		!DATETIME_FORMAT_OPTIONS.some((o) => o.value === i.defaultDatetimeFormat)
 	) {
-		throw new Error('Invalid default date/time format');
+		throw new SettingsValidationError('Invalid default date/time format');
 	}
 	if (
 		i.sessionCookieSameSite !== undefined &&
 		!SESSION_COOKIE_SAME_SITE_VALUES.includes(i.sessionCookieSameSite)
 	) {
-		throw new Error('Session cookie SameSite must be lax or strict');
+		throw new SettingsValidationError('Session cookie SameSite must be lax or strict');
 	}
 	if (i.ntfyServerUrl && !isValidNtfyServerUrl(i.ntfyServerUrl)) {
-		throw new Error('ntfy server URL must be a valid https URL without credentials');
+		throw new SettingsValidationError('ntfy server URL must be a valid https URL without credentials');
 	}
 	if (i.ntfyTopic && !isValidNtfyTopic(i.ntfyTopic)) {
-		throw new Error('ntfy topic may only contain letters, digits, dashes and underscores (max 64)');
+		throw new SettingsValidationError('ntfy topic may only contain letters, digits, dashes and underscores (max 64)');
 	}
 	if (
 		i.backupIntervalHours !== undefined &&
 		(!Number.isInteger(i.backupIntervalHours) || i.backupIntervalHours < 1 || i.backupIntervalHours > 720)
 	)
-		throw new Error('Backup interval must be an integer between 1 and 720 hours');
+		throw new SettingsValidationError('Backup interval must be an integer between 1 and 720 hours');
 	if (
 		i.backupRetentionCount !== undefined &&
 		(!Number.isInteger(i.backupRetentionCount) || i.backupRetentionCount < 1 || i.backupRetentionCount > 100)
 	)
-		throw new Error('Retention must be an integer between 1 and 100 backups');
+		throw new SettingsValidationError('Retention must be an integer between 1 and 100 backups');
 	const patch: Record<string, unknown> = {};
 	if (i.instanceName !== undefined) patch.instanceName = i.instanceName;
 	if (i.allowRegistration !== undefined) patch.allowRegistration = i.allowRegistration;
-	if (i.defaultTimezone !== undefined) patch.defaultTimezone = i.defaultTimezone;
+	if (i.defaultTimezone !== undefined) {
+		const tz = i.defaultTimezone.trim();
+		if (!tz.length || !Info.isValidIANAZone(tz)) {
+			throw new SettingsValidationError('Default timezone must be a valid IANA timezone');
+		}
+		patch.defaultTimezone = tz;
+	}
 	if (i.defaultCurrency !== undefined) patch.defaultCurrency = i.defaultCurrency;
 	if (i.defaultDateFormat !== undefined) patch.defaultDateFormat = i.defaultDateFormat;
 	if (i.defaultDatetimeFormat !== undefined) patch.defaultDatetimeFormat = i.defaultDatetimeFormat;
@@ -166,7 +175,13 @@ export function _saveAdminSettings(
 	if (i.defaultMailHoldLeadDays !== undefined) patch.defaultMailHoldLeadDays = i.defaultMailHoldLeadDays;
 	if (i.emailPollIntervalMinutes !== undefined) patch.emailPollIntervalMinutes = i.emailPollIntervalMinutes;
 	if (i.smtpHost !== undefined) patch.smtpHost = i.smtpHost || null;
-	if (i.smtpPort !== undefined) patch.smtpPort = i.smtpPort ?? null;
+	if (i.smtpPort !== undefined) {
+		const port = i.smtpPort;
+		if (port !== null && (!Number.isInteger(port) || port < 1 || port > 65535)) {
+			throw new SettingsValidationError('SMTP port must be an integer between 1 and 65535');
+		}
+		patch.smtpPort = port;
+	}
 	if (i.smtpSecurity !== undefined) patch.smtpSecurity = i.smtpSecurity || null;
 	if (i.smtpUser !== undefined) patch.smtpUser = i.smtpUser || null;
 	if (i.smtpFrom !== undefined) patch.smtpFrom = i.smtpFrom || null;
@@ -175,7 +190,13 @@ export function _saveAdminSettings(
 	if (i.allowUserParsingProviders !== undefined) patch.allowUserParsingProviders = i.allowUserParsingProviders;
 	if (i.globalImapEnabled !== undefined) patch.globalImapEnabled = i.globalImapEnabled;
 	if (i.globalImapHost !== undefined) patch.globalImapHost = i.globalImapHost;
-	if (i.globalImapPort !== undefined) patch.globalImapPort = i.globalImapPort;
+	if (i.globalImapPort !== undefined) {
+		const port = i.globalImapPort;
+		if (port !== null && (!Number.isInteger(port) || port < 1 || port > 65535)) {
+			throw new SettingsValidationError('IMAP port must be an integer between 1 and 65535');
+		}
+		patch.globalImapPort = port;
+	}
 	if (i.globalImapSecurity !== undefined) patch.globalImapSecurity = i.globalImapSecurity;
 	if (i.globalImapUsername !== undefined) patch.globalImapUsername = i.globalImapUsername;
 	if (i.globalImapMailbox !== undefined) patch.globalImapMailbox = i.globalImapMailbox;
@@ -194,7 +215,13 @@ export function _saveAdminSettings(
 	if (i.backupIntervalHours !== undefined) patch.backupIntervalHours = i.backupIntervalHours;
 	if (i.backupRetentionCount !== undefined) patch.backupRetentionCount = i.backupRetentionCount;
 	if (i.mapsTileProvider !== undefined) patch.mapsTileProvider = i.mapsTileProvider ?? 'openstreetmap';
-	if (i.mapsTileUrl !== undefined) patch.mapsTileUrl = i.mapsTileUrl ?? null;
+	if (i.mapsTileUrl !== undefined) {
+		const tileUrl = i.mapsTileUrl?.trim() || null;
+		if (tileUrl !== null && !isValidMapTileUrl(tileUrl)) {
+			throw new SettingsValidationError('Tile URL must be a valid http(s) URL');
+		}
+		patch.mapsTileUrl = tileUrl;
+	}
 	if (i.mapsTileAttribution !== undefined) patch.mapsTileAttribution = i.mapsTileAttribution ?? null;
 	if (i.sessionCookieSameSite !== undefined) patch.sessionCookieSameSite = i.sessionCookieSameSite ?? 'lax';
 	if (i.oauthClientAllowList !== undefined) patch.oauthClientAllowList = i.oauthClientAllowList ?? null;
@@ -207,7 +234,7 @@ export function _saveAdminSettings(
 	if (i.mapsTileApiKey !== undefined)
 		patch.mapsTileApiKey = i.mapsTileApiKey ? encrypt(i.mapsTileApiKey) : null;
 	if (i.placeSearchProvider !== undefined) {
-		if (!PLACE_SEARCH_PROVIDERS.includes(i.placeSearchProvider)) throw new Error('Invalid place search provider');
+		if (!PLACE_SEARCH_PROVIDERS.includes(i.placeSearchProvider)) throw new SettingsValidationError('Invalid place search provider');
 		patch.placeSearchProvider = i.placeSearchProvider;
 	}
 	if (i.placeSearchGoogleApiKey !== undefined)
@@ -220,15 +247,35 @@ export function _saveAdminSettings(
 	if (i.oidcDisplayName !== undefined) patch.oidcDisplayName = i.oidcDisplayName.trim() || 'SSO';
 	updateSettings(patch);
 	logAudit(userId, 'settings_update', 'settings', 1, {
-		changed: Object.keys(patch).filter((k) => k !== 'smtpPass' && k !== 'oidcClientSecret' && k !== 'ntfyToken' && k !== 'placeSearchGoogleApiKey'),
+		changed: Object.keys(patch).filter(
+			(key) => ![
+				'smtpPass', 'globalImapPassword', 'globalAiToken', 'globalAiClientSecret',
+				'oidcClientSecret', 'ntfyToken', 'mapsTileApiKey', 'placeSearchGoogleApiKey'
+			].includes(key)
+		),
 		smtpPassSet: patch.smtpPass !== undefined,
 		oidcClientSecretSet: patch.oidcClientSecret !== undefined,
 		ntfyTokenSet: patch.ntfyToken !== undefined,
+		mapsTileApiKeySet: patch.mapsTileApiKey !== undefined,
 		placeSearchGoogleApiKeySet: patch.placeSearchGoogleApiKey !== undefined
 	});
 }
 
-export const load: PageServerLoad = ({ locals, url }) => {
+function saveSettingsOrFail(
+	userId: number,
+	input: Parameters<typeof _saveAdminSettings>[1],
+	fallback: string
+) {
+	try {
+		_saveAdminSettings(userId, input);
+	} catch (e) {
+		if (isRedirect(e) || isHttpError(e)) throw e;
+		if (e instanceof SettingsValidationError) return fail(400, { error: e.message });
+		return fail(400, { error: userFacingError(e, fallback) });
+	}
+}
+
+export const load = (({ locals, url }) => {
 	requireAdmin(locals);
 	const s = getSettings();
 	const stats = getAdminStats();
@@ -242,7 +289,17 @@ export const load: PageServerLoad = ({ locals, url }) => {
 		? (tabParam as (typeof allowedTabs)[number])
 		: 'general';
 	return {
-		settings: { ...s, smtpPass: s.smtpPass ? '********' : '', globalImapPassword: s.globalImapPassword ? '********' : '', globalAiToken: s.globalAiToken ? '********' : '', globalAiClientSecret: s.globalAiClientSecret ? '********' : '', oidcClientSecret: s.oidcClientSecret ? '********' : '', ntfyToken: s.ntfyToken ? '********' : '' },
+		settings: {
+			...s,
+			smtpPass: s.smtpPass ? '********' : '',
+			globalImapPassword: s.globalImapPassword ? '********' : '',
+			globalAiToken: s.globalAiToken ? '********' : '',
+			globalAiClientSecret: s.globalAiClientSecret ? '********' : '',
+			oidcClientSecret: s.oidcClientSecret ? '********' : '',
+			ntfyToken: s.ntfyToken ? '********' : '',
+			mapsTileApiKey: s.mapsTileApiKey ? '********' : '',
+			placeSearchGoogleApiKey: s.placeSearchGoogleApiKey ? '********' : ''
+		},
 		stats,
 		mapSettings,
 		tab,
@@ -251,13 +308,20 @@ export const load: PageServerLoad = ({ locals, url }) => {
 			? url.searchParams.get('section')!
 			: 'access'
 	};
-};
+}) satisfies PageServerLoad;
 
 function parseLead(value: FormDataEntryValue | null, fallback: number): number {
 	const s = String(value ?? '').trim();
 	if (s === '') return fallback;
 	const n = Number(s);
 	return Number.isNaN(n) ? fallback : n;
+}
+
+function parseOptionalPort(raw: FormDataEntryValue | null): number | null {
+	const trimmed = String(raw ?? '').trim();
+	if (trimmed === '') return null;
+	if (!/^\d+$/.test(trimmed)) return Number.NaN;
+	return Number(trimmed);
 }
 
 const TAB_REDIRECTS = {
@@ -276,10 +340,10 @@ export const actions: Actions = {
 		if (!SESSION_COOKIE_SAME_SITE_VALUES.includes(sessionCookieSameSite as SessionCookieSameSite)) {
 			return fail(400, { error: 'Invalid SameSite value' });
 		}
-		_saveAdminSettings(u.id, {
+		const failure = saveSettingsOrFail(u.id, {
 			instanceName: String(f.get('instanceName') || 'Roamarr'),
 			allowRegistration: f.get('allowRegistration') === 'on',
-			defaultTimezone: String(f.get('defaultTimezone') || 'UTC'),
+			defaultTimezone: String(f.get('defaultTimezone') ?? 'UTC'),
 			defaultCurrency: String(f.get('defaultCurrency') || ''),
 			defaultDateFormat: String(f.get('defaultDateFormat') || 'yyyy-MM-dd'),
 			defaultDatetimeFormat: String(f.get('defaultDatetimeFormat') || 'yyyy-MM-dd h:mm a'),
@@ -288,7 +352,8 @@ export const actions: Actions = {
 			defaultMailHoldLeadDays: parseLead(f.get('defaultMailHoldLeadDays'), 3),
 			emailPollIntervalMinutes: parseLead(f.get('emailPollIntervalMinutes'), 5),
 			sessionCookieSameSite: sessionCookieSameSite as SessionCookieSameSite
-		});
+		}, 'Failed to save general settings.');
+		if (failure) return failure;
 		setFlash(cookies, 'General settings saved.');
 		throw redirect(303, TAB_REDIRECTS.general);
 	},
@@ -362,11 +427,16 @@ export const actions: Actions = {
 		// Masked key field: keep the stored secret unless a new value or an
 		// explicit clear is submitted (same pattern as smtpPass).
 		const googleApiKey = String(f.get('placeSearchGoogleApiKey') || '');
-		_saveAdminSettings(u.id, {
+		const failure = saveSettingsOrFail(u.id, {
 			mapsTileProvider: mapsTileProvider as MapTileProvider,
-			mapsTileUrl: String(f.get('mapsTileUrl') || '') || null,
+			mapsTileUrl: String(f.get('mapsTileUrl') || '').trim() || null,
 			mapsTileAttribution: String(f.get('mapsTileAttribution') || '') || null,
-			mapsTileApiKey: tileApiKey && tileApiKey !== '********' ? tileApiKey : undefined,
+			mapsTileApiKey:
+				f.get('clearMapsTileApiKey') === 'on'
+					? null
+					: tileApiKey && tileApiKey !== '********'
+						? tileApiKey
+						: undefined,
 			placeSearchProvider: placeSearchProvider as PlaceSearchProvider,
 			placeSearchGoogleApiKey:
 				f.get('clearPlaceSearchGoogleApiKey') === 'on'
@@ -374,7 +444,8 @@ export const actions: Actions = {
 					: googleApiKey && googleApiKey !== '********'
 						? googleApiKey
 						: undefined
-		});
+		}, 'Failed to save map settings.');
+		if (failure) return failure;
 		setFlash(cookies, 'Map settings saved.');
 		throw redirect(303, TAB_REDIRECTS.maps);
 	},
@@ -406,31 +477,32 @@ export const actions: Actions = {
 		if (section === 'parsing' && globalAiEnabled && (!globalAiBaseUrl || !globalAiModel)) return fail(400, { error: 'Global parsing requires API base URL and model.' });
 		if (section === 'parsing' && globalAiEnabled && globalAiAuthMode === 'token' && !bearerPresent) return fail(400, { error: 'API/subscription key is required.' });
 		if (section === 'parsing' && globalAiEnabled && globalAiAuthMode === 'oauth' && !oauthComplete) return fail(400, { error: 'OAuth requires token URL, client ID, and client secret.' });
-		if (section === 'outbound') _saveAdminSettings(u.id, {
-			smtpHost: String(f.get('smtpHost') || '') || undefined,
-			smtpPort: f.get('smtpPort') ? Number(f.get('smtpPort')) : undefined,
-			smtpSecurity: String(f.get('smtpSecurity') || '') || undefined,
-			smtpUser: String(f.get('smtpUser') || '') || undefined,
+		let input: Parameters<typeof _saveAdminSettings>[1] = {};
+		if (section === 'outbound') input = {
+			smtpHost: String(f.get('smtpHost') ?? '').trim(),
+			smtpPort: parseOptionalPort(f.get('smtpPort')),
+			smtpSecurity: String(f.get('smtpSecurity') ?? '').trim(),
+			smtpUser: String(f.get('smtpUser') ?? '').trim(),
 			smtpPass: clearSmtpPass ? null : pass && pass !== '********' ? pass : undefined,
-			smtpFrom: String(f.get('smtpFrom') || '') || undefined
-		});
-		if (section === 'access') _saveAdminSettings(u.id, {
+			smtpFrom: String(f.get('smtpFrom') ?? '').trim()
+		};
+		if (section === 'access') input = {
 			allowUserImap: f.get('allowUserImap') === 'on',
 			allowUserSmtp: f.get('allowUserSmtp') === 'on',
 			allowUserParsingProviders: f.get('allowUserParsingProviders') === 'on'
-		});
-		if (section === 'inbound') _saveAdminSettings(u.id, {
+		};
+		if (section === 'inbound') input = {
 			globalImapEnabled: f.get('globalImapEnabled') === 'on',
 			...(f.get('globalImapEnabled') === 'on' ? {
 				globalImapHost: String(f.get('globalImapHost') || '') || null,
-				globalImapPort: f.get('globalImapPort') ? Number(f.get('globalImapPort')) : null,
+				globalImapPort: parseOptionalPort(f.get('globalImapPort')),
 				globalImapSecurity: String(f.get('globalImapSecurity') || 'ssl/tls'),
 				globalImapUsername: String(f.get('globalImapUsername') || '') || null,
 				globalImapPassword: changedSecret('globalImapPassword'),
 				globalImapMailbox: String(f.get('globalImapMailbox') || 'INBOX')
 			} : {})
-		});
-		if (section === 'parsing') _saveAdminSettings(u.id, {
+		};
+		if (section === 'parsing') input = {
 			globalAiEnabled,
 			globalAiAuthMode,
 			globalAiBaseUrl,
@@ -440,7 +512,9 @@ export const actions: Actions = {
 			globalAiClientId: globalAiAuthMode === 'oauth' ? globalAiClientId : null,
 			globalAiClientSecret: globalAiAuthMode === 'oauth' ? globalAiClientSecret : null,
 			globalAiScope: globalAiAuthMode === 'oauth' ? String(f.get('globalAiScope') || '') || null : null
-		});
+		};
+		const failure = saveSettingsOrFail(u.id, input, 'Failed to save email settings.');
+		if (failure) return failure;
 		setFlash(cookies, 'Email settings saved.');
 		throw redirect(303, `${TAB_REDIRECTS.email}?section=${section}`);
 	},
@@ -451,13 +525,14 @@ export const actions: Actions = {
 		// Masked token field: keep the stored secret unless a new value or an
 		// explicit clear is submitted (same pattern as smtpPass).
 		const ntfyToken = String(f.get('ntfyToken') || '');
-		_saveAdminSettings(u.id, {
-			webhookUrl: String(f.get('webhookUrl') || '') || undefined,
+		const failure = saveSettingsOrFail(u.id, {
+			webhookUrl: String(f.get('webhookUrl') ?? '').trim(),
 			ntfyServerUrl: String(f.get('ntfyServerUrl') || '').trim(),
 			ntfyTopic: String(f.get('ntfyTopic') || '').trim(),
 			ntfyToken:
 				f.get('clearNtfyToken') === 'on' ? null : ntfyToken && ntfyToken !== '********' ? ntfyToken : undefined
-		});
+		}, 'Failed to save webhook settings.');
+		if (failure) return failure;
 		setFlash(cookies, 'Webhook settings saved.');
 		throw redirect(303, TAB_REDIRECTS.webhook);
 	},
@@ -470,11 +545,12 @@ export const actions: Actions = {
 			.map((s) => s.trim())
 			.filter(Boolean);
 		const allowUserMcpClients = f.get('allowUserMcpClients') === 'on';
-		_saveAdminSettings(u.id, {
+		const failure = saveSettingsOrFail(u.id, {
 			allowUserMcpClients,
 			allowMcpPii: f.get('allowMcpPii') === 'on',
 			...(allowUserMcpClients ? { oauthClientAllowList: allowListRaw.length > 0 ? allowListRaw : null } : {})
-		});
+		}, 'Failed to save MCP client settings.');
+		if (failure) return failure;
 		setFlash(cookies, 'MCP client settings saved.');
 		throw redirect(303, TAB_REDIRECTS.oauth);
 	},
@@ -493,14 +569,15 @@ export const actions: Actions = {
 		}
 		const secret = String(f.get('oidcClientSecret') || '');
 		const clearSecret = f.get('clearOidcClientSecret') === 'on';
-		_saveAdminSettings(u.id, {
+		const failure = saveSettingsOrFail(u.id, {
 			oidcEnabled,
 			oidcDiscoveryUrl: discoveryUrl || null,
 			oidcClientId: clientId || null,
 			// Empty field or the masked placeholder keeps the stored secret.
 			oidcClientSecret: clearSecret ? null : secret && secret !== '********' ? secret : undefined,
 			oidcDisplayName: String(f.get('oidcDisplayName') || '')
-		});
+		}, 'Failed to save SSO settings.');
+		if (failure) return failure;
 		setFlash(cookies, 'SSO settings saved.');
 		throw redirect(303, TAB_REDIRECTS.oauth);
 	},
@@ -560,30 +637,36 @@ export const actions: Actions = {
 			.split('\n')
 			.map((s) => s.trim())
 			.filter(Boolean);
-		_saveAdminSettings(u.id, {
+		const failure = saveSettingsOrFail(u.id, {
 			instanceName: String(f.get('instanceName') || 'Roamarr'),
 			allowRegistration: f.get('allowRegistration') === 'on',
-			defaultTimezone: String(f.get('defaultTimezone') || 'UTC'),
+			defaultTimezone: String(f.get('defaultTimezone') ?? 'UTC'),
 			defaultCurrency: String(f.get('defaultCurrency') || ''),
 			defaultDateFormat: String(f.get('defaultDateFormat') || 'yyyy-MM-dd'),
 			defaultDatetimeFormat: String(f.get('defaultDatetimeFormat') || 'yyyy-MM-dd h:mm a'),
 			defaultFlightCheckinLeadHours: parseLead(f.get('defaultFlightCheckinLeadHours'), 24),
 			defaultDocumentExpiryLeadDays: parseLead(f.get('defaultDocumentExpiryLeadDays'), 90),
 			defaultMailHoldLeadDays: parseLead(f.get('defaultMailHoldLeadDays'), 3),
-			smtpHost: String(f.get('smtpHost') || '') || undefined,
-			smtpPort: f.get('smtpPort') ? Number(f.get('smtpPort')) : undefined,
-			smtpSecurity: String(f.get('smtpSecurity') || '') || undefined,
-			smtpUser: String(f.get('smtpUser') || '') || undefined,
+			smtpHost: String(f.get('smtpHost') ?? '').trim(),
+			smtpPort: parseOptionalPort(f.get('smtpPort')),
+			smtpSecurity: String(f.get('smtpSecurity') ?? '').trim(),
+			smtpUser: String(f.get('smtpUser') ?? '').trim(),
 			smtpPass: clearSmtpPass ? null : pass && pass !== '********' ? pass : undefined,
-			smtpFrom: String(f.get('smtpFrom') || '') || undefined,
-			webhookUrl: String(f.get('webhookUrl') || '') || undefined,
+			smtpFrom: String(f.get('smtpFrom') ?? '').trim(),
+			webhookUrl: String(f.get('webhookUrl') ?? '').trim(),
 			mapsTileProvider: mapsTileProvider as MapTileProvider,
-			mapsTileUrl: String(f.get('mapsTileUrl') || '') || null,
+			mapsTileUrl: String(f.get('mapsTileUrl') || '').trim() || null,
 			mapsTileAttribution: String(f.get('mapsTileAttribution') || '') || null,
-			mapsTileApiKey: tileApiKey && tileApiKey !== '********' ? tileApiKey : undefined,
+			mapsTileApiKey:
+				f.get('clearMapsTileApiKey') === 'on'
+					? null
+					: tileApiKey && tileApiKey !== '********'
+						? tileApiKey
+						: undefined,
 			sessionCookieSameSite: sessionCookieSameSite as SessionCookieSameSite,
 			oauthClientAllowList: allowListRaw.length > 0 ? allowListRaw : null
-		});
+		}, 'Failed to save settings.');
+		if (failure) return failure;
 		setFlash(cookies, 'Settings saved.');
 		const tab = url.searchParams.get('tab') as keyof typeof TAB_REDIRECTS | null;
 		throw redirect(303, tab && TAB_REDIRECTS[tab] ? TAB_REDIRECTS[tab] : url.pathname);

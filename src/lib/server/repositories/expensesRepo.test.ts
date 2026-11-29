@@ -15,6 +15,7 @@ import * as tripsRepo from './tripsRepo';
 import {
 	users,
 	trips,
+	tripCompanions,
 	tripExpenses,
 	attachments,
 	tripExpenseAttachments,
@@ -96,7 +97,30 @@ test('create/list/get/update/delete expense', () => {
 		.executeSync()[0];
 	expect(storedUpdated?.description).toBe('Dinner');
 
+	const companion = kit
+		.insertInto(tripCompanions)
+		.values({ trip_id: BigInt(t.id), name: 'Alex', category: 'adult' })
+		.executeSync();
+	const paid = expensesRepo.updateExpense(created.id, { paidByCompanionId: Number(companion.id) });
+	expect(paid).toEqual({ ...updated, paidByCompanionId: Number(companion.id) });
+
+	const partial = { ...paid, description: 'Late dinner' };
+	expect(expensesRepo.updateExpense(created.id, { description: partial.description })).toEqual(partial);
+	expect(expensesRepo.listExpensesForTrip(t.id)).toEqual([partial]);
+	expect(expensesRepo.updateExpense(created.id, {})).toEqual(partial);
+	expect(expensesRepo.updateExpense(created.id, { paidByCompanionId: 0 })).toEqual({
+		...partial,
+		paidByCompanionId: null
+	});
+	expensesRepo.updateExpense(created.id, { paidByCompanionId: Number(companion.id) });
+	expect(expensesRepo.updateExpense(created.id, { paidByCompanionId: null })).toEqual({
+		...partial,
+		paidByCompanionId: null
+	});
+
 	expect(expensesRepo.deleteExpense(created.id)).toBe(true);
+	expect(expensesRepo.updateExpense(created.id, {})).toBeNull();
+	expect(expensesRepo.updateExpense(created.id, { description: 'Missing' })).toBeNull();
 	expect(expensesRepo.getExpenseById(created.id)).toBeNull();
 	expect(expensesRepo.listExpensesForTrip(t.id)).toHaveLength(0);
 	expect(
@@ -241,7 +265,15 @@ test('budget category CRUD', () => {
 		.executeSync()[0];
 	expect(Number(storedUpdated?.amount)).toBe(20000);
 
+	const partial = { ...updated, amount: 30000 };
+	expect(expensesRepo.updateBudgetCategory(cat.id, { amount: partial.amount })).toEqual(partial);
+	expect(expensesRepo.listBudgetCategoriesForTrip(t.id)).toEqual([partial]);
+	expect(expensesRepo.getBudgetCategoryByTripAndCategory(t.id, 'food')).toEqual(partial);
+	expect(expensesRepo.updateBudgetCategory(cat.id, {})).toEqual(partial);
+
 	expect(expensesRepo.deleteBudgetCategory(cat.id)).toBe(true);
+	expect(expensesRepo.updateBudgetCategory(cat.id, {})).toBeNull();
+	expect(expensesRepo.updateBudgetCategory(cat.id, { amount: 40000 })).toBeNull();
 	expect(expensesRepo.getBudgetCategoryById(cat.id)).toBeNull();
 	expect(expensesRepo.listBudgetCategoriesForTrip(t.id)).toHaveLength(0);
 	expect(

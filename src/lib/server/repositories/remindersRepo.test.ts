@@ -48,7 +48,10 @@ test('create/get/list/update/delete reminder', () => {
 		kind: 'custom',
 		refType: 'trip',
 		refId: 1,
-		fireAt: '2026-01-01T00:00:00Z'
+		fireAt: '2026-01-01T00:00:00Z',
+		attempts: 2,
+		name: 'Check documents',
+		description: 'Bring a printed copy'
 	});
 	expect(created.userId).toBe(Number(u.id));
 	expect(created.status).toBe('pending');
@@ -64,15 +67,57 @@ test('create/get/list/update/delete reminder', () => {
 	expect(stored?.fire_at).toBe('2026-01-01T00:00:00Z');
 
 	const updated = repo.updateReminder(created.id, { fireAt: '2026-01-02T00:00:00Z' });
-	expect(updated?.fireAt).toBe('2026-01-02T00:00:00Z');
+	expect(updated).toEqual({ ...created, fireAt: '2026-01-02T00:00:00Z' });
+	expect(repo.listPendingRemindersBefore('2026-01-01T12:00:00Z')).toEqual([]);
+	expect(repo.listPendingRemindersBefore('2026-01-03T00:00:00Z')).toEqual([updated]);
+	expect(repo.listRemindersForUser(created.userId)).toEqual([updated]);
+	expect(repo.getReminderBySource('custom', 'trip', 1, created.userId)).toEqual(updated);
+	expect(repo.updateReminder(created.id, {})).toEqual(updated);
 	expect(
 		kit.selectFrom(reminders).where(eq(reminders.id, BigInt(created.id))).executeSync()[0]?.fire_at
 	).toBe('2026-01-02T00:00:00Z');
 
+	const userId = Number(makeUser('reminder-recipient@x.c').id);
+	const reassigned = repo.updateReminder(created.id, { userId });
+	expect(reassigned).toEqual({ ...updated, userId });
+	expect(repo.listRemindersForUser(Number(u.id))).toHaveLength(0);
+	expect(repo.getReminderBySource('custom', 'trip', 1, created.userId)).toBeNull();
+	expect(repo.listRemindersForUser(userId)).toEqual([reassigned]);
+	expect(repo.getReminderBySource('custom', 'trip', 1, userId)).toEqual(reassigned);
+
 	expect(repo.deleteReminder(created.id)).toBe(true);
 	expect(repo.getReminderById(created.id)).toBeNull();
-	expect(repo.listRemindersForUser(Number(u.id))).toHaveLength(0);
+	expect(repo.listRemindersForUser(userId)).toHaveLength(0);
+	expect(repo.updateReminder(created.id, {})).toBeNull();
+	expect(repo.updateReminder(created.id, { name: 'Missing' })).toBeNull();
 	expect(kit.selectFrom(reminders).where(eq(reminders.id, BigInt(created.id))).executeSync()[0]).toBeUndefined();
+});
+
+test('editing a fired reminder preserves its delivery state', () => {
+	const userId = Number(makeUser('edit-fired@x.c').id);
+	const fired = repo.createReminder({
+		userId,
+		kind: 'custom',
+		refType: 'trip',
+		refId: 1,
+		fireAt: '2026-01-01T00:00:00Z',
+		status: 'sent',
+		sentAt: '2026-01-01T01:00:00Z',
+		attempts: 2,
+		description: 'Original description'
+	});
+	const patch = { refId: 2, fireAt: '2026-01-02T00:00:00Z', description: null };
+	const updated = { ...fired, ...patch };
+	expect(repo.updateReminderUserFields(fired.id, patch)).toEqual(updated);
+	expect(repo.getReminderBySource('custom', 'trip', 1, userId)).toBeNull();
+	expect(repo.getReminderBySource('custom', 'trip', 2, userId)).toEqual(updated);
+	expect(repo.listRemindersForUser(userId)).toEqual([updated]);
+	expect(repo.listPendingRemindersBefore('2026-01-03T00:00:00Z')).toEqual([]);
+	expect(repo.updateReminderUserFields(fired.id, {})).toEqual(updated);
+
+	repo.deleteReminder(fired.id);
+	expect(repo.updateReminderUserFields(fired.id, {})).toBeNull();
+	expect(repo.updateReminderUserFields(fired.id, patch)).toBeNull();
 });
 
 test('upsertReminderBySource updates existing row', () => {
@@ -264,18 +309,32 @@ test('create/list/count/get/mark-read/delete notification', () => {
 	expect(stored?.title).toBe('Hello');
 
 	const read = repo.markNotificationRead(created.id, '2026-01-01T00:00:00Z');
-	expect(read?.readAt).toBe('2026-01-01T00:00:00Z');
+	expect(read).toEqual({ ...created, readAt: '2026-01-01T00:00:00Z' });
+	expect(repo.listNotificationsForUser(created.userId, { includeRead: true })).toEqual([read]);
+	expect(repo.listNotificationsForUser(created.userId, { includeRead: false })).toEqual([]);
 	expect(repo.countUnreadNotificationsForUser(Number(u.id))).toBe(0);
 	expect(
 		kit.selectFrom(notifications).where(eq(notifications.id, BigInt(created.id))).executeSync()[0]
 			?.read_at
 	).not.toBeNull();
 
-	repo.markNotificationUnread(created.id);
+	expect(repo.markNotificationUnread(created.id)).toEqual(created);
 	expect(repo.countUnreadNotificationsForUser(Number(u.id))).toBe(1);
+	expect(repo.listNotificationsForUser(created.userId, { includeRead: false })).toEqual([created]);
+
+	const renamed = { ...created, title: 'Updated title' };
+	expect(repo.updateNotification(created.id, { title: renamed.title })).toEqual(renamed);
+	const userId = Number(makeUser('notif-recipient@x.c').id);
+	const reassigned = { ...renamed, userId };
+	expect(repo.updateNotification(created.id, { userId })).toEqual(reassigned);
+	expect(repo.listNotificationsForUser(created.userId)).toEqual([]);
+	expect(repo.listNotificationsForUser(userId, { includeRead: false })).toEqual([reassigned]);
+	expect(repo.updateNotification(created.id, {})).toEqual(reassigned);
 
 	expect(repo.deleteNotification(created.id)).toBe(true);
 	expect(repo.getNotificationById(created.id)).toBeNull();
+	expect(repo.updateNotification(created.id, {})).toBeNull();
+	expect(repo.updateNotification(created.id, { title: 'Missing' })).toBeNull();
 });
 
 test('listNotificationsForUser respects includeRead and limit', () => {
@@ -295,20 +354,32 @@ test('start/finish/list/prune scheduler runs', () => {
 	const run = repo.startSchedulerRun('tick');
 	expect(run.finishedAt).toBeNull();
 
-	const finished = repo.finishSchedulerRun(run.id, { success: true });
-	expect(finished?.success).toBe(true);
+	const summary = { reminders: { processed: 2, sent: 1 } };
+	const finished = repo.finishSchedulerRun(run.id, { success: true, summary });
 	expect(finished?.finishedAt).not.toBeNull();
+	expect(finished).toEqual({ ...run, success: true, finishedAt: finished?.finishedAt, summary });
 
 	const stored = kit
 		.selectFrom(schedulerRuns)
 		.where(eq(schedulerRuns.id, BigInt(run.id)))
 		.executeSync()[0];
 	expect(stored?.success).toBe(true);
+	expect(stored?.summary_json).toBe(JSON.stringify(summary));
 
-	expect(repo.listRecentSchedulerRuns(10)).toHaveLength(1);
+	expect(repo.listRecentSchedulerRuns(10)).toEqual([finished]);
+	expect(repo.updateSchedulerRun(run.id, {})).toEqual(finished);
+	const cleared = { ...finished, summary: null };
+	expect(repo.updateSchedulerRun(run.id, { summary: null })).toEqual(cleared);
+	expect(repo.listRecentSchedulerRuns(10)).toEqual([cleared]);
+	expect(
+		kit.selectFrom(schedulerRuns).where(eq(schedulerRuns.id, BigInt(run.id))).executeSync()[0]
+			?.summary_json
+	).toBeNull();
 
 	repo.pruneOldSchedulerRuns('2099-01-01T00:00:00Z');
 	expect(repo.listRecentSchedulerRuns(10)).toHaveLength(0);
+	expect(repo.updateSchedulerRun(run.id, {})).toBeNull();
+	expect(repo.updateSchedulerRun(run.id, { success: false })).toBeNull();
 });
 
 test('countSchedulerRuns with and without search', () => {

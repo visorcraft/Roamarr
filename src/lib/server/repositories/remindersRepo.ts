@@ -293,30 +293,26 @@ export function upsertReminderBySource(input: CreateReminderInput): ReminderRow 
 }
 
 export function updateReminder(id: number, patch: UpdateReminderInput): ReminderRow | null {
-	const existing = kit.selectFrom(kitReminders).where(kitEq(kitReminders.id, toBigInt(id))).executeSync()[0];
-	if (!existing) return null;
+	const set: Update<typeof kitReminders> = {};
+	if (patch.userId !== undefined) set.user_id = toBigInt(patch.userId);
+	if (patch.kind !== undefined) set.kind = patch.kind;
+	if (patch.refType !== undefined) set.ref_type = patch.refType;
+	if (patch.refId !== undefined) set.ref_id = toBigInt(patch.refId);
+	if (patch.fireAt !== undefined) set.fire_at = patch.fireAt;
+	if (patch.status !== undefined) set.status = patch.status;
+	if (patch.attempts !== undefined) set.attempts = BigInt(patch.attempts);
+	if (patch.sentAt !== undefined) set.sent_at = patch.sentAt ?? null;
+	if (patch.name !== undefined) set.name = patch.name ?? null;
+	if (patch.description !== undefined) set.description = patch.description ?? null;
 
-	const { id: _existingId, ...existingRest } = existing;
-	const merged: Update<typeof kitReminders> = { ...existingRest };
-	if (patch.userId !== undefined) merged.user_id = toBigInt(patch.userId);
-	if (patch.kind !== undefined) merged.kind = patch.kind;
-	if (patch.refType !== undefined) merged.ref_type = patch.refType;
-	if (patch.refId !== undefined) merged.ref_id = toBigInt(patch.refId);
-	if (patch.fireAt !== undefined) merged.fire_at = patch.fireAt;
-	if (patch.status !== undefined) merged.status = patch.status;
-	if (patch.attempts !== undefined) merged.attempts = BigInt(patch.attempts);
-	if (patch.sentAt !== undefined) merged.sent_at = patch.sentAt ?? null;
-	if (patch.name !== undefined) merged.name = patch.name ?? null;
-	if (patch.description !== undefined) merged.description = patch.description ?? null;
+	if (Object.keys(set).length === 0) return getReminderById(id);
 
 	const updated = kit
 		.updateTable(kitReminders)
-		.set(merged)
+		.set(set)
 		.where(kitEq(kitReminders.id, toBigInt(id)))
 		.executeSync();
-	const row = updated[0];
-	if (!row) return null;
-	return toReminderRow(row);
+	return updated[0] ? toReminderRow(updated[0]) : null;
 }
 
 /**
@@ -336,26 +332,22 @@ export function updateReminderUserFields(
 		refId?: number;
 	}
 ): ReminderRow | null {
-	const existing = kit.selectFrom(kitReminders).where(kitEq(kitReminders.id, toBigInt(id))).executeSync()[0];
-	if (!existing) return null;
+	const set: Update<typeof kitReminders> = {};
+	if (patch.kind !== undefined) set.kind = patch.kind;
+	if (patch.refType !== undefined) set.ref_type = patch.refType;
+	if (patch.refId !== undefined) set.ref_id = toBigInt(patch.refId);
+	if (patch.fireAt !== undefined) set.fire_at = patch.fireAt;
+	if (patch.name !== undefined) set.name = patch.name ?? null;
+	if (patch.description !== undefined) set.description = patch.description ?? null;
 
-	const { id: _existingId, ...existingRest } = existing;
-	const merged: Update<typeof kitReminders> = { ...existingRest };
-	if (patch.kind !== undefined) merged.kind = patch.kind;
-	if (patch.refType !== undefined) merged.ref_type = patch.refType;
-	if (patch.refId !== undefined) merged.ref_id = toBigInt(patch.refId);
-	if (patch.fireAt !== undefined) merged.fire_at = patch.fireAt;
-	if (patch.name !== undefined) merged.name = patch.name ?? null;
-	if (patch.description !== undefined) merged.description = patch.description ?? null;
+	if (Object.keys(set).length === 0) return getReminderById(id);
 
 	const updated = kit
 		.updateTable(kitReminders)
-		.set(merged)
+		.set(set)
 		.where(kitEq(kitReminders.id, toBigInt(id)))
 		.executeSync();
-	const row = updated[0];
-	if (!row) return null;
-	return toReminderRow(row);
+	return updated[0] ? toReminderRow(updated[0]) : null;
 }
 
 export function deleteReminder(id: number): boolean {
@@ -464,28 +456,21 @@ export function createNotification(input: CreateNotificationInput): Notification
 }
 
 export function updateNotification(id: number, patch: UpdateNotificationInput): NotificationRow | null {
-	const existing = kit
-		.selectFrom(kitNotifications)
-		.where(kitEq(kitNotifications.id, toBigInt(id)))
-		.executeSync()[0];
-	if (!existing) return null;
+	const set: Update<typeof kitNotifications> = {};
+	if (patch.userId !== undefined) set.user_id = toBigInt(patch.userId);
+	if (patch.title !== undefined) set.title = patch.title;
+	if (patch.body !== undefined) set.body = patch.body;
+	if (patch.link !== undefined) set.link = patch.link ?? null;
+	if (patch.readAt !== undefined) set.read_at = patch.readAt ?? null;
 
-	const { id: _existingId, ...existingRest } = existing;
-	const merged: Update<typeof kitNotifications> = { ...existingRest };
-	if (patch.userId !== undefined) merged.user_id = toBigInt(patch.userId);
-	if (patch.title !== undefined) merged.title = patch.title;
-	if (patch.body !== undefined) merged.body = patch.body;
-	if (patch.link !== undefined) merged.link = patch.link ?? null;
-	if (patch.readAt !== undefined) merged.read_at = patch.readAt ?? null;
+	if (Object.keys(set).length === 0) return getNotificationById(id);
 
 	const updated = kit
 		.updateTable(kitNotifications)
-		.set(merged)
+		.set(set)
 		.where(kitEq(kitNotifications.id, toBigInt(id)))
 		.executeSync();
-	const row = updated[0];
-	if (!row) return null;
-	return toNotificationRow(row);
+	return updated[0] ? toNotificationRow(updated[0]) : null;
 }
 
 export function markNotificationRead(id: number, readAt = nowIso()): NotificationRow | null {
@@ -534,28 +519,27 @@ export function finishSchedulerRun(
 }
 
 export function updateSchedulerRun(id: number, patch: UpdateSchedulerRunInput): SchedulerRunRow | null {
-	const existing = kit
-		.selectFrom(kitSchedulerRuns)
-		.where(kitEq(kitSchedulerRuns.id, toBigInt(id)))
-		.executeSync()[0];
-	if (!existing) return null;
+	const set: Update<typeof kitSchedulerRuns> = {};
+	if (patch.startedAt !== undefined) set.started_at = patch.startedAt;
+	if (patch.finishedAt !== undefined) set.finished_at = patch.finishedAt ?? null;
+	if (patch.success !== undefined) set.success = patch.success;
+	if (patch.errorMessage !== undefined) set.error_message = patch.errorMessage ?? null;
+	if (patch.summary !== undefined) set.summary_json = patch.summary ? JSON.stringify(patch.summary) : null;
 
-	const { id: _existingId, ...existingRest } = existing;
-	const merged: Update<typeof kitSchedulerRuns> = { ...existingRest };
-	if (patch.startedAt !== undefined) merged.started_at = patch.startedAt;
-	if (patch.finishedAt !== undefined) merged.finished_at = patch.finishedAt ?? null;
-	if (patch.success !== undefined) merged.success = patch.success;
-	if (patch.errorMessage !== undefined) merged.error_message = patch.errorMessage ?? null;
-	if (patch.summary !== undefined) merged.summary_json = patch.summary ? JSON.stringify(patch.summary) : null;
+	if (Object.keys(set).length === 0) {
+		const row = kit
+			.selectFrom(kitSchedulerRuns)
+			.where(kitEq(kitSchedulerRuns.id, toBigInt(id)))
+			.executeSync()[0];
+		return row ? toSchedulerRunRow(row) : null;
+	}
 
 	const updated = kit
 		.updateTable(kitSchedulerRuns)
-		.set(merged)
+		.set(set)
 		.where(kitEq(kitSchedulerRuns.id, toBigInt(id)))
 		.executeSync();
-	const row = updated[0];
-	if (!row) return null;
-	return toSchedulerRunRow(row);
+	return updated[0] ? toSchedulerRunRow(updated[0]) : null;
 }
 
 export function listRecentSchedulerRuns(limit: number): SchedulerRunRow[] {

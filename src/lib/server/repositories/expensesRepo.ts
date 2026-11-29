@@ -138,38 +138,28 @@ export function createExpense(input: CreateExpenseInput): ExpenseRow {
 }
 
 export function updateExpense(id: number, patch: UpdateExpenseInput): ExpenseRow | null {
-	const existing = kit
-		.selectFrom(tripExpenses)
-		.where(kitEq(tripExpenses.id, toBigInt(id)))
-		.executeSync()[0];
-	if (!existing) return null;
-
-	const { id: _existingId, ...existingRest } = existing;
-	const merged: Update<typeof tripExpenses> = { ...existingRest };
-	if (patch.description !== undefined) merged.description = patch.description;
-	if (patch.amount !== undefined) merged.amount = BigInt(patch.amount);
-	if (patch.currency !== undefined) merged.currency = patch.currency;
-	if (patch.category !== undefined) merged.category = patch.category;
-	if (patch.exchangeRate !== undefined) merged.exchange_rate = BigInt(patch.exchangeRate);
-	if (patch.baseAmount !== undefined) merged.base_amount = BigInt(patch.baseAmount);
+	const set: Update<typeof tripExpenses> = {};
+	if (patch.description !== undefined) set.description = patch.description;
+	if (patch.amount !== undefined) set.amount = BigInt(patch.amount);
+	if (patch.currency !== undefined) set.currency = patch.currency;
+	if (patch.category !== undefined) set.category = patch.category;
+	if (patch.exchangeRate !== undefined) set.exchange_rate = BigInt(patch.exchangeRate);
+	if (patch.baseAmount !== undefined) set.base_amount = BigInt(patch.baseAmount);
 	if (patch.paidByCompanionId !== undefined) {
-		merged.paid_by_companion_id = patch.paidByCompanionId ? toBigInt(patch.paidByCompanionId) : null;
+		set.paid_by_companion_id = patch.paidByCompanionId ? toBigInt(patch.paidByCompanionId) : null;
 	}
 	if (patch.splitAmong !== undefined) {
-		merged.split_among = patch.splitAmong == null ? '[]' : patch.splitAmong;
+		set.split_among = patch.splitAmong == null ? '[]' : patch.splitAmong;
 	}
-	if (merged.paid_by_companion_id === 0n) {
-		merged.paid_by_companion_id = null;
-	}
+
+	if (Object.keys(set).length === 0) return getExpenseById(id);
 
 	const updated = kit
 		.updateTable(tripExpenses)
-		.set(merged)
+		.set(set)
 		.where(kitEq(tripExpenses.id, toBigInt(id)))
 		.executeSync();
-	const row = updated[0];
-	if (!row) return null;
-	return toExpenseRow(row);
+	return updated[0] ? toExpenseRow(updated[0]) : null;
 }
 
 export function deleteExpense(id: number): boolean {
@@ -369,25 +359,18 @@ export function updateBudgetCategory(
 	id: number,
 	patch: UpdateBudgetCategoryInput
 ): BudgetCategoryRow | null {
-	const existing = kit
-		.selectFrom(tripBudgetCategories)
-		.where(kitEq(tripBudgetCategories.id, toBigInt(id)))
-		.executeSync()[0];
-	if (!existing) return null;
+	const set: Update<typeof tripBudgetCategories> = {};
+	if (patch.amount !== undefined) set.amount = BigInt(patch.amount);
+	if (patch.currency !== undefined) set.currency = patch.currency;
 
-	const { id: _existingId, ...existingRest } = existing;
-	const merged: Update<typeof tripBudgetCategories> = { ...existingRest };
-	if (patch.amount !== undefined) merged.amount = BigInt(patch.amount);
-	if (patch.currency !== undefined) merged.currency = patch.currency;
+	if (Object.keys(set).length === 0) return getBudgetCategoryById(id);
 
 	const updated = kit
 		.updateTable(tripBudgetCategories)
-		.set(merged)
+		.set(set)
 		.where(kitEq(tripBudgetCategories.id, toBigInt(id)))
 		.executeSync();
-	const row = updated[0];
-	if (!row) return null;
-	return toBudgetCategoryRow(row);
+	return updated[0] ? toBudgetCategoryRow(updated[0]) : null;
 }
 
 export function deleteBudgetCategory(id: number): boolean {

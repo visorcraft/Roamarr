@@ -6,6 +6,7 @@ import { listSegmentsForTrip } from '$lib/server/repositories/segmentsRepo';
 import { checkRateLimit } from '$lib/server/rateLimit';
 import { isExpired } from '$lib/server/dates';
 import * as tripsRepo from '$lib/server/repositories/tripsRepo';
+import * as usersRepo from '$lib/server/repositories/usersRepo';
 import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = ({ params, url, getClientAddress }) => {
@@ -25,6 +26,9 @@ export const GET: RequestHandler = ({ params, url, getClientAddress }) => {
 
 	const t = tripsRepo.getTripByCalendarToken(token);
 	if (!t || t.id !== tripId || isExpired(t.calendarTokenExpiresAt)) throw error(404, 'Not found');
+
+	const owner = usersRepo.getUserById(t.ownerId);
+	if (!owner || owner.disabled) throw error(404, 'Not found');
 
 	const segs = listSegmentsForTrip(t.id);
 	const projection = viewerProjection(t, segs);

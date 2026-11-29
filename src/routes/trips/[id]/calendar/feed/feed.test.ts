@@ -8,7 +8,7 @@ vi.mock('$lib/server/db', async () => {
 });
 import { kit } from '$lib/server/db';
 
-import { makeUser, makeTrip } from '../../../../../../tests/helpers';
+import { makeUser, makeTrip, makeSegment } from '../../../../../../tests/helpers';
 
 
 import { GET } from './+server';
@@ -86,6 +86,47 @@ test('unparseable calendar token expiry returns 404', () => {
 
 	try {
 		GET(event(t.id, 'cal-bad-expiry', '1.2.3.4'));
+		expect.fail('expected 404');
+	} catch (e: any) {
+		expect(e.status).toBe(404);
+	}
+});
+
+test('GET emits id-based segment UIDs', async () => {
+	resetRateLimit();
+	const u = makeUser(kit, { email: 'feed-uid@x.c', passwordHash: 'x', displayName: 'U' });
+	const t = makeTrip(kit, u.id, { name: 'F', calendarToken: 'cal-uid', startDate: '2026-07-01' });
+	const seg = makeSegment(kit, t.id, {
+		type: 'flight',
+		title: 'UA1',
+		startAt: '2026-07-02T10:00:00Z',
+		startTz: 'UTC'
+	});
+
+	const res = GET(event(t.id, 'cal-uid', '9.9.9.1')) as Response;
+	expect(res.status).toBe(200);
+	expect(res.headers.get('Cache-Control')).toBe('private, no-store');
+	const body = await res.text();
+	expect(body).toContain(`UID:roamarr-trip-${t.id}-segment-id-${seg.id}@roamarr`);
+	expect(body).not.toContain(`UID:roamarr-trip-${t.id}-segment-1@roamarr`);
+});
+
+test('GET returns 404 when the trip owner is disabled', () => {
+	resetRateLimit();
+	const u = makeUser(kit, {
+		email: 'feed-disabled-owner@x.c',
+		passwordHash: 'x',
+		displayName: 'U',
+		disabled: true
+	});
+	const t = makeTrip(kit, u.id, {
+		name: 'F',
+		calendarToken: 'cal-disabled-owner',
+		calendarTokenExpiresAt: '2030-01-01T00:00:00Z'
+	});
+
+	try {
+		GET(event(t.id, 'cal-disabled-owner', '9.9.9.2'));
 		expect.fail('expected 404');
 	} catch (e: any) {
 		expect(e.status).toBe(404);

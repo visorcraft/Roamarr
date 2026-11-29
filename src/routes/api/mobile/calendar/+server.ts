@@ -1,7 +1,12 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { requireUser } from '$lib/server/auth';
-import { _regenerateUserCalendarToken, CalendarExpiryError } from '$lib/server/profileActions';
+import { resolveOrigin } from '$lib/server/oidc';
+import {
+	_regenerateUserCalendarToken,
+	_revokeUserCalendarToken,
+	CalendarExpiryError
+} from '$lib/server/profileActions';
 import { getUserById } from '$lib/server/repositories/usersRepo';
 
 const result = (user: ReturnType<typeof requireUser>, origin: string) => ({
@@ -9,7 +14,8 @@ const result = (user: ReturnType<typeof requireUser>, origin: string) => ({
 	expiresAt: user.calendarTokenExpiresAt
 });
 
-export const GET: RequestHandler = ({ locals, url }) => json(result(requireUser(locals), url.origin));
+export const GET: RequestHandler = ({ locals, url }) =>
+	json(result(requireUser(locals), resolveOrigin(url.origin)));
 
 export const POST: RequestHandler = async ({ locals, request, url }) => {
 	const user = requireUser(locals);
@@ -23,8 +29,15 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 		throw err;
 	}
 	const updated = getUserById(user.id)!;
+	const origin = resolveOrigin(url.origin);
 	return json({
-		feedUrl: updated.calendar_token ? `${url.origin}/calendar/feed?token=${encodeURIComponent(updated.calendar_token)}` : null,
+		feedUrl: updated.calendar_token ? `${origin}/calendar/feed?token=${encodeURIComponent(updated.calendar_token)}` : null,
 		expiresAt: updated.calendar_token_expires_at
 	});
+};
+
+export const DELETE: RequestHandler = ({ locals }) => {
+	const user = requireUser(locals);
+	_revokeUserCalendarToken(user.id);
+	return json({ feedUrl: null, expiresAt: null });
 };

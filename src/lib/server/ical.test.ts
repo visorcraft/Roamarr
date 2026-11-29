@@ -443,3 +443,64 @@ test('escapes carriage returns in the aggregate feed', () => {
 	expect(ics).toContain('SUMMARY:Flight: Flight\\nTitle');
 	expect(ics.replace(/\r\n/g, '')).not.toMatch(/[\r\n]/);
 });
+
+test('id-based segment UIDs stay stable across insert, delete, and reorder', () => {
+	const base = { id: 21, name: 'Stable', startDate: '2026-07-01', endDate: '2026-07-03' };
+	const later = { id: 10, type: 'flight' as const, title: 'Later', startAt: '2026-07-02T10:00:00Z' };
+	const earlier = { id: 4, type: 'hotel' as const, title: 'Earlier', startAt: '2026-07-01T08:00:00Z' };
+	const middle = { id: 7, type: 'food' as const, title: 'Middle', startAt: '2026-07-01T12:00:00Z' };
+	const uid = (id: number) => `UID:roamarr-trip-21-segment-id-${id}@roamarr`;
+
+	const original = buildCalendar(base, [later]);
+	const inserted = buildCalendar(base, [earlier, later]);
+	const reordered = buildCalendar(base, [later, earlier, middle]);
+	const deleted = buildCalendar(base, [middle]);
+
+	expect(original).toContain(uid(10));
+	expect(inserted).toContain(uid(10));
+	expect(inserted).toContain(uid(4));
+	expect(reordered).toContain(uid(10));
+	expect(reordered).toContain(uid(4));
+	expect(reordered).toContain(uid(7));
+	expect(deleted).toContain(uid(7));
+	expect(deleted).not.toContain(uid(10));
+	expect(deleted).not.toContain(uid(4));
+
+	for (const ics of [original, inserted, reordered, deleted]) {
+		expect(ics).not.toContain('UID:roamarr-trip-21-segment-1@roamarr');
+		expect(ics).not.toContain('UID:roamarr-trip-21-segment-2@roamarr');
+		expect(ics).not.toContain('UID:roamarr-trip-21-segment-3@roamarr');
+	}
+
+	const positional = buildCalendar(base, [
+		{ type: 'flight', title: 'Legacy', startAt: '2026-07-02T10:00:00Z' }
+	]);
+	expect(positional).toContain('UID:roamarr-trip-21-segment-1@roamarr');
+	expect(positional).not.toContain('segment-id-');
+
+	const aggregate = buildAggregateCalendar('All', [{ trip: base, segments: [earlier, later] }]);
+	expect(aggregate).toContain(uid(10));
+	expect(aggregate).toContain(uid(4));
+	expect(aggregate).not.toContain('UID:roamarr-trip-21-segment-1@roamarr');
+	expect(aggregate).not.toContain('UID:roamarr-trip-21-segment-2@roamarr');
+});
+
+test('folds long lines once, including multi-byte text', () => {
+	const title = `${'A'.repeat(80)}${'東'.repeat(30)}${'😀'.repeat(12)}`;
+	const location = `${'門'.repeat(40)}${'→'.repeat(16)}`;
+	const city = `${'é'.repeat(50)}${'東京'.repeat(20)}`;
+	const ics = buildCalendar(
+		{ id: 30, name: 'Fold', destinationCityName: city, destinationCountryCode: null },
+		[{ id: 8, type: 'flight', title, startAt: '2026-07-01T00:00:00Z', location }]
+	);
+	for (const line of ics.split('\r\n')) {
+		expect(Buffer.byteLength(line)).toBeLessThanOrEqual(75);
+		expect(Buffer.from(line, 'utf8').toString('utf8')).toBe(line);
+		expect(line.startsWith('  ')).toBe(false);
+	}
+	expect(ics.split('\r\n').some((line) => line.startsWith(' '))).toBe(true);
+	const unfolded = ics.replace(/\r\n /g, '');
+	expect(unfolded).toContain(`SUMMARY:Flight: ${title}`);
+	expect(unfolded).toContain(`LOCATION:${location}`);
+	expect(unfolded).toContain(`DESCRIPTION:${city}`);
+});

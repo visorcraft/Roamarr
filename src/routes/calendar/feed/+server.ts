@@ -21,6 +21,7 @@ function toCalendarInput(
 				endDate: view.trip.endDate
 			},
 			segments: view.segments.map((s) => ({
+				id: s.id,
 				type: s.type as CalendarSegment['type'],
 				title: s.title,
 				startAt: s.startAt,
@@ -71,7 +72,9 @@ export const GET: RequestHandler = ({ url, getClientAddress }) => {
 		})
 		.filter((input): input is { trip: CalendarTrip; segments: CalendarSegment[] } => input != null);
 
-	const calendar = buildAggregateCalendar(`Roamarr - ${u.display_name ?? ''}`, inputs);
+	const displayName = (u.display_name ?? '').trim();
+	const calendarName = displayName ? `Roamarr - ${displayName}` : 'Roamarr';
+	const calendar = buildAggregateCalendar(calendarName, inputs);
 
 	return new Response(calendar, {
 		headers: {

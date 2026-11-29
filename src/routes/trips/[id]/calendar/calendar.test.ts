@@ -22,7 +22,7 @@ function event(locals: App.Locals, params: { id: string }) {
 test('owner receives a text/calendar download', async () => {
 	const a = makeUser(kit, { email: 'cal-owner@x.c', passwordHash: 'x', displayName: 'A' });
 	const t = createTrip(a.id, { name: 'Owner Trip', destinationCountryCode: 'FR', destinationCityName: 'Paris', destinationCityLat: 48.8566, destinationCityLng: 2.3522, startDate: '2026-07-01' });
-	makeSegment(kit, t.id, {
+	const seg = makeSegment(kit, t.id, {
 			type: 'flight',
 			title: 'AF1',
 			startAt: '2026-07-01T10:00:00Z',
@@ -41,6 +41,8 @@ test('owner receives a text/calendar download', async () => {
 	expect(body).toContain('SUMMARY:Flight: AF1');
 	expect(body).toContain('DTSTART:20260701T100000Z');
 	expect(body).toContain('DTEND:20260701T130000Z');
+	expect(body).toContain(`UID:roamarr-trip-${t.id}-segment-id-${seg.id}@roamarr`);
+	expect(body).not.toContain(`UID:roamarr-trip-${t.id}-segment-1@roamarr`);
 	expect(body).not.toContain('OWNER-CONF');
 });
 
@@ -56,7 +58,7 @@ test('shared viewer receives a calendar without private fields', async () => {
 		startDate: '2026-08-01',
 		notes: 'SECRET NOTES'
 	});
-	makeSegment(kit, t.id, {
+	const seg = makeSegment(kit, t.id, {
 			type: 'hotel',
 			title: 'Hotel',
 			startAt: '2026-08-01T16:00:00Z',
@@ -71,6 +73,8 @@ test('shared viewer receives a calendar without private fields', async () => {
 	const body = await res.text();
 	expect(body).toContain('SUMMARY:Hotel: Hotel');
 	expect(body).toContain('LOCATION:Mitte');
+	expect(body).toContain(`UID:roamarr-trip-${t.id}-segment-id-${seg.id}@roamarr`);
+	expect(body).not.toContain(`UID:roamarr-trip-${t.id}-segment-1@roamarr`);
 	expect(body).not.toContain('SECRET NOTES');
 	expect(body).not.toContain('CONF123');
 });

@@ -1,13 +1,18 @@
 import { fail, redirect, type Actions } from '@sveltejs/kit';
 import { requireUser } from '$lib/server/auth';
 import { setFlash } from '$lib/server/flash';
-import { _regenerateUserCalendarToken, CalendarExpiryError } from '$lib/server/profileActions';
+import { resolveOrigin } from '$lib/server/oidc';
+import {
+	_regenerateUserCalendarToken,
+	_revokeUserCalendarToken,
+	CalendarExpiryError
+} from '$lib/server/profileActions';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = ({ locals, url }) => {
 	const u = requireUser(locals);
 	const feedUrl = u.calendarToken
-		? `${url.origin}/calendar/feed?token=${encodeURIComponent(u.calendarToken)}`
+		? `${resolveOrigin(url.origin)}/calendar/feed?token=${encodeURIComponent(u.calendarToken)}`
 		: null;
 	return {
 		feedUrl,
@@ -29,6 +34,12 @@ export const actions: Actions = {
 			throw err;
 		}
 		setFlash(cookies, 'Calendar feed URL regenerated.');
+		throw redirect(303, '/profile/calendar');
+	},
+	revokeCalendarToken: async ({ cookies, locals }) => {
+		const u = requireUser(locals);
+		_revokeUserCalendarToken(u.id);
+		setFlash(cookies, 'Calendar feed URL revoked.');
 		throw redirect(303, '/profile/calendar');
 	}
 };

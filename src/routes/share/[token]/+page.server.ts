@@ -4,6 +4,7 @@ import { getSettings } from '$lib/server/settings';
 import { checkRateLimit } from '$lib/server/rateLimit';
 import { isExpired } from '$lib/server/dates';
 import * as tripsRepo from '$lib/server/repositories/tripsRepo';
+import * as usersRepo from '$lib/server/repositories/usersRepo';
 import { listSegmentsForTrip } from '$lib/server/repositories/segmentsRepo';
 import type { PageServerLoad } from './$types';
 
@@ -11,6 +12,8 @@ export function _loadByToken(token: string) {
 	if (!token) throw error(404, 'Not found');
 	const t = tripsRepo.getTripByPublicToken(token);
 	if (!t || isExpired(t.publicTokenExpiresAt)) throw error(404, 'Not found');
+	const owner = usersRepo.getUserById(t.ownerId);
+	if (!owner || owner.disabled) throw error(404, 'Not found');
 	const segs = listSegmentsForTrip(t.id);
 	return { instanceName: getSettings().instanceName, trip: viewerProjection(t, segs, false) };
 }

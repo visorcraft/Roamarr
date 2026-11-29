@@ -7,6 +7,7 @@ import type { RequestHandler } from './$types';
 function toCalendarSegments(view: ReturnType<typeof loadTripFor>): CalendarSegment[] {
 	if (view.editor) {
 		return view.segments.map((s) => ({
+			id: s.id,
 			type: s.type as CalendarSegment['type'],
 			title: s.title,
 			startAt: s.startAt,

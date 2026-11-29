@@ -247,3 +247,24 @@ test('public itinerary groups by local day and omits private fields', () => {
 	expect(body).not.toContain('TRIP-SECRET-NOTE');
 	expect(body).not.toContain('DAY-SECRET-NOTE');
 });
+
+test('disabled owner public token returns 404 from load and _loadByToken', () => {
+	resetRateLimit();
+	const a = makeUser(kit, {
+		email: 'disabled-share@x.c',
+		passwordHash: 'x',
+		displayName: 'A',
+		disabled: true
+	});
+	makeTrip(kit, a.id, {
+		name: 'Hidden',
+		notes: 'SECRET',
+		publicToken: 'disabled-owner-tok',
+		publicTokenExpiresAt: '2030-01-01T00:00:00Z'
+	});
+
+	expect(() => loadByToken('disabled-owner-tok')).toThrow(expect.objectContaining({ status: 404 }));
+	expect(() =>
+		load({ params: { token: 'disabled-owner-tok' }, getClientAddress: () => '8.8.4.4' } as any)
+	).toThrow(expect.objectContaining({ status: 404 }));
+});

@@ -13,6 +13,7 @@ export type CalendarTrip = {
 };
 
 export type CalendarSegment = {
+	id?: number;
 	type: SegmentType;
 	title: string;
 	startAt: string;
@@ -51,29 +52,42 @@ function escapeText(value: string): string {
 		.replace(/\n/g, '\\n');
 }
 
-function take(line: string, maxBytes: number): [string, string] {
-	let slice = line.slice(0, maxBytes);
-	while (Buffer.byteLength(slice) > maxBytes && slice.length > 1) {
-		slice = slice.slice(0, slice.length - 1);
-	}
-	return [slice, line.slice(slice.length)];
+function utf8Len(codePoint: number): number {
+	if (codePoint <= 0x7f) return 1;
+	if (codePoint <= 0x7ff) return 2;
+	if (codePoint <= 0xffff) return 3;
+	return 4;
 }
 
-function foldLine(input: string): string {
-	return input
-		.split('\r\n')
-		.flatMap((line) => {
-			const [first, rest] = take(line, 75);
-			const lines = [first];
-			let remaining = rest;
-			while (remaining.length > 0) {
-				const [chunk, next] = take(remaining, 74);
-				lines.push(' ' + chunk);
-				remaining = next;
-			}
-			return lines;
-		})
-		.join('\r\n');
+function take(line: string, maxBytes: number): [string, string] {
+	if (Buffer.byteLength(line) <= maxBytes) return [line, ''];
+	let bytes = 0;
+	let end = 0;
+	while (end < line.length) {
+		const code = line.codePointAt(end)!;
+		const charBytes = utf8Len(code);
+		if (bytes + charBytes > maxBytes) break;
+		bytes += charBytes;
+		end += code > 0xffff ? 2 : 1;
+	}
+	if (end === 0) {
+		const code = line.codePointAt(0)!;
+		const size = code > 0xffff ? 2 : 1;
+		return [line.slice(0, size), line.slice(size)];
+	}
+	return [line.slice(0, end), line.slice(end)];
+}
+
+function foldLine(line: string): string {
+	const [first, rest] = take(line, 75);
+	const lines = [first];
+	let remaining = rest;
+	while (remaining.length > 0) {
+		const [chunk, next] = take(remaining, 74);
+		lines.push(' ' + chunk);
+		remaining = next;
+	}
+	return lines.join('\r\n');
 }
 
 const UTC_FORMAT = "yyyyMMdd'T'HHmmss'Z'";
@@ -90,11 +104,14 @@ function parseUtcDateTime(value: unknown): DateTime | null {
 	return dt.isValid ? dt : null;
 }
 
-function buildEvent(trip: CalendarTrip, segment: CalendarSegment, index: number, stamp: string): string | null {
+function buildEvent(trip: CalendarTrip, segment: CalendarSegment, index: number, stamp: string): string[] | null {
 	const start = parseUtcDateTime(segment.startAt);
 	if (!start) return null;
 	const end = segment.endAt ? parseUtcDateTime(segment.endAt) : null;
-	const uid = `roamarr-trip-${trip.id}-segment-${index + 1}@roamarr`;
+	const uid =
+		segment.id != null
+			? `roamarr-trip-${trip.id}-segment-id-${segment.id}@roamarr`
+			: `roamarr-trip-${trip.id}-segment-${index + 1}@roamarr`;
 	const label = SEGMENT_LABELS[segment.type] ?? segment.type;
 	const summary = `${label}: ${segment.title}`;
 	const lines: string[] = [];
@@ -116,7 +133,7 @@ function buildEvent(trip: CalendarTrip, segment: CalendarSegment, index: number,
 	}
 	lines.push('END:VEVENT');
 
-	return lines.map(foldLine).join('\r\n');
+	return lines;
 }
 
 /**
@@ -134,7 +151,7 @@ function parseTripDate(value: string): DateTime | null {
 	return dt.isValid ? dt : null;
 }
 
-function buildTripEvent(trip: CalendarTrip, stamp: string): string | null {
+function buildTripEvent(trip: CalendarTrip, stamp: string): string[] | null {
 	const start = trip.startDate ? parseTripDate(trip.startDate) : null;
 	if (!start) return null;
 	const uid = `roamarr-trip-${trip.id}@roamarr`;
@@ -158,7 +175,7 @@ function buildTripEvent(trip: CalendarTrip, stamp: string): string | null {
 		lines.push(`DESCRIPTION:${escapeText(destinationLabel)}`);
 	}
 	lines.push('END:VEVENT');
-	return lines.map(foldLine).join('\r\n');
+	return lines;
 }
 
 export function buildCalendar(trip: CalendarTrip, segments: CalendarSegment[]): string {
@@ -174,11 +191,11 @@ export function buildCalendar(trip: CalendarTrip, segments: CalendarSegment[]): 
 	parts.push(`X-WR-TIMEZONE:UTC`);
 
 	const tripEvent = buildTripEvent(trip, stamp);
-	if (tripEvent) parts.push(tripEvent);
+	if (tripEvent) parts.push(...tripEvent);
 
 	segments.forEach((segment, index) => {
 		const event = buildEvent(trip, segment, index, stamp);
-		if (event) parts.push(event);
+		if (event) parts.push(...event);
 	});
 
 	parts.push('END:VCALENDAR');
@@ -203,11 +220,11 @@ export function buildAggregateCalendar(
 
 	for (const { trip, segments } of trips) {
 		const tripEvent = buildTripEvent(trip, stamp);
-		if (tripEvent) parts.push(tripEvent);
+		if (tripEvent) parts.push(...tripEvent);
 
 		segments.forEach((segment, index) => {
 			const event = buildEvent(trip, segment, index, stamp);
-			if (event) parts.push(event);
+			if (event) parts.push(...event);
 		});
 	}
 

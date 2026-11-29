@@ -88,3 +88,9 @@ export function _regenerateUserCalendarToken(userId: number, expiresAt?: unknown
 	});
 	return token;
 }
+
+export function _revokeUserCalendarToken(userId: number) {
+	requireOwnedUser(userId);
+	usersRepo.updateUser(userId, { calendar_token: null, calendar_token_expires_at: null });
+	logAudit(userId, 'calendar_token_revoke', 'user', userId);
+}

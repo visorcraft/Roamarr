@@ -343,17 +343,20 @@ export async function deliver(userId: number, msg: NotificationMessage) {
 export async function sendMail(
 	to: string,
 	msg: NotificationMessage,
-	userId?: number
+	userId?: number,
+	options?: { headers?: Record<string, string> }
 ): Promise<boolean> {
 	const resolved = resolveSmtpTransport(userId);
 	if (!resolved) return false;
+	const headers = options?.headers && Object.keys(options.headers).length > 0 ? options.headers : undefined;
 	await withDeadline(
 		resolved.transport.sendMail({
 			from: resolved.from,
 			to,
 			subject: msg.title,
 			text: msg.body + (msg.link ? `\n\n${msg.linkLabel ? `${msg.linkLabel}: ` : ''}${msg.link}` : ''),
-			html: mailHtml(msg)
+			html: mailHtml(msg),
+			...(headers ? { headers } : {})
 		}),
 		SMTP_SEND_DEADLINE_MS,
 		'SMTP send'

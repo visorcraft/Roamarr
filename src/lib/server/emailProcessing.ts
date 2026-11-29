@@ -421,6 +421,177 @@ export function buildEmailIngestionReply(
 	};
 }
 
+const AUTOMATED_LOCAL_PARTS = new Set(['mailer-daemon', 'postmaster', 'no-reply', 'noreply']);
+const BLOCKED_PRECEDENCE = new Set(['bulk', 'junk', 'list', 'auto_reply', 'auto-reply']);
+
+export interface EmailReplyContext {
+	imapUsername?: string | null;
+	smtpFrom?: string | null;
+	globalImapUsername?: string | null;
+	globalSmtpFrom?: string | null;
+	inboxKind?: 'user' | 'global';
+	userEmail?: string | null;
+	/** True when no trip was imported (`ignored` or `failed`). */
+	isIgnored?: boolean;
+}
+
+function rawHeaderField(line: string): string {
+	const index = line.indexOf(':');
+	return (index < 0 ? line : line.slice(index + 1)).trim();
+}
+
+function headerMapValue(mail: ParsedMail, name: string): unknown {
+	if (!mail.headers) return undefined;
+	for (const [key, value] of mail.headers) {
+		if (key.toLowerCase() === name) return value;
+	}
+	return undefined;
+}
+
+function hasHeader(mail: ParsedMail, name: string): boolean {
+	if (mail.headers?.has(name) || headerMapValue(mail, name) !== undefined) return true;
+	return mail.headerLines?.some((header) => header.key.toLowerCase() === name) ?? false;
+}
+
+function headerTextValues(value: unknown): string[] {
+	if (typeof value === 'string') return [value];
+	if (Array.isArray(value)) return value.flatMap(headerTextValues);
+	if (!value || typeof value !== 'object' || value instanceof Date) return [];
+	const record = value as { value?: unknown; text?: unknown };
+	if ('params' in record && typeof record.value === 'string') return [record.value];
+	if (typeof record.text === 'string') return [record.text];
+	if (typeof record.value === 'string') return [record.value];
+	return [];
+}
+
+function headerTexts(mail: ParsedMail, name: string): string[] {
+	const lines = (mail.headerLines ?? [])
+		.filter((header) => header.key.toLowerCase() === name)
+		.map((header) => rawHeaderField(header.line));
+	return [...headerTextValues(headerMapValue(mail, name)), ...lines];
+}
+
+function autoSubmittedBlocks(mail: ParsedMail): boolean {
+	if (!hasHeader(mail, 'auto-submitted')) return false;
+	const texts = headerTexts(mail, 'auto-submitted');
+	if (texts.length === 0) return true;
+	return texts.some((text) => text.split(';')[0]?.trim().toLowerCase() !== 'no');
+}
+
+function precedenceBlocks(mail: ParsedMail): boolean {
+	return headerTexts(mail, 'precedence').some((value) =>
+		value.toLowerCase().split(/[\s,;]+/).filter(Boolean).some((token) => BLOCKED_PRECEDENCE.has(token))
+	);
+}
+
+function listHasIdKey(value: unknown): boolean {
+	if (!value || typeof value !== 'object') return false;
+	if (Array.isArray(value)) return value.some(listHasIdKey);
+	return Object.prototype.hasOwnProperty.call(value, 'id');
+}
+
+// mailparser folds List-Id into headers.get('list').id and leaves list-id unset.
+function hasListId(mail: ParsedMail): boolean {
+	if (mail.headers?.has('list-id') || headerMapValue(mail, 'list-id') !== undefined) return true;
+	if (listHasIdKey(mail.headers?.get('list') ?? headerMapValue(mail, 'list'))) return true;
+	return mail.headerLines?.some((header) => header.key.toLowerCase() === 'list-id') ?? false;
+}
+
+function addressesAllEmpty(value: unknown[]): boolean {
+	return value.every((entry) => {
+		if (!entry || typeof entry !== 'object') return true;
+		const address = (entry as { address?: unknown }).address;
+		return typeof address !== 'string' || address.trim() === '';
+	});
+}
+
+function isEmptyReturnPath(value: unknown): boolean {
+	if (typeof value === 'string') {
+		const trimmed = value.trim();
+		return trimmed === '' || trimmed === '<>';
+	}
+	if (Array.isArray(value)) return value.length === 0 || value.every(isEmptyReturnPath);
+	if (!value || typeof value !== 'object' || value instanceof Date) return false;
+	const record = value as { text?: unknown; value?: unknown };
+	if (typeof record.text === 'string') {
+		const trimmed = record.text.trim();
+		if (trimmed === '' || trimmed === '<>') return true;
+	}
+	if (Array.isArray(record.value) && addressesAllEmpty(record.value)) return true;
+	if (typeof record.value === 'string') {
+		const trimmed = record.value.trim();
+		return trimmed === '' || trimmed === '<>';
+	}
+	return false;
+}
+
+// mailparser parses Return-Path: <> as an AddressObject with empty text and address, not '<>'.
+function returnPathBlocks(mail: ParsedMail): boolean {
+	const mapped = headerMapValue(mail, 'return-path');
+	if (mapped !== undefined && isEmptyReturnPath(mapped)) return true;
+	return (mail.headerLines ?? []).some((header) => {
+		if (header.key.toLowerCase() !== 'return-path') return false;
+		const value = rawHeaderField(header.line);
+		return value === '' || value === '<>';
+	});
+}
+
+function senderAddress(mail: ParsedMail): string | null {
+	const address = mail.from?.value?.[0]?.address;
+	if (typeof address !== 'string' || address.trim() === '') return null;
+	return address;
+}
+
+function isAutomatedSender(address: string): boolean {
+	const local = normalizeEmail(address).split('@')[0] ?? '';
+	return AUTOMATED_LOCAL_PARTS.has(local.split('+')[0] ?? '');
+}
+
+function isSelfAddress(address: string, context?: EmailReplyContext): boolean {
+	const sender = normalizeEmail(address);
+	const candidates = [context?.imapUsername, context?.smtpFrom, context?.globalImapUsername, context?.globalSmtpFrom];
+	return candidates.some((candidate) => typeof candidate === 'string' && candidate.trim() !== '' && normalizeEmail(candidate) === sender);
+}
+
+function externalIgnoredOnUserInbox(address: string, context?: EmailReplyContext): boolean {
+	if (context?.inboxKind !== 'user' || context.isIgnored !== true) return false;
+	const userEmail = context.userEmail;
+	if (typeof userEmail !== 'string' || userEmail.trim() === '') return true;
+	return normalizeEmail(address) !== normalizeEmail(userEmail);
+}
+
+export function shouldReplyToSender(mail: ParsedMail, context?: EmailReplyContext): boolean {
+	const sender = senderAddress(mail);
+	if (!sender) return false;
+	if (autoSubmittedBlocks(mail)) return false;
+	if (precedenceBlocks(mail)) return false;
+	if (hasListId(mail)) return false;
+	if (hasHeader(mail, 'x-auto-response-suppress')) return false;
+	if (returnPathBlocks(mail)) return false;
+	if (isAutomatedSender(sender)) return false;
+	if (isSelfAddress(sender, context)) return false;
+	if (externalIgnoredOnUserInbox(sender, context)) return false;
+	return true;
+}
+
+function replyGuardContext(
+	userId: number,
+	row: ConfigRow | null,
+	inboxKind: 'user' | 'global',
+	isIgnored: boolean
+): EmailReplyContext {
+	const settings = getSettings();
+	return {
+		imapUsername: row?.imap_username,
+		smtpFrom: row?.smtp_from,
+		globalImapUsername: settings.globalImapUsername,
+		globalSmtpFrom: settings.smtpFrom,
+		inboxKind,
+		userEmail: usersRepo.getUserById(userId)?.email ?? null,
+		isIgnored
+	};
+}
+
 async function replyToSender(
 	userId: number,
 	to: string | undefined,
@@ -428,23 +599,34 @@ async function replyToSender(
 	failed = false
 ) {
 	if (!to) return;
-	try { await sendMail(to, buildEmailIngestionReply(result, failed), userId); }
-	catch (error) { console.error('[email-processing] reply', error); }
+	try {
+		await sendMail(to, buildEmailIngestionReply(result, failed), userId, { headers: { 'Auto-Submitted': 'auto-replied' } });
+	} catch (error) { console.error('[email-processing] reply', error); }
 }
 
-async function processInboxMessage(userId: number, row: ConfigRow | null, mail: ParsedMail, messageId: string): Promise<boolean> {
+export async function processInboxMessage(
+	userId: number,
+	row: ConfigRow | null,
+	mail: ParsedMail,
+	messageId: string,
+	inboxKind: 'user' | 'global'
+): Promise<boolean> {
 	try {
 		const parsed = await parseForUser(row, mail.subject ?? '', mail.text ?? '');
 		const result = ingestParsedEmail(userId, parsed);
 		kit.insertInto(emailIngestions).values({ user_id: BigInt(userId), message_id: messageId, subject: mail.subject ?? null,
 			status: result ? 'imported' : 'ignored', trip_id: result ? BigInt(result.tripId) : null, error: null } as Insert<typeof emailIngestions>).executeSync();
-		await replyToSender(userId, mail.from?.value[0]?.address, result);
+		if (shouldReplyToSender(mail, replyGuardContext(userId, row, inboxKind, result == null))) {
+			await replyToSender(userId, mail.from?.value[0]?.address, result);
+		}
 		return !!result;
 	} catch (error) {
 		const detail = error instanceof Error ? error.message.slice(0, 500) : 'Email processing failed';
 		kit.insertInto(emailIngestions).values({ user_id: BigInt(userId), message_id: messageId, subject: mail.subject ?? null,
 			status: 'failed', trip_id: null, error: detail } as Insert<typeof emailIngestions>).executeSync();
-		await replyToSender(userId, mail.from?.value[0]?.address, null, true);
+		if (shouldReplyToSender(mail, replyGuardContext(userId, row, inboxKind, true))) {
+			await replyToSender(userId, mail.from?.value[0]?.address, null, true);
+		}
 		return false;
 	}
 }
@@ -469,7 +651,7 @@ export async function pollUserInbox(userId: number): Promise<{ processed: number
 					const mail = await simpleParser(message.source);
 					const messageId = mail.messageId || createHash('sha256').update(message.source).digest('hex');
 					if (!alreadyProcessed(userId, messageId)) {
-						if (await processInboxMessage(userId, row, mail, messageId)) imported++;
+						if (await processInboxMessage(userId, row, mail, messageId, 'user')) imported++;
 						processed++;
 					}
 					await client.messageFlagsAdd(uid, ['\\Seen'], { uid: true });
@@ -512,7 +694,7 @@ export async function pollGlobalInbox(): Promise<{ processed: number; imported: 
 						const userId = Number(user.id);
 						const messageId = mail.messageId || createHash('sha256').update(message.source).digest('hex');
 						if (!alreadyProcessed(userId, messageId)) {
-							if (await processInboxMessage(userId, getRow(userId), mail, messageId)) imported++;
+							if (await processInboxMessage(userId, getRow(userId), mail, messageId, 'global')) imported++;
 							processed++;
 						}
 					}

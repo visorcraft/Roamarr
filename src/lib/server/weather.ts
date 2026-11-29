@@ -1,5 +1,13 @@
 import { DateTime } from 'luxon';
-import { eq as kitEq, and as kitAnd, gte as kitGte, lte as kitLte } from '@visorcraft/mongreldb-kit';
+import {
+	eq as kitEq,
+	and as kitAnd,
+	or as kitOr,
+	gte as kitGte,
+	lte as kitLte,
+	lt as kitLt,
+	isNotNull as kitIsNotNull
+} from '@visorcraft/mongreldb-kit';
 import { kit } from './db';
 import { weatherCache, trips, segments } from './db/mongrelSchema';
 import { getUserById } from './repositories/usersRepo';
@@ -83,7 +91,6 @@ export async function fetchForecast(lat: number, lng: number): Promise<OpenMeteo
 			'wind_speed_10m_max',
 			'weather_code'
 		].join(','),
-		hourly: 'temperature_2m,weather_code',
 		temperature_unit: 'celsius',
 		forecast_days: String(FORECAST_DAYS),
 		timezone: 'auto'
@@ -180,26 +187,65 @@ function singleDayPayload(daily: OpenMeteoDaily, i: number): string {
 }
 
 /**
- * Prefetch and cache forecasts for trips starting within the forecast horizon.
- * Each unique destination coordinate is fetched once; failures for one location
- * do not block other locations and are logged without throwing.
+ * True when a trip's dates overlap [todayIso, horizonEndIso].
+ * Upcoming trips may omit an end date. An in-progress trip must have started
+ * before today and carry an explicit, parseable end date on or after today.
+ * A past trip with no end date is not active.
+ */
+function tripOverlapsForecastHorizon(
+	start: string | null,
+	end: string | null,
+	todayIso: string,
+	horizonEndIso: string
+): boolean {
+	if (!start) return false;
+	const startIso = DateTime.fromISO(start).toISODate();
+	if (!startIso) return false;
+	if (startIso >= todayIso && startIso <= horizonEndIso) return true;
+	if (startIso >= todayIso || end == null) return false;
+	const endIso = DateTime.fromISO(end).toISODate();
+	return endIso != null && endIso >= todayIso;
+}
+
+/**
+ * Prefetch and cache forecasts for trips whose dates overlap the forecast
+ * horizon: upcoming trips that start within it, and in-progress trips that
+ * already started and still have an end date on or after today. Each unique
+ * destination coordinate is fetched once; failures for one location do not
+ * block other locations and are logged without throwing.
  */
 export async function refreshWeatherCache(now: Date = new Date()): Promise<{ refreshed: number }> {
 	const today = DateTime.fromJSDate(now).startOf('day');
 	const horizonEnd = today.plus({ days: FORECAST_DAYS - 1 });
+	const todayIso = today.toISODate()!;
+	const horizonEndIso = horizonEnd.toISODate()!;
 
-	const upcoming = kit
+	const candidates = kit
 		.selectFrom(trips)
 		.where(
-			kitAnd(
-				kitGte(trips.start_date, today.toISODate()!),
-				kitLte(trips.start_date, horizonEnd.toISODate()!)
+			kitOr(
+				kitAnd(kitGte(trips.start_date, todayIso), kitLte(trips.start_date, horizonEndIso)),
+				kitAnd(
+					kitLt(trips.start_date, todayIso),
+					kitIsNotNull(trips.end_date),
+					kitGte(trips.end_date, todayIso)
+				)
 			)
 		)
 		.executeSync();
 
 	const seen = new Set<string>();
-	for (const row of upcoming) {
+	for (const row of candidates) {
+		if (
+			!tripOverlapsForecastHorizon(
+				(row.start_date as string) || null,
+				(row.end_date as string) || null,
+				todayIso,
+				horizonEndIso
+			)
+		) {
+			continue;
+		}
 		const lat = row.destination_city_lat;
 		const lng = row.destination_city_lng;
 		if (lat == null || lng == null) continue;
@@ -250,25 +296,43 @@ interface OpenMeteoArchiveResponse {
 }
 
 /**
- * Fetch the Open-Meteo archive for the CLIMATE_YEARS-year window ending one
- * year before `date` and average the samples matching the target month-day.
- * Keyless like the forecast API; used for trip days beyond the forecast
- * horizon, where the result is a climatological "typical" day, not a forecast.
+ * Fetch one Open-Meteo archive window covering every valid target date and
+ * average the samples for each target month-day. The window runs from
+ * CLIMATE_YEARS before the earliest date through one year before the latest,
+ * which is the same window a single date used. Keyless like the forecast API;
+ * used for trip days beyond the forecast horizon, where the result is a
+ * climatological "typical" day, not a forecast.
  */
-export async function fetchClimateAverage(
+export async function fetchClimateRange(
 	lat: number,
 	lng: number,
-	date: string
-): Promise<{ tempMin: number; tempMax: number } | null> {
-	const target = DateTime.fromISO(date);
-	if (!target.isValid) return null;
-	const monthDay = target.toFormat('MM-dd');
+	dates: string[]
+): Promise<Map<string, { tempMin: number; tempMax: number }>> {
+	const targets = new Map<string, DateTime>();
+	for (const date of dates) {
+		if (targets.has(date)) continue;
+		const parsed = DateTime.fromISO(date);
+		if (!parsed.isValid) continue;
+		targets.set(date, parsed);
+	}
+	if (targets.size === 0) return new Map();
+
+	let minTarget: DateTime | null = null;
+	let maxTarget: DateTime | null = null;
+	const byMonthDay = new Map<string, { highs: number[]; lows: number[] }>();
+	for (const target of targets.values()) {
+		if (minTarget == null || target < minTarget) minTarget = target;
+		if (maxTarget == null || target > maxTarget) maxTarget = target;
+		const monthDay = target.toFormat('MM-dd');
+		if (!byMonthDay.has(monthDay)) byMonthDay.set(monthDay, { highs: [], lows: [] });
+	}
+
 	const params = new URLSearchParams({
 		latitude: String(lat),
 		longitude: String(lng),
-		start_date: target.minus({ years: CLIMATE_YEARS }).toISODate()!,
-		end_date: target.minus({ years: 1 }).toISODate()!,
-		daily: ['temperature_2m_max', 'temperature_2m_min'].join(','),
+		start_date: minTarget!.minus({ years: CLIMATE_YEARS }).toISODate()!,
+		end_date: maxTarget!.minus({ years: 1 }).toISODate()!,
+		daily: 'temperature_2m_max,temperature_2m_min',
 		temperature_unit: 'celsius',
 		timezone: 'auto'
 	});
@@ -278,19 +342,35 @@ export async function fetchClimateAverage(
 	if (!res.ok) throw new Error(`Open-Meteo archive returned ${res.status}`);
 	const body = (await res.json()) as OpenMeteoArchiveResponse;
 	const daily = body.daily;
-	if (!daily) return null;
-	const highs: number[] = [];
-	const lows: number[] = [];
+	const result = new Map<string, { tempMin: number; tempMax: number }>();
+	if (!daily) return result;
+
 	for (let i = 0; i < daily.time.length; i++) {
-		if (daily.time[i].slice(5) !== monthDay) continue;
+		const bucket = byMonthDay.get(daily.time[i].slice(5));
+		if (!bucket) continue;
 		const hi = daily.temperature_2m_max[i];
 		const lo = daily.temperature_2m_min[i];
-		if (hi != null) highs.push(hi);
-		if (lo != null) lows.push(lo);
+		if (hi != null) bucket.highs.push(hi);
+		if (lo != null) bucket.lows.push(lo);
 	}
-	if (highs.length === 0 || lows.length === 0) return null;
+
 	const avg = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
-	return { tempMin: avg(lows), tempMax: avg(highs) };
+	for (const [date, target] of targets) {
+		const bucket = byMonthDay.get(target.toFormat('MM-dd'));
+		if (!bucket || bucket.highs.length === 0 || bucket.lows.length === 0) continue;
+		result.set(date, { tempMin: avg(bucket.lows), tempMax: avg(bucket.highs) });
+	}
+	return result;
+}
+
+/** Average archive samples for one date. Same window as `fetchClimateRange` of that date alone. */
+export async function fetchClimateAverage(
+	lat: number,
+	lng: number,
+	date: string
+): Promise<{ tempMin: number; tempMax: number } | null> {
+	const averages = await fetchClimateRange(lat, lng, [date]);
+	return averages.get(date) ?? null;
 }
 
 function climateCacheKey(lat: number, lng: number): string {
@@ -444,13 +524,16 @@ function loadSegmentLocations(tripId: number): SegmentLocation[] {
 	}));
 }
 
-// A day resolves to the closed segment containing it, else to the open-ended
-// segment with the latest start on or before the day, else null so the caller
-// falls back to the trip destination. Malformed instants are skipped.
+// A day resolves to a closed segment whose range overlaps that calendar day,
+// else to the open-ended segment with the latest start on or before the end of
+// the day, else null so the caller falls back to the trip destination.
+// Comparison is by calendar day, so a segment that starts later the same day
+// still matches that day. Malformed instants are skipped.
 function findSegmentForDate(segments: SegmentLocation[], dateStr: string): SegmentLocation | null {
 	const targetDateTime = DateTime.fromISO(dateStr);
 	if (!targetDateTime.isValid) return null;
-	const target = targetDateTime.toMillis();
+	const targetDayStart = targetDateTime.startOf('day').toMillis();
+	const targetDayEnd = targetDateTime.endOf('day').toMillis();
 	let best: SegmentLocation | null = null;
 	let bestStart = -Infinity;
 	for (const s of segments) {
@@ -459,14 +542,14 @@ function findSegmentForDate(segments: SegmentLocation[], dateStr: string): Segme
 		const startDateTime = DateTime.fromISO(s.startAt);
 		if (!startDateTime.isValid) continue;
 		const start = startDateTime.toMillis();
-		let end: number | null = null;
 		if (s.endAt) {
 			const endDateTime = DateTime.fromISO(s.endAt);
 			if (!endDateTime.isValid) continue;
-			end = endDateTime.toMillis();
+			const end = endDateTime.toMillis();
+			if (start <= targetDayEnd && end >= targetDayStart) return s;
+			continue;
 		}
-		if (end != null && target >= start && target <= end) return s;
-		if (end == null && target >= start && start > bestStart) {
+		if (start <= targetDayEnd && start > bestStart) {
 			best = s;
 			bestStart = start;
 		}
@@ -493,6 +576,69 @@ function buildAdvisory(days: DayForecast[], units: WeatherUnits): string | null 
 	return warnings.length > 0 ? warnings.join('; ') : null;
 }
 
+interface PlannedWeatherDay {
+	dateStr: string;
+	isClimate: boolean;
+	lat: number | null;
+	lng: number | null;
+	label: string;
+	climateTemps?: { tempMin: number; tempMax: number } | null;
+	climateDegraded?: boolean;
+}
+
+// One archive request per rounded location for the climate days that are not
+// already fresh in the cache. A failed location falls back to any stale row
+// for each of its dates.
+async function resolveClimateDays(planned: PlannedWeatherDay[]): Promise<void> {
+	const misses = new Map<string, { lat: number; lng: number; days: PlannedWeatherDay[] }>();
+	for (const day of planned) {
+		if (!day.isClimate || day.lat == null || day.lng == null) continue;
+		const key = climateCacheKey(day.lat, day.lng);
+		const fresh = getFreshPayload(key, day.dateStr, CLIMATE_CACHE_TTL_MS);
+		if (fresh?.daily) {
+			day.climateTemps = {
+				tempMin: fresh.daily.temperature_2m_min[0],
+				tempMax: fresh.daily.temperature_2m_max[0]
+			};
+			day.climateDegraded = false;
+			continue;
+		}
+		const group = misses.get(key);
+		if (group) group.days.push(day);
+		else misses.set(key, { lat: day.lat, lng: day.lng, days: [day] });
+	}
+
+	for (const [key, group] of misses) {
+		try {
+			const fetched = await fetchClimateRange(
+				group.lat,
+				group.lng,
+				group.days.map((day) => day.dateStr)
+			);
+			for (const day of group.days) {
+				const temps = fetched.get(day.dateStr) ?? null;
+				if (temps) upsertCache(key, day.dateStr, climatePayload(day.dateStr, temps));
+				day.climateTemps = temps;
+				day.climateDegraded = false;
+			}
+		} catch {
+			for (const day of group.days) {
+				const stale = getStalePayload(key, day.dateStr);
+				if (stale?.daily) {
+					day.climateTemps = {
+						tempMin: stale.daily.temperature_2m_min[0],
+						tempMax: stale.daily.temperature_2m_max[0]
+					};
+					day.climateDegraded = true;
+				} else {
+					day.climateTemps = null;
+					day.climateDegraded = false;
+				}
+			}
+		}
+	}
+}
+
 export async function tripWeatherOverview(
 	tripId: number,
 	userId: number
@@ -509,14 +655,19 @@ export async function tripWeatherOverview(
 	loadTripFor(userId, tripId);
 
 	const trip = loadTripRow(tripId);
-	if (!trip || trip.destinationCityLat == null || trip.destinationCityLng == null) return null;
-	if (!trip.startDate) return null;
+	if (!trip || !trip.startDate) return null;
+	const segs = loadSegmentLocations(tripId);
+	if (
+		(trip.destinationCityLat == null || trip.destinationCityLng == null) &&
+		!segs.some((s) => s.lat != null && s.lng != null)
+	) {
+		return null;
+	}
 
 	const units = unitsForUser(getUserById(userId)?.temperature_unit);
 	const tempUnit = units === 'imperial' ? '°F' : '°C';
 	const windUnit = units === 'imperial' ? 'mph' : 'km/h';
 
-	const segs = loadSegmentLocations(tripId);
 	const today = DateTime.now().startOf('day');
 	const maxDate = today.plus({ days: FORECAST_DAYS - 1 });
 	// Days past the forecast horizon fall back to typical (climatological)
@@ -546,41 +697,65 @@ export async function tripWeatherOverview(
 			degraded: false
 		};
 
-	const days: DayForecast[] = [];
-	let anyDegraded = false;
+	const planned: PlannedWeatherDay[] = [];
 	while (cursor <= lastDay) {
 		const dateStr = cursor.toISODate()!;
 		const seg = findSegmentForDate(segs, dateStr);
-		const lat = seg?.lat ?? trip.destinationCityLat;
-		const lng = seg?.lng ?? trip.destinationCityLng;
-		const label = seg?.cityName ?? trip.destinationCityName ?? '';
+		planned.push({
+			dateStr,
+			isClimate: cursor > maxDate,
+			lat: seg?.lat ?? trip.destinationCityLat,
+			lng: seg?.lng ?? trip.destinationCityLng,
+			label: seg?.cityName ?? trip.destinationCityName ?? ''
+		});
+		cursor = cursor.plus({ days: 1 });
+	}
 
-		if (cursor > maxDate) {
-			// Beyond the forecast horizon: climatological average, labeled
-			// "typical" so it is never mistaken for a live forecast.
-			const climate = await getCachedClimate(lat, lng, dateStr);
-			if (climate?.degraded) anyDegraded = true;
+	await resolveClimateDays(planned);
+
+	const days: DayForecast[] = [];
+	let anyDegraded = false;
+	for (const day of planned) {
+		if (day.lat == null || day.lng == null) {
 			days.push({
-				date: dateStr,
-				locationLabel: label,
-				tempMin: climate?.tempMin ?? null,
-				tempMax: climate?.tempMax ?? null,
+				date: day.dateStr,
+				locationLabel: day.label,
+				tempMin: null,
+				tempMax: null,
 				precipProb: null,
 				windMax: null,
 				code: null,
-				summary: climate?.summary ?? 'Unavailable',
-				degraded: climate?.degraded,
-				typical: true
+				summary: 'Unavailable',
+				...(day.isClimate ? { typical: true } : {})
 			});
-			cursor = cursor.plus({ days: 1 });
 			continue;
 		}
 
-		const forecast = await getCachedForecast(lat, lng, dateStr);
+		if (day.isClimate) {
+			// Beyond the forecast horizon: climatological average, labeled
+			// "typical" so it is never mistaken for a live forecast.
+			if (day.climateDegraded) anyDegraded = true;
+			const temps = day.climateTemps ?? null;
+			days.push({
+				date: day.dateStr,
+				locationLabel: day.label,
+				tempMin: temps?.tempMin ?? null,
+				tempMax: temps?.tempMax ?? null,
+				precipProb: null,
+				windMax: null,
+				code: null,
+				summary: temps ? 'Typical' : 'Unavailable',
+				...(temps || day.climateDegraded ? { degraded: day.climateDegraded === true } : {}),
+				typical: true
+			});
+			continue;
+		}
+
+		const forecast = await getCachedForecast(day.lat, day.lng, day.dateStr);
 		if (forecast?.degraded) anyDegraded = true;
 		days.push({
-			date: dateStr,
-			locationLabel: label,
+			date: day.dateStr,
+			locationLabel: day.label,
 			tempMin: forecast?.tempMin ?? null,
 			tempMax: forecast?.tempMax ?? null,
 			precipProb: forecast?.precipProb ?? null,
@@ -589,7 +764,6 @@ export async function tripWeatherOverview(
 			summary: forecast?.summary ?? 'Unavailable',
 			degraded: forecast?.degraded
 		});
-		cursor = cursor.plus({ days: 1 });
 	}
 
 	const available = days.filter((d) => d.code != null || (d.typical && d.tempMax != null));

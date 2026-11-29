@@ -12,7 +12,8 @@ vi.mock('$lib/server/db', async () => {
 const fetchMock = vi.hoisted(() => vi.fn());
 vi.stubGlobal('fetch', fetchMock);
 
-import { weatherCache, users } from './db/mongrelSchema';
+import { render } from 'svelte/server';
+import { weatherCache, users, trips, segments } from './db/mongrelSchema';
 import {
 	locationKey,
 	fetchForecast,
@@ -20,11 +21,13 @@ import {
 	getCachedForecast,
 	getCachedClimate,
 	tripWeatherOverview,
+	refreshWeatherCache,
 	purgeExpiredWeatherCache,
 	unitsForUser,
 	CACHE_TTL_MS,
 	CLIMATE_CACHE_TTL_MS
 } from './weather';
+import TripWeather from '../../routes/trips/[id]/TripWeather.svelte';
 import { checkRateLimit, resetRateLimit } from './rateLimit';
 import { weatherCodeSummary, weatherIconForCode } from '$lib/weatherCodes';
 import { makeTrip, makeSegment, makeUser } from '../../../tests/helpers';
@@ -40,6 +43,24 @@ function mockForecastResponse(dates: string[]): unknown {
 			wind_speed_10m_max: dates.map(() => 15),
 			weather_code: dates.map(() => 1)
 		}
+	};
+}
+
+function mockArchiveResponse(dates: string[], high = 25, low = 15) {
+	const times: string[] = [];
+	for (const date of dates) {
+		const day = DateTime.fromISO(date);
+		for (let y = 1; y <= 5; y++) times.push(day.minus({ years: y }).toISODate()!);
+	}
+	return {
+		ok: true,
+		json: async () => ({
+			daily: {
+				time: times,
+				temperature_2m_max: times.map(() => high),
+				temperature_2m_min: times.map(() => low)
+			}
+		})
 	};
 }
 
@@ -74,7 +95,7 @@ describe('weather', () => {
 		expect(locationKey(-33.8688, 151.2093)).toBe('-33.87|151.21');
 	});
 
-	test('fetchForecast URL includes daily, hourly, temperature_unit, and forecast_days', async () => {
+	test('fetchForecast URL includes daily, temperature_unit, and forecast_days', async () => {
 		fetchMock.mockResolvedValue({
 			ok: true,
 			json: async () => mockForecastResponse(['2026-01-01'])
@@ -82,7 +103,7 @@ describe('weather', () => {
 		await fetchForecast(48.86, 2.35);
 		const url = new URL(fetchMock.mock.calls[0][0]);
 		expect(url.searchParams.get('daily')).toContain('temperature_2m_max');
-		expect(url.searchParams.get('hourly')).toBe('temperature_2m,weather_code');
+		expect(url.searchParams.has('hourly')).toBe(false);
 		expect(url.searchParams.get('temperature_unit')).toBe('celsius');
 		expect(url.searchParams.get('forecast_days')).toBe('14');
 		expect(url.searchParams.get('timezone')).toBe('auto');
@@ -829,5 +850,412 @@ describe('weather', () => {
 			.map((r) => r.for_date)
 			.sort();
 		expect(remaining).toEqual([todayIso, tomorrowIso]);
+	});
+
+	test('tripWeatherOverview batches a one-city climate trip into one archive request', async () => {
+		const u = makeUser(ctx.kit);
+		const start = DateTime.now().startOf('day').plus({ days: 14 });
+		const dates = Array.from({ length: 14 }, (_, i) => start.plus({ days: i }).toISODate()!);
+		fetchMock.mockImplementation(async (url: string) =>
+			String(url).includes('archive')
+				? mockArchiveResponse(dates)
+				: { ok: true, json: async () => mockForecastResponse([]) }
+		);
+		const t = makeTrip(ctx.kit, u.id, {
+			destinationCityLat: 48.86,
+			destinationCityLng: 2.35,
+			destinationCityName: 'Paris',
+			startDate: dates[0],
+			endDate: dates[13],
+			status: 'booked'
+		});
+		const w = await tripWeatherOverview(t.id, u.id);
+		expect(w).not.toBeNull();
+		expect(w!.days).toHaveLength(14);
+		expect(w!.days.every((d) => d.typical && d.tempMax === 25 && d.tempMin === 15)).toBe(true);
+		const calls = fetchMock.mock.calls.filter(([url]) => String(url).includes('archive-api.open-meteo.com'));
+		expect(calls).toHaveLength(1);
+		const params = new URL(String(calls[0][0])).searchParams;
+		expect(params.get('start_date')).toBe(start.minus({ years: 5 }).toISODate());
+		expect(params.get('end_date')).toBe(start.plus({ days: 13 }).minus({ years: 1 }).toISODate());
+		const cached = ctx.kit.selectFrom(weatherCache).executeSync();
+		expect(cached).toHaveLength(14);
+		expect(cached.every((row) => String(row.location_key).endsWith('|climate'))).toBe(true);
+		expect(cached.map((row) => row.for_date).sort()).toEqual([...dates].sort());
+
+		fetchMock.mockClear();
+		const again = await tripWeatherOverview(t.id, u.id);
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(again!.days.map((d) => d.tempMax)).toEqual(w!.days.map((d) => d.tempMax));
+	});
+
+	test('tripWeatherOverview makes one archive request per climate location', async () => {
+		const u = makeUser(ctx.kit);
+		const start = DateTime.now().startOf('day').plus({ days: 14 });
+		const dates = Array.from({ length: 14 }, (_, i) => start.plus({ days: i }).toISODate()!);
+		fetchMock.mockImplementation(async (url: string) =>
+			String(url).includes('archive')
+				? mockArchiveResponse(dates)
+				: { ok: true, json: async () => mockForecastResponse([]) }
+		);
+		const t = makeTrip(ctx.kit, u.id, {
+			destinationCityLat: 48.86,
+			destinationCityLng: 2.35,
+			destinationCityName: 'Paris',
+			startDate: dates[0],
+			endDate: dates[13],
+			status: 'booked'
+		});
+		makeSegment(ctx.kit, t.id, {
+			cityLat: 41.9,
+			cityLng: 12.5,
+			cityName: 'Rome',
+			startAt: DateTime.fromISO(dates[0]).startOf('day').toUTC().toISO()!
+		});
+		makeSegment(ctx.kit, t.id, {
+			cityLat: 40.71,
+			cityLng: -74.01,
+			cityName: 'New York',
+			startAt: DateTime.fromISO(dates[7]).startOf('day').toUTC().toISO()!
+		});
+		const w = await tripWeatherOverview(t.id, u.id);
+		expect(w).not.toBeNull();
+		expect(w!.days.map((d) => d.locationLabel)).toEqual([
+			...Array(7).fill('Rome'),
+			...Array(7).fill('New York')
+		]);
+		const calls = fetchMock.mock.calls.filter(([url]) => String(url).includes('archive-api.open-meteo.com'));
+		expect(calls).toHaveLength(2);
+		const byLat = new Map(calls.map(([url]) => {
+			const params = new URL(String(url)).searchParams;
+			return [params.get('latitude'), params] as const;
+		}));
+		expect(byLat.get('41.9')?.get('start_date')).toBe(DateTime.fromISO(dates[0]).minus({ years: 5 }).toISODate());
+		expect(byLat.get('41.9')?.get('end_date')).toBe(DateTime.fromISO(dates[6]).minus({ years: 1 }).toISODate());
+		expect(byLat.get('40.71')?.get('start_date')).toBe(DateTime.fromISO(dates[7]).minus({ years: 5 }).toISODate());
+		expect(byLat.get('40.71')?.get('end_date')).toBe(DateTime.fromISO(dates[13]).minus({ years: 1 }).toISODate());
+		const keys = new Set(ctx.kit.selectFrom(weatherCache).executeSync().map((row) => row.location_key));
+		expect(keys).toEqual(
+			new Set([`${locationKey(41.9, 12.5)}|climate`, `${locationKey(40.71, -74.01)}|climate`])
+		);
+	});
+
+	test('batched climate failure falls back to stale cache per date', async () => {
+		const u = makeUser(ctx.kit);
+		const start = DateTime.now().startOf('day').plus({ days: 20 });
+		const dates = [0, 1, 2].map((d) => start.plus({ days: d }).toISODate()!);
+		const key = `${locationKey(48.86, 2.35)}|climate`;
+		const oldFetchedAt = new Date(Date.now() - CLIMATE_CACHE_TTL_MS - 1).toISOString();
+		for (const [i, date] of dates.slice(0, 2).entries()) {
+			ctx.kit.insertInto(weatherCache).values({
+				location_key: key,
+				for_date: date,
+				fetched_at: oldFetchedAt,
+				payload_json: JSON.stringify({
+					daily: {
+						time: [date],
+						temperature_2m_max: [18 + i],
+						temperature_2m_min: [8 + i],
+						precipitation_probability_max: [null],
+						wind_speed_10m_max: [null],
+						weather_code: [null]
+					}
+				})
+			} as any).executeSync();
+		}
+		fetchMock.mockRejectedValue(new Error('network error'));
+		const t = makeTrip(ctx.kit, u.id, {
+			destinationCityLat: 48.86,
+			destinationCityLng: 2.35,
+			startDate: dates[0],
+			endDate: dates[2],
+			status: 'booked'
+		});
+		const w = await tripWeatherOverview(t.id, u.id);
+		expect(w).not.toBeNull();
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(String(fetchMock.mock.calls[0][0])).toContain('archive-api.open-meteo.com');
+		expect(w!.degraded).toBe(true);
+		expect(w!.days[0]).toMatchObject({ tempMax: 18, tempMin: 8, degraded: true, typical: true, summary: 'Typical' });
+		expect(w!.days[1]).toMatchObject({ tempMax: 19, tempMin: 9, degraded: true, typical: true });
+		expect(w!.days[2]).toMatchObject({ tempMax: null, tempMin: null, summary: 'Unavailable', typical: true });
+		expect(w!.days[2].degraded).toBeFalsy();
+	});
+
+	test('tripWeatherOverview matches a segment that starts at 14:00 on the same day', async () => {
+		const u = makeUser(ctx.kit);
+		const day0 = DateTime.now().startOf('day');
+		const day1 = day0.plus({ days: 1 });
+		const dates = [day0.toISODate()!, day1.toISODate()!];
+		fetchMock.mockResolvedValue({
+			ok: true,
+			json: async () => mockForecastResponse(dates)
+		});
+		const tripFields = {
+			destinationCityLat: 48.86,
+			destinationCityLng: 2.35,
+			destinationCityName: 'Paris',
+			startDate: dates[0],
+			endDate: dates[1],
+			status: 'booked'
+		};
+		const closed = makeTrip(ctx.kit, u.id, tripFields);
+		makeSegment(ctx.kit, closed.id, {
+			cityLat: 40.71,
+			cityLng: -74.01,
+			cityName: 'New York',
+			startAt: day0.set({ hour: 14 }).toUTC().toISO()!,
+			endAt: day0.set({ hour: 20 }).toUTC().toISO()!
+		});
+		const closedWeather = await tripWeatherOverview(closed.id, u.id);
+		expect(closedWeather!.days.map((d) => d.locationLabel)).toEqual(['New York', 'Paris']);
+
+		const openEnded = makeTrip(ctx.kit, u.id, tripFields);
+		makeSegment(ctx.kit, openEnded.id, {
+			cityLat: 41.9,
+			cityLng: 12.5,
+			cityName: 'Rome',
+			startAt: day0.set({ hour: 14 }).toUTC().toISO()!
+		});
+		const openWeather = await tripWeatherOverview(openEnded.id, u.id);
+		expect(openWeather!.days.map((d) => d.locationLabel)).toEqual(['Rome', 'Rome']);
+
+		const later = makeTrip(ctx.kit, u.id, tripFields);
+		makeSegment(ctx.kit, later.id, {
+			cityLat: 41.9,
+			cityLng: 12.5,
+			cityName: 'Rome',
+			startAt: day1.set({ hour: 14 }).toUTC().toISO()!
+		});
+		const laterWeather = await tripWeatherOverview(later.id, u.id);
+		expect(laterWeather!.days.map((d) => d.locationLabel)).toEqual(['Paris', 'Rome']);
+	});
+
+	test('refreshWeatherCache refreshes active trips and skips a past trip with no end date', async () => {
+		ctx.kit.deleteFrom(segments).executeSync();
+		ctx.kit.deleteFrom(trips).executeSync();
+		const u = makeUser(ctx.kit);
+		const now = new Date();
+		const today = DateTime.fromJSDate(now).startOf('day');
+		const todayIso = today.toISODate()!;
+		const horizonEndIso = today.plus({ days: 13 }).toISODate()!;
+		makeTrip(ctx.kit, u.id, {
+			destinationCityLat: 48.86,
+			destinationCityLng: 2.35,
+			startDate: today.minus({ days: 5 }).toISODate()!,
+			endDate: todayIso
+		});
+		makeTrip(ctx.kit, u.id, {
+			destinationCityLat: 40.71,
+			destinationCityLng: -74.01,
+			startDate: horizonEndIso,
+			endDate: null
+		});
+		makeTrip(ctx.kit, u.id, {
+			destinationCityLat: 40.71,
+			destinationCityLng: -74.01,
+			startDate: todayIso,
+			endDate: null
+		});
+		makeTrip(ctx.kit, u.id, {
+			destinationCityLat: 35.68,
+			destinationCityLng: 139.69,
+			startDate: '2020-01-01',
+			endDate: null
+		});
+		makeTrip(ctx.kit, u.id, {
+			destinationCityLat: 51.5,
+			destinationCityLng: -0.12,
+			startDate: today.minus({ days: 10 }).toISODate()!,
+			endDate: today.minus({ days: 1 }).toISODate()!
+		});
+		makeTrip(ctx.kit, u.id, {
+			destinationCityLat: 52.52,
+			destinationCityLng: 13.4,
+			startDate: today.plus({ days: 14 }).toISODate()!,
+			endDate: today.plus({ days: 20 }).toISODate()!
+		});
+		makeTrip(ctx.kit, u.id, {
+			destinationCityLat: null,
+			destinationCityLng: null,
+			startDate: todayIso,
+			endDate: todayIso
+		});
+		fetchMock.mockResolvedValue({
+			ok: true,
+			json: async () => mockForecastResponse([todayIso])
+		});
+		const result = await refreshWeatherCache(now);
+		expect(result.refreshed).toBe(2);
+		const lats = fetchMock.mock.calls
+			.map(([url]) => new URL(String(url)).searchParams.get('latitude'))
+			.sort();
+		expect(lats).toEqual(['40.71', '48.86']);
+		expect(fetchMock.mock.calls.every(([url]) => String(url).includes('api.open-meteo.com/v1/forecast'))).toBe(true);
+	});
+
+	test('tripWeatherOverview uses segment coordinates when the trip destination is unset', async () => {
+		const u = makeUser(ctx.kit);
+		const today = DateTime.now().toISODate()!;
+		const tomorrow = DateTime.fromISO(today).plus({ days: 1 }).toISODate()!;
+		fetchMock.mockResolvedValue({
+			ok: true,
+			json: async () => mockForecastResponse([today, tomorrow])
+		});
+		const covered = makeTrip(ctx.kit, u.id, {
+			destinationCityLat: null,
+			destinationCityLng: null,
+			startDate: today,
+			endDate: today,
+			status: 'booked'
+		});
+		makeSegment(ctx.kit, covered.id, {
+			cityLat: 40.71,
+			cityLng: -74.01,
+			cityName: 'New York',
+			startAt: DateTime.fromISO(today).startOf('day').toUTC().toISO()!
+		});
+		const coveredWeather = await tripWeatherOverview(covered.id, u.id);
+		expect(coveredWeather).not.toBeNull();
+		expect(coveredWeather!.days[0].locationLabel).toBe('New York');
+		expect(coveredWeather!.days[0].tempMax).toBe(20);
+		expect(new URL(String(fetchMock.mock.calls[0][0])).searchParams.get('latitude')).toBe('40.71');
+
+		ctx.kit.deleteFrom(weatherCache).executeSync();
+		fetchMock.mockClear();
+		const gapped = makeTrip(ctx.kit, u.id, {
+			destinationCityLat: null,
+			destinationCityLng: null,
+			startDate: today,
+			endDate: tomorrow,
+			status: 'booked'
+		});
+		makeSegment(ctx.kit, gapped.id, {
+			cityLat: 40.71,
+			cityLng: -74.01,
+			cityName: 'New York',
+			startAt: DateTime.fromISO(tomorrow).startOf('day').toUTC().toISO()!
+		});
+		const gappedWeather = await tripWeatherOverview(gapped.id, u.id);
+		expect(gappedWeather).not.toBeNull();
+		expect(gappedWeather!.days[0]).toMatchObject({
+			summary: 'Unavailable',
+			tempMin: null,
+			tempMax: null,
+			precipProb: null,
+			windMax: null,
+			code: null
+		});
+		expect(gappedWeather!.days[0].typical).toBeUndefined();
+		expect(gappedWeather!.days[1].locationLabel).toBe('New York');
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(new URL(String(fetchMock.mock.calls[0][0])).searchParams.get('latitude')).toBe('40.71');
+
+		const neither = makeTrip(ctx.kit, u.id, {
+			destinationCityLat: null,
+			destinationCityLng: null,
+			startDate: today,
+			endDate: today,
+			status: 'booked'
+		});
+		makeSegment(ctx.kit, neither.id, {
+			cityLat: null,
+			cityLng: null,
+			cityName: 'Nowhere',
+			startAt: DateTime.fromISO(today).startOf('day').toUTC().toISO()!
+		});
+		fetchMock.mockClear();
+		expect(await tripWeatherOverview(neither.id, u.id)).toBeNull();
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	test('tripWeatherOverview leaves a climate day unavailable when that day has no coordinates', async () => {
+		const u = makeUser(ctx.kit);
+		const start = DateTime.now().startOf('day').plus({ days: 20 });
+		const dates = [0, 1].map((d) => start.plus({ days: d }).toISODate()!);
+		fetchMock.mockImplementation(async (url: string) =>
+			String(url).includes('archive')
+				? mockArchiveResponse([dates[0]])
+				: { ok: true, json: async () => mockForecastResponse([]) }
+		);
+		const t = makeTrip(ctx.kit, u.id, {
+			destinationCityLat: null,
+			destinationCityLng: null,
+			startDate: dates[0],
+			endDate: dates[1],
+			status: 'booked'
+		});
+		makeSegment(ctx.kit, t.id, {
+			cityLat: 40.71,
+			cityLng: -74.01,
+			cityName: 'New York',
+			startAt: start.toUTC().toISO()!,
+			endAt: start.set({ hour: 18 }).toUTC().toISO()!
+		});
+		const w = await tripWeatherOverview(t.id, u.id);
+		expect(w).not.toBeNull();
+		expect(w!.days[0]).toMatchObject({ locationLabel: 'New York', typical: true, tempMax: 25 });
+		expect(w!.days[1]).toMatchObject({
+			summary: 'Unavailable',
+			typical: true,
+			tempMax: null,
+			tempMin: null,
+			code: null,
+			windMax: null
+		});
+		const calls = fetchMock.mock.calls.filter(([url]) => String(url).includes('archive-api.open-meteo.com'));
+		expect(calls).toHaveLength(1);
+		expect(new URL(String(calls[0][0])).searchParams.get('latitude')).toBe('40.71');
+	});
+
+	test('TripWeather renders wind speed only when a day has it', () => {
+		const day = {
+			date: '2026-12-01',
+			locationLabel: 'Bangkok',
+			tempMin: 20,
+			tempMax: 30,
+			precipProb: 10,
+			code: 2,
+			summary: 'Partly cloudy'
+		};
+		const metric = render(TripWeather, {
+			props: {
+				weather: {
+					days: [{ ...day, windMax: 15.4 }],
+					advisory: null,
+					headline: '',
+					tempUnit: '°C',
+					windUnit: 'km/h',
+					degraded: false
+				}
+			}
+		});
+		expect(metric.body).toContain('Wind up to 15 km/h');
+		const imperial = render(TripWeather, {
+			props: {
+				weather: {
+					days: [{ ...day, date: '2026-12-02', windMax: 9.6 }],
+					advisory: null,
+					headline: '',
+					tempUnit: '°F',
+					windUnit: 'mph',
+					degraded: false
+				}
+			}
+		});
+		expect(imperial.body).toContain('Wind up to 10 mph');
+		const absent = render(TripWeather, {
+			props: {
+				weather: {
+					days: [{ ...day, windMax: null }],
+					advisory: null,
+					headline: '',
+					tempUnit: '°C',
+					windUnit: 'km/h',
+					degraded: false
+				}
+			}
+		});
+		expect(absent.body).not.toContain('Wind up to');
 	});
 });

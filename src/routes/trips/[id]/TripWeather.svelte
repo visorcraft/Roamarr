@@ -36,6 +36,7 @@
 					</div>
 				{/if}
 				{#if day.precipProb != null}<span class="trip-modern-panel-muted text-xs">{day.precipProb}% chance of precipitation</span>{/if}
+				{#if day.windMax != null}<span class="trip-modern-panel-muted text-xs tabular-nums">Wind up to {Math.round(day.windMax)} {weather.windUnit}</span>{/if}
 				{#if day.degraded && !day.typical}<span class="trip-modern-panel-muted text-xs">Stale forecast</span>{/if}
 			</li>
 		{/each}

@@ -24,12 +24,13 @@
 		{ key: 'global_entry', label: 'Global Entry' },
 		{ key: 'visa', label: 'Visa' }
 	];
+	let docTypeLabel = $derived(types.find((t) => t.key === doc.type)?.label ?? doc.type);
 </script>
 
 <header class="page-header">
 	<div>
 		<h1 class="page-title">Edit travel document</h1>
-		<p class="page-subtitle">{doc.type}</p>
+		<p class="page-subtitle">{docTypeLabel}</p>
 	</div>
 </header>
 

@@ -1,19 +1,5 @@
-<script lang="ts">
-	import { html } from 'gridjs';
-	import { goto } from '$app/navigation';
-	import GridTable, { type FetchOpts, type GridFilter } from '$lib/components/GridTable.svelte';
-	import { buildTableQuery } from '$lib/tableParams';
+<script module lang="ts">
 	import { escapeHtml } from '$lib/escapeHtml';
-	import { useDateFormat } from '$lib/dateFormatContext.svelte';
-
-	let grid: any = $state();
-	let deleteError: string | null = $state(null);
-	const dateFilters: GridFilter[] = [
-		{ id: 'from', label: 'From', type: 'date' },
-		{ id: 'to', label: 'To', type: 'date' }
-	];
-
-	const { formatDate } = useDateFormat();
 
 	const typeLabel: Record<string, string> = {
 		passport: 'Passport',
@@ -23,35 +9,123 @@
 		visa: 'Visa'
 	};
 
-	const EXPIRY_WARN_DAYS = 30;
-
-	function expiryTone(expiresOn: string | null): 'danger' | 'warn' | null {
-		if (!expiresOn) return null;
-		const days = Math.floor((Date.parse(expiresOn + 'T12:00:00Z') - Date.now()) / 86_400_000);
-		if (!Number.isFinite(days)) return null;
-		if (days < 0) return 'danger';
-		if (days <= EXPIRY_WARN_DAYS) return 'warn';
-		return null;
+	export function documentTypeLabel(type: unknown): string {
+		const key = String(type);
+		return Object.hasOwn(typeLabel, key) ? typeLabel[key] : key;
 	}
 
-	function expiryText(expiresOn: string | null): string {
+	export function maskDocumentNumber(raw: string): string {
+		const trimmed = raw.trim();
+		return trimmed.length > 4 ? '••••' + trimmed.slice(-4) : '••••';
+	}
+
+	export function expiryText(
+		docType: unknown,
+		expiresOn: string | null,
+		expiryWarnDays: number,
+		formatDate: (date: string) => string
+	): string {
 		if (!expiresOn) return '<span style="color: var(--theme-readable-faint)">—</span>';
-		const tone = expiryTone(expiresOn);
-		const label = escapeHtml(formatDate(expiresOn));
-		const days = Math.floor((Date.parse(expiresOn + 'T12:00:00Z') - Date.now()) / 86_400_000);
+		const days = Date.parse(expiresOn) / 86_400_000 - Math.floor(Date.now() / 86_400_000);
+		let color = 'var(--theme-readable-muted)';
 		let suffix = '';
-		if (Number.isFinite(days)) {
-			if (days < 0) suffix = ' · expired';
-			else if (days <= EXPIRY_WARN_DAYS) suffix = ` · ${days}d`;
+		if (days < 0) {
+			color = 'var(--theme-danger, #b91c1c)';
+			suffix = ' · expired';
+		} else if (days <= expiryWarnDays) {
+			color = 'var(--theme-warn, #b45309)';
+			suffix = ` · ${days}d`;
 		}
-		const color =
-			tone === 'danger'
-				? 'var(--theme-danger, #b91c1c)'
-				: tone === 'warn'
-					? 'var(--theme-warn, #b45309)'
-					: 'var(--theme-readable-muted)';
-		return `<span style="color: ${color}">${label}${escapeHtml(suffix)}</span>`;
+		const advisory = docType === 'passport' && days >= 0 && days <= 180
+			? '<span style="color: var(--theme-readable-faint)"> · &lt; 6 mo</span>'
+			: '';
+		return `<span style="color: ${color}">${escapeHtml(formatDate(expiresOn))}${suffix}</span>${advisory}`;
 	}
+</script>
+
+<script lang="ts">
+	import { onDestroy } from 'svelte';
+	import { html } from 'gridjs';
+	import { goto } from '$app/navigation';
+	import GridTable, { type FetchOpts, type GridFilter } from '$lib/components/GridTable.svelte';
+	import { buildTableQuery } from '$lib/tableParams';
+	import { useDateFormat } from '$lib/dateFormatContext.svelte';
+	import type { PageData } from './$types';
+
+	let { data }: { data: PageData } = $props();
+	const expiryWarnDays = $derived(data.documentExpiryLeadDays ?? 90);
+	let grid: GridTable | undefined = $state();
+	let tableHost: HTMLDivElement | undefined = $state();
+	let deleteError: string | null = $state(null);
+	let statusNotice: string | null = $state(null);
+	let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+	const documentNumbers = new Map<string, string>();
+	const revealedIds = new Set<string>();
+	let loadVersion = 0;
+	let destroyed = false;
+	const dateFilters: GridFilter[] = [
+		{ id: 'from', label: 'From', type: 'date' },
+		{ id: 'to', label: 'To', type: 'date' }
+	];
+
+	const { formatDate } = useDateFormat();
+
+	function updateNumberVisibility(button: HTMLButtonElement, number: string, revealed: boolean) {
+		const numberText = button.parentElement?.querySelector('[data-doc-number-text]');
+		if (numberText) numberText.textContent = revealed ? number : maskDocumentNumber(number);
+		button.textContent = revealed ? 'Hide' : 'Reveal';
+		button.setAttribute('aria-pressed', String(revealed));
+		button.setAttribute('aria-label', revealed ? 'Hide document number' : 'Reveal document number');
+	}
+
+	function clearDocumentNumbers() {
+		for (const button of tableHost?.querySelectorAll<HTMLButtonElement>('[data-doc-toggle][aria-pressed="true"]') ?? []) {
+			const number = documentNumbers.get(button.dataset.rowId ?? '');
+			if (number) updateNumberVisibility(button, number, false);
+		}
+		documentNumbers.clear();
+		revealedIds.clear();
+	}
+
+	async function handleNumberClick(event: MouseEvent) {
+		if (!(event.target instanceof Element)) return;
+		const button = event.target.closest<HTMLButtonElement>('button[data-doc-toggle], button[data-doc-copy]');
+		const rowId = button?.dataset.rowId;
+		if (!button || !rowId) return;
+		const number = documentNumbers.get(rowId);
+		if (!number) return;
+		if (button.hasAttribute('data-doc-toggle')) {
+			const revealed = !revealedIds.delete(rowId);
+			if (revealed) revealedIds.add(rowId);
+			updateNumberVisibility(button, number, revealed);
+			return;
+		}
+		clearTimeout(noticeTimer);
+		statusNotice = null;
+		deleteError = null;
+		try {
+			if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+			await navigator.clipboard.writeText(number);
+			if (destroyed) return;
+			clearTimeout(noticeTimer);
+			statusNotice = 'Document number copied.';
+			noticeTimer = setTimeout(() => (statusNotice = null), 4000);
+		} catch {
+			if (!destroyed) deleteError = 'Could not copy document number to clipboard.';
+		}
+	}
+
+	$effect(() => {
+		const host = tableHost;
+		host?.addEventListener('click', handleNumberClick);
+		return () => host?.removeEventListener('click', handleNumberClick);
+	});
+
+	onDestroy(() => {
+		destroyed = true;
+		clearDocumentNumbers();
+		clearTimeout(noticeTimer);
+	});
 
 	const columns = [
 		{
@@ -60,17 +134,26 @@
 			sort: true,
 			formatter: (_cell: unknown, row: Record<string, unknown>) =>
 				html(
-					`<span style="color: var(--theme-readable)">${escapeHtml(typeLabel[String(row.type)] ?? String(row.type))}</span>`
+					`<span style="color: var(--theme-readable)">${escapeHtml(documentTypeLabel(row.type))}</span>`
 				)
 		},
 		{
 			id: 'number',
 			name: 'Number',
 			sort: false,
-			formatter: (_cell: unknown, row: Record<string, unknown>) =>
-				row.number
-					? html(`<span class="font-mono text-sm" style="color: var(--theme-readable-muted)">${escapeHtml(row.number)}</span>`)
-					: html('<span style="color: var(--theme-readable-faint)">—</span>')
+			formatter: (_cell: unknown, row: Record<string, unknown>) => {
+				if (!row.number) return html('<span style="color: var(--theme-readable-faint)">—</span>');
+				const rowId = String(row.id);
+				const number = revealedIds.has(rowId) ? documentNumbers.get(rowId) : undefined;
+				const id = escapeHtml(rowId);
+				return html(
+					`<span class="inline-flex flex-wrap items-center gap-1">
+						<span data-doc-number-text="true" data-row-id="${id}" class="font-mono text-sm" style="color: var(--theme-readable-muted)">${escapeHtml(number ?? row.number)}</span>
+						<button type="button" class="btn btn-ghost btn-xs" data-doc-toggle="true" data-row-id="${id}" aria-pressed="${Boolean(number)}" aria-label="${number ? 'Hide' : 'Reveal'} document number">${number ? 'Hide' : 'Reveal'}</button>
+						<button type="button" class="btn btn-ghost btn-xs" data-doc-copy="true" data-row-id="${id}" aria-label="Copy document number">Copy</button>
+					</span>`
+				);
+			}
 		},
 		{
 			id: 'issuingAuthority',
@@ -94,7 +177,8 @@
 			id: 'expiresOn',
 			name: 'Expires',
 			sort: true,
-			formatter: (_cell: unknown, row: Record<string, unknown>) => html(expiryText((row.expiresOn as string | null) ?? null))
+			formatter: (_cell: unknown, row: Record<string, unknown>) =>
+				html(expiryText(row.type, (row.expiresOn as string | null) ?? null, expiryWarnDays, formatDate))
 		}
 	];
 
@@ -107,15 +191,27 @@
 			confirm: true,
 			confirmTitle: 'Delete document',
 			confirmMessage: (row: Record<string, unknown>) =>
-				`Delete this ${row.type}? This cannot be undone.`,
+				`Delete this ${documentTypeLabel(row.type)}? This cannot be undone.`,
 			confirmLabel: 'Delete'
 		}
 	];
 
 	async function fetchData(opts: FetchOpts) {
-		const res = await fetch(`/api/travel-documents?${buildTableQuery(opts.url)}`);
+		const version = ++loadVersion;
+		clearDocumentNumbers();
+		const res = await fetch(`/api/travel-documents?${buildTableQuery(opts.url)}`, { cache: 'no-store' });
 		if (!res.ok) throw new Error(`Failed to load documents: ${res.status}`);
-		return res.json() as Promise<{ rows: Record<string, unknown>[]; total: number }>;
+		const { rows, total }: { rows: Record<string, unknown>[]; total: number } = await res.json().catch(() => {
+			throw new Error('Could not read the document list.');
+		});
+		return {
+			rows: rows.map(({ number, ...row }) => {
+				if (typeof number !== 'string' || !number.trim()) return row;
+				if (!destroyed && version === loadVersion) documentNumbers.set(String(row.id), number);
+				return { ...row, number: maskDocumentNumber(number) };
+			}),
+			total
+		};
 	}
 
 	async function handleAction(e: Event) {
@@ -138,25 +234,28 @@
 <header class="page-header">
 	<div>
 		<h1 class="page-title">Travel documents</h1>
-		<p class="page-subtitle">Passports, licenses, visas, and trusted-traveler cards. Expiry highlighted when within 30 days.</p>
+		<p class="page-subtitle">Passports, licenses, visas, and trusted-traveler cards. Expiry highlighted {expiryWarnDays === 0 ? 'when expired' : `when within ${expiryWarnDays} ${expiryWarnDays === 1 ? 'day' : 'days'}`}.</p>
 	</div>
 </header>
 
 <section class="card mt-8 p-5 sm:p-6">
+	{#if statusNotice}<div class="notice notice-success mb-4" role="status">{statusNotice}</div>{/if}
 	{#if deleteError}
 		<div class="notice notice-error mb-4">
 			{deleteError}
 		</div>
 	{/if}
-	<GridTable
-		bind:this={grid}
-		{columns}
-		{fetchData}
-		{actions}
-		filters={dateFilters}
-		addHref="/profile/documents/new"
-		addLabel="Add document"
-		emptyMessage="No travel documents saved yet."
-		onaction={handleAction}
-	/>
+	<div bind:this={tableHost}>
+		<GridTable
+			bind:this={grid}
+			{columns}
+			{fetchData}
+			{actions}
+			filters={dateFilters}
+			addHref="/profile/documents/new"
+			addLabel="Add document"
+			emptyMessage="No travel documents saved yet."
+			onaction={handleAction}
+		/>
+	</div>
 </section>

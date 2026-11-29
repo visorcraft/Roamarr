@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
-import { test, expect, vi } from 'vitest';
+import type { ComponentProps } from 'svelte';
+import { render } from 'svelte/server';
+import { beforeEach, test, expect, vi } from 'vitest';
 
 const ctx = vi.hoisted(() => ({
 	kit: null as unknown as import('@visorcraft/mongreldb-kit').KitDatabase
@@ -11,30 +13,37 @@ vi.mock('$lib/server/db', async () => {
 });
 import { kit } from '$lib/server/db';
 
-import { makeUser } from '../../../tests/helpers';
+import { makeReminder, makeUser } from '../../../tests/helpers';
 
-const remindersMock = vi.hoisted(() => ({
-	upsertRemindersForDocument: vi.fn(),
-	cancelRemindersFor: vi.fn()
-}));
-vi.mock('$lib/server/reminders', () => remindersMock);
+vi.mock('$lib/server/reminders', async () => {
+	const actual = await vi.importActual<typeof import('$lib/server/reminders')>('$lib/server/reminders');
+	return {
+		...actual,
+		upsertRemindersForDocument: vi.fn(actual.upsertRemindersForDocument),
+		cancelRemindersFor: vi.fn(actual.cancelRemindersFor),
+		rearmDocumentRemindersForUser: vi.fn(actual.rearmDocumentRemindersForUser)
+	};
+});
+vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('$app/forms', () => ({ enhance: vi.fn() }));
 
 import { addDocument } from '$lib/server/travelDocuments';
-import {
-	_updateProfile,
-	actions
-} from './+page.server';
+import { _updateProfile, actions } from './+page.server';
 import { _updatePassword, _changeEmail, _regenerateUserCalendarToken } from '$lib/server/profileActions';
 import { actions as emailActions } from './email/+page.server';
 import { actions as passwordActions } from './security/+page.server';
 import { actions as calendarActions } from './calendar/+page.server';
 import { actions as contactsActions } from './contacts/+page.server';
-import { upsertRemindersForDocument } from '$lib/server/reminders';
-import { users, travelDocuments, loyaltyPrograms, sessions, auditLogs, emergencyContacts } from '$lib/server/db/mongrelSchema';
+import { load as loadDocuments } from './documents/+page.server';
+import DocumentsPage, { documentTypeLabel, expiryText, maskDocumentNumber } from './documents/+page.svelte';
+import EditDocumentPage from './documents/[id]/edit/+page.svelte';
+import { load as loadEditDocument } from './documents/[id]/edit/+page.server';
+import { accountAndTemplatesTools } from '$lib/server/mcpTools/accountAndTemplates';
+import { rearmDocumentRemindersForUser, upsertRemindersForDocument } from '$lib/server/reminders';
+import { users, travelDocuments, loyaltyPrograms, sessions, auditLogs, emergencyContacts, reminders } from '$lib/server/db/mongrelSchema';
 import { decrypt } from '$lib/server/crypto';
 import { eq } from '@visorcraft/mongreldb-kit';
 import { createSession, hashPassword, verifyPassword } from '$lib/server/auth';
-import { beforeEach } from 'vitest';
 import { makeKitUser } from '../../../tests/kitHelpers';
 import * as profileRepo from '$lib/server/repositories/profileRepo';
 
@@ -63,6 +72,8 @@ function makeTestUser(over: any = {}) {
 }
 
 beforeEach(() => {
+	vi.clearAllMocks();
+	kit.deleteFrom(reminders).executeSync();
 	kit.deleteFrom(auditLogs).executeSync();
 	kit.deleteFrom(sessions).executeSync();
 	kit.deleteFrom(emergencyContacts).executeSync();
@@ -83,6 +94,177 @@ test('document number is encrypted at rest and arms a reminder', () => {
 	expect(row.number).not.toBe('X1234567');
 	expect(decrypt(row.number!)).toBe('X1234567');
 	expect(upsertRemindersForDocument).toHaveBeenCalled();
+	expect(kit.selectFrom(reminders).executeSync()).toMatchObject([
+		{ kind: 'document_expiry', ref_id: row.id }
+	]);
+});
+
+const reminderProfile = {
+	displayName: 'Traveler',
+	timezone: 'UTC',
+	flightCheckinLeadHours: 24,
+	documentExpiryLeadDays: 90,
+	emailNotifications: true,
+	webhookNotifications: true,
+	ntfyNotifications: true,
+	defaultCurrency: 'USD',
+	temperatureUnit: 'c',
+	timeFormat: '24h'
+};
+
+function reminderForDocument(id: number) {
+	return kit.selectFrom(reminders).where(eq(reminders.ref_id, BigInt(id))).executeSync()[0];
+}
+
+test.each([
+	{ change: { documentExpiryLeadDays: 60 }, fireAt: '2099-11-02T09:00:00.000Z' },
+	{ change: { timezone: 'America/New_York' }, fireAt: '2099-10-03T13:00:00.000Z' }
+])('profile changes $change and reschedules only documents with expiry dates', ({ change, fireAt }) => {
+	const u = makeUser(kit, reminderProfile);
+	const passport = addDocument(u.id, { type: 'passport', expiresOn: '2100-01-01' });
+	const license = addDocument(u.id, { type: 'drivers_license' });
+	const untouched = makeReminder(kit, {
+		userId: u.id,
+		kind: 'document_expiry',
+		refType: 'document',
+		refId: license.id
+	});
+	const flight = makeReminder(kit, {
+		userId: u.id,
+		kind: 'flight_checkin',
+		refType: 'segment',
+		refId: 1000,
+		fireAt: '2099-12-01T09:00:00.000Z'
+	});
+	expect(reminderForDocument(passport.id)).toMatchObject({
+		status: 'pending', fire_at: '2099-10-03T09:00:00.000Z'
+	});
+
+	_updateProfile(u.id, { ...reminderProfile, ...change });
+
+	expect(rearmDocumentRemindersForUser).toHaveBeenCalledExactlyOnceWith(u.id);
+	expect(reminderForDocument(passport.id)).toMatchObject({ status: 'pending', fire_at: fireAt });
+	expect(reminderForDocument(license.id)).toMatchObject({
+		id: BigInt(untouched.id), fire_at: untouched.fireAt
+	});
+	expect(kit.selectFrom(reminders).where(eq(reminders.id, BigInt(flight.id))).executeSync()[0])
+		.toMatchObject({ status: 'pending', fire_at: flight.fireAt });
+});
+
+test.each([
+	{
+		source: 'web',
+		update: (userId: number) => _updateProfile(userId, {
+			...reminderProfile, displayName: 'Ada', flightCheckinLeadHours: 48, defaultCurrency: 'EUR'
+		})
+	},
+	{
+		source: 'MCP display name update',
+		update: (userId: number) => updateProfileTool(userId, { displayName: 'Ada' })
+	},
+	{
+		source: 'MCP flight check-in lead update',
+		update: (userId: number) => updateProfileTool(userId, {
+			flightCheckinLeadHours: 48, documentExpiryLeadDays: 90, timezone: 'UTC'
+		})
+	}
+])('$source keeps a sent document reminder when unrelated preferences change', async ({ update }) => {
+	const u = makeUser(kit, reminderProfile);
+	const passport = addDocument(u.id, { type: 'passport', expiresOn: '2100-01-01' });
+	const reminder = reminderForDocument(passport.id);
+	const sentAt = '2026-01-01T09:00:00.000Z';
+	kit.updateTable(reminders).set({ status: 'sent', sent_at: sentAt })
+		.where(eq(reminders.id, reminder.id)).executeSync();
+
+	await update(u.id);
+
+	expect(rearmDocumentRemindersForUser).not.toHaveBeenCalled();
+	expect(reminderForDocument(passport.id)).toMatchObject({
+		id: reminder.id, status: 'sent', sent_at: sentAt, fire_at: reminder.fire_at
+	});
+});
+
+async function updateProfileTool(userId: number, args: Record<string, unknown>) {
+	const result = await accountAndTemplatesTools.roamarr_profile_update.handler({
+		userId, args, scopes: ['profile-prefs:write']
+	});
+	expect(JSON.parse(result.content[0].text)).toEqual({ ok: true });
+}
+
+test.each([
+	{ change: { documentExpiryLeadDays: 0 }, fireAt: '2100-01-01T09:00:00.000Z' },
+	{ change: { timezone: 'America/New_York' }, fireAt: '2099-10-03T13:00:00.000Z' }
+])('MCP profile changes $change and reschedules document expiry', async ({ change, fireAt }) => {
+	const u = makeUser(kit, reminderProfile);
+	const passport = addDocument(u.id, { type: 'passport', expiresOn: '2100-01-01' });
+	expect(reminderForDocument(passport.id).fire_at).toBe('2099-10-03T09:00:00.000Z');
+
+	await updateProfileTool(u.id, change);
+
+	expect(rearmDocumentRemindersForUser).toHaveBeenCalledExactlyOnceWith(u.id);
+	expect(reminderForDocument(passport.id)).toMatchObject({ status: 'pending', fire_at: fireAt });
+});
+
+test.each([
+	[60, 'when within 60 days'],
+	[1, 'when within 1 day'],
+	[0, 'when expired']
+])('documents load and render the configured expiry lead of %i days', async (documentExpiryLeadDays, subtitle) => {
+	const user = makeUser(kit, { documentExpiryLeadDays });
+	const data = await loadDocuments({ locals: { user } } as Parameters<typeof loadDocuments>[0]);
+	expect(data).toEqual({ documentExpiryLeadDays });
+	const { body } = render(DocumentsPage, {
+		props: { data: data as ComponentProps<typeof DocumentsPage>['data'] }
+	});
+	expect(body).toContain(`Expiry highlighted ${subtitle}.</p>`);
+});
+
+test.each([
+	[' X1234567 ', '••••4567'],
+	['1234', '••••'],
+	[' 123 ', '••••']
+])('masks document number %j', (number, masked) => {
+	expect(maskDocumentNumber(number)).toBe(masked);
+});
+
+test.each([
+	{ type: 'national_id' as const, label: 'National ID card' },
+	{ type: 'drivers_license' as const, label: "Driver's license" }
+])('documents use a human label for $type and keep the edit number intact', async ({ type, label }) => {
+	const user = makeUser(kit);
+	const number = 'X1234567';
+	const doc = addDocument(user.id, { type, number });
+	const data = await loadEditDocument({
+		locals: { user }, params: { id: String(doc.id) }
+	} as Parameters<typeof loadEditDocument>[0]);
+	const { body } = render(EditDocumentPage, {
+		props: { data: data as ComponentProps<typeof EditDocumentPage>['data'] }
+	});
+	expect(documentTypeLabel(type)).toBe(label.replace("'", '’'));
+	expect(documentTypeLabel('other')).toBe('other');
+	expect(body).toContain(`<p class="page-subtitle">${label}</p>`);
+	expect(body).toMatch(/<input\b[^>]*name="number"[^>]*value="X1234567"/);
+});
+
+test('expiry formatting uses the configured lead and keeps passport advice subtle', () => {
+	const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-01-01T20:00:00Z'));
+	try {
+		const format = (type: string, date: string, lead = 60) => expiryText(type, date, lead, (value) => value);
+		expect(format('national_id', '2026-03-02')).toContain('var(--theme-warn, #b45309)">2026-03-02 · 60d');
+		expect(format('national_id', '2026-03-02')).not.toContain('&lt; 6 mo');
+		expect(format('national_id', '2026-01-01', 0)).toContain(' · 0d');
+		expect(format('national_id', '2026-01-02', 0)).toContain('var(--theme-readable-muted)">2026-01-02</span>');
+		expect(format('passport', '2026-06-30')).toBe(
+			'<span style="color: var(--theme-readable-muted)">2026-06-30</span>' +
+			'<span style="color: var(--theme-readable-faint)"> · &lt; 6 mo</span>'
+		);
+		expect(format('passport', '2026-07-01')).not.toContain('&lt; 6 mo');
+		expect(format('passport', '2025-12-31')).toBe(
+			'<span style="color: var(--theme-danger, #b91c1c)">2025-12-31 · expired</span>'
+		);
+	} finally {
+		now.mockRestore();
+	}
 });
 
 test('update profile changes display name, timezone and reminder leads', () => {

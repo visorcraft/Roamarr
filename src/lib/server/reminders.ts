@@ -125,6 +125,12 @@ export function upsertRemindersForDocument(doc: Doc) {
 	);
 }
 
+export function rearmDocumentRemindersForUser(userId: number): void {
+	for (const doc of profileRepo.listTravelDocuments(userId)) {
+		if (doc.expiresOn) upsertRemindersForDocument(doc);
+	}
+}
+
 export function cancelRemindersFor(refType: ReminderRef, refId: number) {
 	deleteRemindersForRef(refType, refId);
 }

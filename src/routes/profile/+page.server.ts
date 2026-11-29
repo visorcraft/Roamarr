@@ -5,6 +5,7 @@ import { requireOwnedUser } from '$lib/server/ownership';
 import { logAudit } from '$lib/server/audit';
 import { setFlash } from '$lib/server/flash';
 import * as usersRepo from '$lib/server/repositories/usersRepo';
+import { rearmDocumentRemindersForUser } from '$lib/server/reminders';
 import { currency as parseCurrency, nonNegativeInteger } from '$lib/server/validation';
 import type { PageServerLoad } from './$types';
 
@@ -28,7 +29,7 @@ export function _updateProfile(
 		timeFormat: string;
 	}
 ) {
-	requireOwnedUser(userId);
+	const existing = requireOwnedUser(userId);
 	if (!i.displayName) throw new Error('Display name is required');
 	if (!validTimezone(i.timezone)) throw new Error('Invalid timezone');
 	if (!nonNegativeInteger(i.flightCheckinLeadHours))
@@ -43,6 +44,9 @@ export function _updateProfile(
 		throw new Error('Time format must be 12h or 24h');
 	const defaultCurrency = parseCurrency(i.defaultCurrency, 'Default currency');
 	if (!defaultCurrency.ok) throw new Error(defaultCurrency.error);
+	const documentReminderPrefsChanged =
+		existing.timezone !== i.timezone ||
+		Number(existing.document_expiry_lead_days) !== i.documentExpiryLeadDays;
 	usersRepo.updateUser(userId, {
 		display_name: i.displayName,
 		timezone: i.timezone,
@@ -56,6 +60,7 @@ export function _updateProfile(
 		temperature_unit: i.temperatureUnit,
 		time_format: i.timeFormat
 	});
+	if (documentReminderPrefsChanged) rearmDocumentRemindersForUser(userId);
 }
 
 export const load: PageServerLoad = ({ locals }) => {

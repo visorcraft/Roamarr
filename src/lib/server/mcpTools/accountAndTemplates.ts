@@ -71,17 +71,23 @@ export const accountAndTemplatesTools: McpToolModule = {
 			if (args.timeFormat != null && args.timeFormat !== '12h' && args.timeFormat !== '24h') {
 				return { content: [{ type: 'text' as const, text: "timeFormat must be '12h' or '24h'" }], isError: true };
 			}
+			const nextTimezone = (args.timezone as string | undefined) ?? existing.timezone;
+			const nextExpiryDays = expiryDays ?? existing.document_expiry_lead_days;
 			updateUser(userId, {
 				display_name: (args.displayName as string | undefined)?.trim() || existing.display_name,
-				timezone: (args.timezone as string | undefined) ?? existing.timezone,
+				timezone: nextTimezone,
 				default_currency: (args.defaultCurrency as string | undefined) ?? existing.default_currency,
 				flight_checkin_lead_hours: leadHours ?? existing.flight_checkin_lead_hours,
-				document_expiry_lead_days: expiryDays ?? existing.document_expiry_lead_days,
+				document_expiry_lead_days: nextExpiryDays,
 				mail_hold_lead_days: mailHoldDays ?? existing.mail_hold_lead_days,
 				theme_id: (args.themeId as string | undefined) ?? existing.theme_id,
 				temperature_unit: (args.temperatureUnit as 'c' | 'f' | undefined) ?? existing.temperature_unit,
 				time_format: (args.timeFormat as '12h' | '24h' | undefined) ?? existing.time_format
 			});
+			if (nextTimezone !== existing.timezone || nextExpiryDays !== existing.document_expiry_lead_days) {
+				const { rearmDocumentRemindersForUser } = await import('../reminders');
+				rearmDocumentRemindersForUser(userId);
+			}
 			logAudit(userId, 'mcp_profile_update', 'user', userId, {});
 			return textResult({ ok: true });
 		}

@@ -318,216 +318,155 @@ const DEFAULT_BENEFIT_TEMPLATES: BenefitTemplateInput[] = [
 	}
 ];
 
-function settingsRowNeedsRepair(row: Record<string, unknown>): boolean {
-	for (const col of settings.columns) {
-		if (settings.primaryKey.includes(col.name)) continue;
-		const v = row[col.name];
-		if (v === null || v === undefined) {
-			if (!col.nullable) return true;
-		} else {
-			// Accept any value whose JS type matches the column's storage type.
-			// `json` columns accept any JSON-serializable value (string, number,
-			// boolean, array, object). Unknown storage types are accepted.
-			const ok =
-				(col.storageType === 'bool' && typeof v === 'boolean') ||
-				(col.storageType === 'int64' && typeof v === 'bigint') ||
-				(col.storageType === 'float64' && typeof v === 'number') ||
-				(col.storageType === 'text' && typeof v === 'string') ||
-				(col.storageType === 'timestamp' && typeof v === 'string') ||
-				(col.storageType === 'date' && typeof v === 'string') ||
-				(col.storageType === 'bytes' && v instanceof Uint8Array) ||
-				(col.storageType === 'json') ||
-				(col.storageType === 'json_native') ||
-				!['bool', 'int64', 'float64', 'text', 'timestamp', 'date', 'bytes', 'json', 'json_native'].includes(col.storageType);
-			if (!ok) return true;
-		}
+// Keep repair defaults in sync with the settings schema.
+const HARDCODED_DEFAULTS: Record<string, unknown> = {
+	instance_name: 'Roamarr',
+	setup_complete: false,
+	allow_registration: false,
+	default_timezone: 'UTC',
+	default_currency: 'USD',
+	default_date_format: 'yyyy-MM-dd',
+	default_datetime_format: 'yyyy-MM-dd h:mm a',
+	default_flight_checkin_lead_hours: 24n,
+	default_document_expiry_lead_days: 90n,
+	default_mail_hold_lead_days: 3n,
+	email_poll_interval_minutes: 5n,
+	maps_enabled: false,
+	maps_tile_provider: 'openstreetmap',
+	session_cookie_same_site: 'lax',
+	smtp_host: null,
+	smtp_port: null,
+	smtp_security: null,
+	smtp_user: null,
+	smtp_pass: null,
+	smtp_from: null,
+	email_processing_config: null,
+	webhook_url: null,
+	maps_geonames_imported_at: null,
+	maps_tile_url: null,
+	maps_tile_attribution: null,
+	maps_tile_api_key: null,
+	oauth_client_allow_list: null,
+	oidc_enabled: false,
+	oidc_discovery_url: null,
+	oidc_client_id: null,
+	oidc_client_secret: null,
+	oidc_display_name: null,
+	ntfy_server_url: null,
+	ntfy_topic: null,
+	ntfy_token: null,
+	backup_auto_enabled: false,
+	backup_interval_hours: 24n,
+	backup_retention_count: 7n,
+	backup_last_auto_at: null,
+	place_search_provider: null,
+	place_search_google_api_key: null,
+	embeddings_config: serializeEmbeddingsConfig(DEFAULT_EMBEDDINGS_CONFIG)
+};
+
+const settingsDataColumns = settings.columns.filter((col) => !settings.primaryKey.includes(col.name));
+
+function isValidSettingsColumnValue(col: (typeof settings.columns)[number], value: unknown): boolean {
+	if (value == null) return col.nullable;
+	if (col.enumValues && (typeof value !== 'string' || !col.enumValues.includes(value))) return false;
+
+	switch (col.storageType) {
+		case 'bool': return typeof value === 'boolean';
+		case 'int64': return typeof value === 'bigint';
+		case 'float64': return typeof value === 'number';
+		case 'text':
+		case 'timestamp':
+		case 'date': return typeof value === 'string';
+		case 'bytes': return value instanceof Uint8Array;
+		case 'json':
+			try {
+				JSON.stringify(value);
+				return true;
+			} catch {
+				return false;
+			}
+		default: return true;
 	}
-	return false;
 }
 
-function rebuildSettingsRow(existing: Record<string, unknown>): void {
-	// Hardcoded defaults for every non-nullable column. We can't rely on
-	// col.default at runtime because the engine sentinel (null/0n) may
-	// interfere with the kit's default-resolution path. These values MUST
-	// stay in sync with mongrelSchema.ts.
-	const HARDCODED_DEFAULTS: Record<string, unknown> = {
-		id: existing.id ?? 1n,
-		instance_name: 'Roamarr',
-		setup_complete: false,
-		allow_registration: false,
-		default_timezone: 'UTC',
-		default_currency: 'USD',
-		default_date_format: 'yyyy-MM-dd',
-		default_datetime_format: 'yyyy-MM-dd h:mm a',
-		default_flight_checkin_lead_hours: 24n,
-		default_document_expiry_lead_days: 90n,
-		default_mail_hold_lead_days: 3n,
-		email_poll_interval_minutes: 5n,
-		maps_enabled: false,
-		maps_tile_provider: 'openstreetmap',
-		session_cookie_same_site: 'lax',
-		smtp_host: null,
-		smtp_port: null,
-		smtp_security: null,
-		smtp_user: null,
-		smtp_pass: null,
-		smtp_from: null,
-		email_processing_config: null,
-		webhook_url: null,
-		maps_geonames_imported_at: null,
-		maps_tile_url: null,
-		maps_tile_attribution: null,
-		maps_tile_api_key: null,
-		oauth_client_allow_list: null,
-		oidc_enabled: false,
-		oidc_discovery_url: null,
-		oidc_client_id: null,
-		oidc_client_secret: null,
-		oidc_display_name: null,
-		ntfy_server_url: null,
-		ntfy_topic: null,
-		ntfy_token: null,
-		backup_auto_enabled: false,
-		backup_interval_hours: 24n,
-		backup_retention_count: 7n,
-		backup_last_auto_at: null,
-		place_search_provider: null,
-		place_search_google_api_key: null,
-		embeddings_config: serializeEmbeddingsConfig(DEFAULT_EMBEDDINGS_CONFIG)
-	};
+function settingsRowNeedsRepair(row: Row<typeof settings>): boolean {
+	return settingsDataColumns.some((col) => !isValidSettingsColumnValue(col, row[col.name]));
+}
 
+function rebuildSettingsRow(existing: Row<typeof settings>): void {
 	const rebuilt: Record<string, unknown> = {};
-	for (const col of settings.columns) {
+	for (const col of settingsDataColumns) {
 		const current = existing[col.name];
-		const def = HARDCODED_DEFAULTS[col.name];
-
-		// Keep the current value if it's valid; otherwise use the hardcoded default
-		const ok = current !== null && current !== undefined &&
-			((col.storageType === 'bool' && typeof current === 'boolean') ||
-				(col.storageType === 'int64' && typeof current === 'bigint') ||
-				(col.storageType === 'float64' && typeof current === 'number') ||
-				(col.storageType === 'text' && typeof current === 'string') ||
-				(col.storageType === 'timestamp' && typeof current === 'string') ||
-				(col.storageType === 'date' && typeof current === 'string') ||
-				(col.storageType === 'bytes' && current instanceof Uint8Array) ||
-				(col.storageType === 'json') ||
-				(col.storageType === 'json_native'));
-		rebuilt[col.name] = ok ? current : def;
+		rebuilt[col.name] = isValidSettingsColumnValue(col, current)
+			? current
+			: HARDCODED_DEFAULTS[col.name];
 	}
 
-	kit.deleteFrom(settings).where(eq(settings.id, rebuilt.id as bigint)).executeSync();
-	kit.insertInto(settings).values(rebuilt as Insert<typeof settings>).executeSync();
+	kit
+		.updateTable(settings)
+		.set(rebuilt as Update<typeof settings>)
+		.where(eq(settings.id, existing.id))
+		.executeSync();
+}
+
+function getSettingsInternal(repaired: boolean): Settings {
+	let [row] = kit.selectFrom(settings).executeSync();
+	if (!row) {
+		if (repaired) throw new Error('Settings row missing after repair');
+		row = kit
+			.insertInto(settings)
+			.values({ ...HARDCODED_DEFAULTS, id: 1n } as Insert<typeof settings>)
+			.executeSync();
+	}
+	if (settingsRowNeedsRepair(row)) {
+		if (repaired) throw new Error('Settings row remains invalid after repair');
+		rebuildSettingsRow(row);
+		return getSettingsInternal(true);
+	}
+	return toSettingsRow(row);
 }
 
 export function getSettings(): Settings {
-	const rows = kit.selectFrom(settings).executeSync();
-	if (rows.length === 0) {
-		kit
-			.insertInto(settings)
-			.values({
-				id: 1n,
-				instance_name: 'Roamarr',
-				setup_complete: false,
-				allow_registration: false,
-				default_timezone: 'UTC',
-				default_currency: 'USD',
-				default_date_format: 'yyyy-MM-dd',
-				default_datetime_format: 'yyyy-MM-dd h:mm a',
-				default_flight_checkin_lead_hours: 24n,
-				default_document_expiry_lead_days: 90n,
-				default_mail_hold_lead_days: 3n,
-				maps_enabled: false,
-				maps_tile_provider: 'openstreetmap',
-				session_cookie_same_site: 'lax',
-				smtp_host: null,
-				smtp_port: null,
-				smtp_security: null,
-				smtp_user: null,
-				smtp_pass: null,
-				smtp_from: null,
-				webhook_url: null,
-				maps_geonames_imported_at: null,
-				maps_tile_url: null,
-				maps_tile_attribution: null,
-				maps_tile_api_key: null,
-				oauth_client_allow_list: null,
-				oidc_enabled: false,
-				oidc_discovery_url: null,
-				oidc_client_id: null,
-				oidc_client_secret: null,
-				oidc_display_name: null,
-				ntfy_server_url: null,
-				ntfy_topic: null,
-				ntfy_token: null,
-				backup_auto_enabled: false,
-				backup_interval_hours: 24n,
-				backup_retention_count: 7n,
-				backup_last_auto_at: null,
-				place_search_provider: null,
-				place_search_google_api_key: null,
-				embeddings_config: serializeEmbeddingsConfig(DEFAULT_EMBEDDINGS_CONFIG)
-			} as Insert<typeof settings>)
-			.executeSync();
-		return getSettings();
-	}
-	const row = rows[0] as Record<string, unknown>;
-	if (settingsRowNeedsRepair(row)) {
-		rebuildSettingsRow(row);
-		return getSettings();
-	}
-	return toSettingsRow(rows[0]);
+	return getSettingsInternal(false);
 }
 
 export function updateSettings(patch: SettingsPatch): void {
-	const rows = kit.selectFrom(settings).executeSync();
-	if (rows.length === 0) {
+	let [current] = kit.selectFrom(settings).executeSync();
+	if (!current) {
 		getSettings();
-		return updateSettings(patch);
+		[current] = kit.selectFrom(settings).executeSync();
+		if (!current) throw new Error('Settings row missing after initialization');
 	}
 
-	// Don't use kit.updateTable — it validates the WHOLE merged row and fails
-	// if any pre-existing column has a wrong-typed value. Instead, read the
-	// current row, merge the patch, fix any bad values, then delete +
-	// re-insert. insertInto only validates the new row, which is clean.
-	const current = rows[0] as Record<string, unknown>;
-	const patchCopy = { ...patch } as Record<string, unknown>;
-	const storedEmail = current.email_processing_config;
-	const email = { ...EMAIL_DEFAULTS, ...(storedEmail ? JSON.parse(storedEmail as string) : {}) } as Record<string, unknown>;
-	let emailChanged = false;
-	for (const key of EMAIL_SETTING_KEYS) {
-		if (patchCopy[key] !== undefined) { email[key] = patchCopy[key]; emailChanged = true; }
-		delete patchCopy[key];
-	}
-	const kitPatch = toKitSettingsPatch(patchCopy as SettingsPatch) as Record<string, unknown>;
-	if (emailChanged) kitPatch.email_processing_config = JSON.stringify(email);
-	const merged: Record<string, unknown> = { ...current, ...kitPatch };
-
-	// Fix any wrong-typed values using the same hardcoded defaults
-	const HARDCODED_DEFAULTS: Record<string, unknown> = {
-		instance_name: 'Roamarr',
-		setup_complete: false,
-		allow_registration: false,
-		default_timezone: 'UTC',
-		default_currency: 'USD',
-		default_date_format: 'yyyy-MM-dd',
-		default_datetime_format: 'yyyy-MM-dd h:mm a',
-		default_flight_checkin_lead_hours: 24n,
-		default_document_expiry_lead_days: 90n,
-		default_mail_hold_lead_days: 3n,
-		maps_enabled: false,
-		maps_tile_provider: 'openstreetmap',
-		session_cookie_same_site: 'lax',
-		oidc_enabled: false
-	};
-	for (const [key, def] of Object.entries(HARDCODED_DEFAULTS)) {
-		const v = merged[key];
-		if (v === null || v === undefined) {
-			merged[key] = def;
+	const repairPatch: Record<string, unknown> = {};
+	for (const col of settingsDataColumns) {
+		if (!isValidSettingsColumnValue(col, current[col.name])) {
+			repairPatch[col.name] = HARDCODED_DEFAULTS[col.name];
 		}
 	}
 
-	kit.deleteFrom(settings).where(eq(settings.id, current.id as bigint)).executeSync();
-	kit.insertInto(settings).values(merged as Insert<typeof settings>).executeSync();
+	const patchCopy = { ...patch } as Record<string, unknown>;
+	const emailPatch: Record<string, unknown> = {};
+	for (const key of EMAIL_SETTING_KEYS) {
+		if (patchCopy[key] !== undefined) emailPatch[key] = patchCopy[key];
+		delete patchCopy[key];
+	}
+	const kitPatch = toKitSettingsPatch(patchCopy as SettingsPatch) as Record<string, unknown>;
+	if (Object.keys(emailPatch).length > 0) {
+		const storedEmail = Object.hasOwn(repairPatch, 'email_processing_config')
+			? repairPatch.email_processing_config
+			: current.email_processing_config;
+		const email = storedEmail ? JSON.parse(storedEmail as string) : {};
+		kitPatch.email_processing_config = JSON.stringify({ ...EMAIL_DEFAULTS, ...email, ...emailPatch });
+	}
+
+	const updatePatch = { ...repairPatch, ...kitPatch };
+	if (Object.keys(updatePatch).length === 0) return;
+	kit
+		.updateTable(settings)
+		.set(updatePatch as Update<typeof settings>)
+		.where(eq(settings.id, current.id))
+		.executeSync();
 }
 
 export function ensureDefaultBenefitTemplates(): void {

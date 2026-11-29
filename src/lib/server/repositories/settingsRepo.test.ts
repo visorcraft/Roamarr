@@ -1,6 +1,6 @@
 import { test, expect, vi } from 'vitest';
 
-const ctx = vi.hoisted(() => ({ kit: null as never }));
+const ctx = vi.hoisted(() => ({ kit: null as unknown as KitDatabase }));
 vi.mock('$lib/server/db', async () => {
 	const { freshDb } = await import('../../../../tests/helpers');
 	Object.assign(ctx, freshDb());
@@ -18,7 +18,14 @@ import {
 	deleteBenefitTemplate
 } from './settingsRepo';
 import { settings } from '$lib/server/db/mongrelSchema';
-import { eq } from '@visorcraft/mongreldb-kit';
+import {
+	eq,
+	findByPk,
+	KitValidationError,
+	runSyncTxn,
+	toCells,
+	type KitDatabase
+} from '@visorcraft/mongreldb-kit';
 
 test('getSettings returns the singleton row with defaults', () => {
 	const s = getSettings();
@@ -55,9 +62,9 @@ test('updateSettings patches the singleton row', () => {
 	expect(s.smtpHost).toBe('smtp.example.com');
 	expect(s.smtpPort).toBe(587);
 
-	const raw = (ctx as { kit: import('@visorcraft/mongreldb-kit').KitDatabase }).kit
+	const raw = ctx.kit
 		.selectFrom(settings)
-		.where(eq(settings.id, BigInt(1n)))
+		.where(eq(settings.id, 1n))
 		.executeSync()[0];
 	expect(raw.instance_name).toBe('Trips');
 	expect(raw.smtp_port).toBe(587n);
@@ -69,7 +76,7 @@ test('nullable lead defaults do not mask explicit zero', () => {
 	expect(s.defaultFlightCheckinLeadHours).toBe(0);
 	expect(s.defaultDocumentExpiryLeadDays).toBe(0);
 
-	(ctx as { kit: import('@visorcraft/mongreldb-kit').KitDatabase }).kit
+	ctx.kit
 		.updateTable(settings)
 		.set({
 			default_flight_checkin_lead_hours: null,
@@ -137,6 +144,172 @@ test('sessionCookieSameSite round-trips', () => {
 	expect(getSettings().sessionCookieSameSite).toBe('lax');
 });
 
-test('sessionCookieSameSite rejects invalid values', () => {
-	expect(() => updateSettings({ sessionCookieSameSite: 'none' as any })).toThrow();
+function settingsRows() {
+	return ctx.kit.selectFrom(settings).executeSync();
+}
+
+function seedSettings() {
+	updateSettings({ setupComplete: true, instanceName: 'My trips', smtpPass: 'encrypted-secret' });
+}
+
+function corruptSettings() {
+	const row = settingsRows()[0]!;
+	const db = ctx.kit.nativeDb;
+	const native = findByPk(db, settings, row.id)!;
+	// Allow the fixture to persist NULLs without the engine filling in defaults.
+	const columns = db.tableColumnSpecs(settings.name);
+	for (const name of ['default_currency', 'session_cookie_same_site']) {
+		const column = columns.find((col) => col.name === name)!;
+		db.alterColumn(settings.name, name, { ...column, nullable: true, defaultValue: undefined });
+	}
+	runSyncTxn(ctx.kit, (txn) => {
+		txn.delete(settings.name, native.rowId);
+		txn.put(settings.name, toCells(settings, {
+			...row,
+			default_currency: null,
+			session_cookie_same_site: null
+		}));
+	});
+	expect(settingsRows()[0]).toMatchObject({
+		default_currency: null,
+		session_cookie_same_site: null
+	});
+}
+
+function withFailingSettingsPut(write: () => void) {
+	const native = ctx.kit.nativeDb;
+	const begin = native.begin.bind(native);
+	const beginSpy = vi.spyOn(native, 'begin').mockImplementation(() => {
+		const txn = begin();
+		const put = txn.put.bind(txn);
+		txn.put = (table, cells) => {
+			const result = put(table, cells);
+			if (table === settings.name) throw new Error('simulated settings put failure');
+			return result;
+		};
+		return txn;
+	});
+	try {
+		expect(write).toThrow('simulated settings put failure');
+	} finally {
+		beginSpy.mockRestore();
+	}
+}
+
+test('updateSettings initializes a missing singleton before applying its patch', () => {
+	ctx.kit.deleteFrom(settings).where(eq(settings.id, 1n)).executeSync();
+	updateSettings({ instanceName: 'Initialized trips' });
+	expect(settingsRows()).toEqual([expect.objectContaining({
+		id: 1n,
+		instance_name: 'Initialized trips',
+		setup_complete: false
+	})]);
+});
+
+test('updateSettings clears nullable columns and preserves omitted fields', () => {
+	seedSettings();
+	updateSettings({
+		smtpHost: 'smtp.example.com',
+		smtpPort: 587,
+		webhookUrl: 'https://example.com/hooks',
+		oauthClientAllowList: ['client'],
+		globalImapHost: 'imap.example.com',
+		globalImapUsername: 'traveler'
+	});
+	const [before] = settingsRows();
+	updateSettings({
+		smtpHost: null,
+		smtpPort: null,
+		webhookUrl: null,
+		oauthClientAllowList: null,
+		smtpPass: undefined,
+		globalImapHost: null,
+		globalImapUsername: undefined
+	});
+	expect(settingsRows()).toEqual([{
+		...before,
+		smtp_host: null,
+		smtp_port: null,
+		webhook_url: null,
+		oauth_client_allow_list: null,
+		email_processing_config: expect.any(String)
+	}]);
+	expect(getSettings()).toMatchObject({ globalImapHost: null, globalImapUsername: 'traveler' });
+});
+
+test('updateSettings preserves the singleton when validation fails', () => {
+	seedSettings();
+	const before = settingsRows();
+	expect(() =>
+		updateSettings({ sessionCookieSameSite: 'none' as never, smtpPass: null })
+	).toThrow(KitValidationError);
+	expect(settingsRows()).toEqual(before);
+});
+
+test('updateSettings rolls back when a staged put throws', () => {
+	seedSettings();
+	const before = settingsRows();
+	withFailingSettingsPut(() => updateSettings({ instanceName: 'Lost update', smtpPass: null }));
+	expect(settingsRows()).toEqual(before);
+});
+
+test('getSettings rolls back a failed repair and preserves valid fields when retried', () => {
+	seedSettings();
+	ctx.kit.updateTable(settings).set({ default_flight_checkin_lead_hours: null }).executeSync();
+	corruptSettings();
+	const [before] = settingsRows();
+	withFailingSettingsPut(getSettings);
+	expect(settingsRows()).toEqual([before]);
+
+	expect(getSettings()).toMatchObject({
+		defaultCurrency: 'USD',
+		sessionCookieSameSite: 'lax',
+		setupComplete: true,
+		instanceName: 'My trips',
+		smtpPass: 'encrypted-secret',
+		defaultFlightCheckinLeadHours: 24
+	});
+	expect(settingsRows()).toEqual([{
+		...before,
+		default_currency: 'USD',
+		session_cookie_same_site: 'lax'
+	}]);
+});
+
+test('getSettings stops after one unsuccessful repair', () => {
+	corruptSettings();
+	const update = ctx.kit.updateTable.bind(ctx.kit);
+	const repair = vi.spyOn(ctx.kit, 'updateTable').mockImplementation((table) => {
+		const builder = update(table);
+		vi.spyOn(builder, 'executeSync').mockReturnValue([]);
+		return builder;
+	});
+	try {
+		expect(getSettings).toThrow('Settings row remains invalid after repair');
+		expect(repair).toHaveBeenCalledTimes(1);
+	} finally {
+		repair.mockRestore();
+		getSettings();
+	}
+});
+
+test('updateSettings repairs stored corruption and validates the caller patch together', () => {
+	seedSettings();
+	corruptSettings();
+	const [before] = settingsRows();
+	expect(() =>
+		updateSettings({ instanceName: 'New name', sessionCookieSameSite: 'none' as never })
+	).toThrow(KitValidationError);
+	expect(settingsRows()).toEqual([before]);
+
+	withFailingSettingsPut(() => updateSettings({ instanceName: 'New name' }));
+	expect(settingsRows()).toEqual([before]);
+
+	updateSettings({ instanceName: 'New name' });
+	expect(settingsRows()).toEqual([{
+		...before,
+		instance_name: 'New name',
+		default_currency: 'USD',
+		session_cookie_same_site: 'lax'
+	}]);
 });

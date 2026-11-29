@@ -11,7 +11,7 @@ import {
 import { logAudit } from '$lib/server/audit';
 import type { Row, Insert, Update } from '@visorcraft/mongreldb-kit';
 import type { PlaceStatus } from '$lib/server/db/mongrelSchema';
-import { toBigInt, idFromBigInt, optionalBigInt, optionalNumber, optionalFkNumber, nullableText, kitReinsertWithId } from './repositories/kitHelpers';
+import { toBigInt, idFromBigInt, optionalBigInt, optionalNumber, optionalFkNumber, nullableText } from './repositories/kitHelpers';
 
 /** Fire-and-forget semantic index refresh; no-op when embeddings are disabled. */
 function schedulePlaceIndex(placeId: number): void {
@@ -375,22 +375,13 @@ export function updatePlace(id: number, userId: number, input: PlacePatch): Plac
 	}
 	if (Object.keys(patch).length === 0) return existing;
 
-	let row: Row<typeof places>;
-	if (Object.values(patch).some((value) => value === null)) {
-		const existingRow = kit
-			.selectFrom(places)
-			.where(and(eq(places.id, toBigInt(id)), eq(places.user_id, toBigInt(userId))))
-			.executeSync()[0]!;
-		row = kitReinsertWithId(places, existingRow, patch) as Row<typeof places>;
-	} else {
-		const rows = kit
-			.updateTable(places)
-			.set(patch as Update<typeof places>)
-			.where(and(eq(places.id, toBigInt(id)), eq(places.user_id, toBigInt(userId))))
-			.executeSync();
-		row = rows[0]!;
-	}
-	const updated = toPlace(row);
+	const rows = kit
+		.updateTable(places)
+		.set(patch as Update<typeof places>)
+		.where(and(eq(places.id, toBigInt(id)), eq(places.user_id, toBigInt(userId))))
+		.executeSync();
+	if (rows.length === 0) throw error(404, 'Not found');
+	const updated = toPlace(rows[0]!);
 	schedulePlaceIndex(updated.id);
 	return updated;
 }
@@ -421,45 +412,29 @@ export async function deletePlace(id: number, userId: number): Promise<bigint> {
 // Place GPX tracks
 // ============================================================================
 
-/** Set or clear image_attachment_id (gallery cover); NULL requires the delete+reinsert path. */
+/** Set or clear image_attachment_id (gallery cover). */
 export function setPlaceImageAttachment(
 	id: number,
 	userId: number,
 	attachmentId: number | null
 ): Place {
-	const existingRow = kit
-		.selectFrom(places)
-		.where(and(eq(places.id, toBigInt(id)), eq(places.user_id, toBigInt(userId))))
-		.executeSync()[0];
-	if (!existingRow) throw error(404, 'Not found');
-	if (attachmentId == null) {
-		const row = kitReinsertWithId(places, existingRow, { image_attachment_id: null });
-		return toPlace(row as Row<typeof places>);
-	}
 	const rows = kit
 		.updateTable(places)
-		.set({ image_attachment_id: toBigInt(attachmentId) } as Update<typeof places>)
+		.set({ image_attachment_id: optionalBigInt(attachmentId) })
 		.where(and(eq(places.id, toBigInt(id)), eq(places.user_id, toBigInt(userId))))
 		.executeSync();
+	if (rows.length === 0) throw error(404, 'Not found');
 	return toPlace(rows[0]!);
 }
 
-/** Set or clear gpx_attachment_id; NULL requires the delete+reinsert path. */
+/** Set or clear gpx_attachment_id. */
 function setPlaceGpxAttachment(id: number, userId: number, attachmentId: number | null): Place {
-	const existingRow = kit
-		.selectFrom(places)
-		.where(and(eq(places.id, toBigInt(id)), eq(places.user_id, toBigInt(userId))))
-		.executeSync()[0];
-	if (!existingRow) throw error(404, 'Not found');
-	if (attachmentId == null) {
-		const row = kitReinsertWithId(places, existingRow, { gpx_attachment_id: null });
-		return toPlace(row as Row<typeof places>);
-	}
 	const rows = kit
 		.updateTable(places)
-		.set({ gpx_attachment_id: toBigInt(attachmentId) } as Update<typeof places>)
+		.set({ gpx_attachment_id: optionalBigInt(attachmentId) })
 		.where(and(eq(places.id, toBigInt(id)), eq(places.user_id, toBigInt(userId))))
 		.executeSync();
+	if (rows.length === 0) throw error(404, 'Not found');
 	return toPlace(rows[0]!);
 }
 
@@ -520,21 +495,13 @@ export function setPlaceVisited(id: number, userId: number, visited: boolean): P
 	const patch: Record<string, unknown> = visited
 		? { status: 'visited', visited_at: existing.visitedAt ?? nowIso() }
 		: { status: 'planned', visited_at: null };
-	let row: Row<typeof places>;
-	if (!visited) {
-		const existingRow = kit
-			.selectFrom(places)
-			.where(and(eq(places.id, toBigInt(id)), eq(places.user_id, toBigInt(userId))))
-			.executeSync()[0]!;
-		row = kitReinsertWithId(places, existingRow, patch) as Row<typeof places>;
-	} else {
-		row = kit
-			.updateTable(places)
-			.set(patch as Update<typeof places>)
-			.where(and(eq(places.id, toBigInt(id)), eq(places.user_id, toBigInt(userId))))
-			.executeSync()[0]!;
-	}
-	const updated = toPlace(row);
+	const rows = kit
+		.updateTable(places)
+		.set(patch as Update<typeof places>)
+		.where(and(eq(places.id, toBigInt(id)), eq(places.user_id, toBigInt(userId))))
+		.executeSync();
+	if (rows.length === 0) throw error(404, 'Not found');
+	const updated = toPlace(rows[0]!);
 	schedulePlaceIndex(updated.id);
 	return updated;
 }

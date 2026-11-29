@@ -19,7 +19,7 @@ import { logAudit } from '../audit';
 import { compareRows } from '../sortUtils';
 import { nowIso } from '../tz';
 import type { Row, Insert, Update } from '@visorcraft/mongreldb-kit';
-import { toBigInt, idFromBigInt, optionalBigInt, optionalNumber, optionalFkNumber, nullableText, kitReinsertWithId, getConstraintKit } from './kitHelpers';
+import { toBigInt, idFromBigInt, optionalBigInt, optionalNumber, optionalFkNumber, nullableText, getConstraintKit } from './kitHelpers';
 
 // ============================================================================
 // Insurance policies
@@ -200,33 +200,13 @@ export function updateInsurancePolicy(
 	if (!existing) throw error(404, 'Not found');
 
 	const patch = toKitInsurancePolicyInput(input);
-	let row: Row<typeof insurancePolicies>;
-	if (input.tripId === null) {
-		const existingRow = kit
-			.selectFrom(insurancePolicies)
-			.where(
-				and(
-					eq(insurancePolicies.id, toBigInt(id)),
-					eq(insurancePolicies.user_id, toBigInt(userId))
-				)
-			)
-			.executeSync()[0]!;
-		row = kitReinsertWithId(insurancePolicies, existingRow, patch) as Row<typeof insurancePolicies>;
-	} else {
-		const rows = kit
-			.updateTable(insurancePolicies)
-			.set(patch)
-			.where(
-				and(
-					eq(insurancePolicies.id, toBigInt(id)),
-					eq(insurancePolicies.user_id, toBigInt(userId))
-				)
-			)
-			.executeSync();
-		row = rows[0]!;
-	}
-	const updated = toInsurancePolicy(row);
-	return updated;
+	const rows = kit
+		.updateTable(insurancePolicies)
+		.set(patch)
+		.where(and(eq(insurancePolicies.id, toBigInt(id)), eq(insurancePolicies.user_id, toBigInt(userId))))
+		.executeSync();
+	if (rows.length === 0) throw error(404, 'Not found');
+	return toInsurancePolicy(rows[0]!);
 }
 
 export function deleteInsurancePolicy(id: number, userId: number): bigint {
@@ -249,19 +229,12 @@ export function attachInsurancePolicyToTrip(userId: number, policyId: number, tr
 }
 
 export function detachInsurancePolicyFromTrip(userId: number, policyId: number) {
-	const existing = getInsurancePolicyById(policyId, userId);
-	if (!existing) throw error(404, 'Not found');
-
-	const existingRow = kit
-		.selectFrom(insurancePolicies)
-		.where(
-			and(
-				eq(insurancePolicies.id, toBigInt(policyId)),
-				eq(insurancePolicies.user_id, toBigInt(userId))
-			)
-		)
-		.executeSync()[0]!;
-	kitReinsertWithId(insurancePolicies, existingRow, { trip_id: null });
+	const rows = kit
+		.updateTable(insurancePolicies)
+		.set({ trip_id: null })
+		.where(and(eq(insurancePolicies.id, toBigInt(policyId)), eq(insurancePolicies.user_id, toBigInt(userId))))
+		.executeSync();
+	if (rows.length === 0) throw error(404, 'Not found');
 }
 
 // ============================================================================

@@ -22,8 +22,16 @@ import {
 	nullableText,
 	kitReinsertWithId
 } from './kitHelpers';
-import { travelDocuments, insurancePolicies, tripDayNotes, cards } from '$lib/server/db/mongrelSchema';
-import { createCard } from './profileRepo';
+import { travelDocuments, insurancePolicies, tripDayNotes, cards, places, attachments } from '$lib/server/db/mongrelSchema';
+import { createCard, updateTravelDocument } from './profileRepo';
+import { detachInsurancePolicyFromTrip, updateInsurancePolicy } from './profileInsuranceRepo';
+import {
+	removePlaceGpx,
+	setPlaceImageAttachment,
+	setPlaceVisited,
+	updatePlace
+} from '$lib/server/places';
+import { setDayNote } from '$lib/server/tripDayNotes';
 import { actions as createCardActions } from '../../../routes/cards/new/+page.server';
 import { actions as editCardActions } from '../../../routes/cards/[id]/edit/+page.server';
 
@@ -254,6 +262,153 @@ test('kitReinsertWithId rolls back when put throws after delete is staged', () =
 	expect(stored!.companion_id).toBe(BigInt(companion.id));
 	expect(stored!.number).toBe(inserted.number);
 	expect(decrypt(stored!.number!)).toBe(plain);
+});
+
+async function expectAtomicUpdate(
+	tableName: string,
+	read: () => unknown,
+	write: () => unknown
+) {
+	const before = read();
+	expect(before).toBeDefined();
+	const native = ctx.kit.nativeDb;
+	const begin = native.begin.bind(native);
+	const beginSpy = vi.spyOn(native, 'begin').mockImplementation(() => {
+		const txn = begin();
+		const put = txn.put.bind(txn);
+		txn.put = (table, cells) => {
+			const result = put(table, cells);
+			if (table === tableName) throw new Error('simulated update put failure');
+			return result;
+		};
+		return txn;
+	});
+	const updateSpy = vi.spyOn(ctx.kit, 'updateTable');
+	try {
+		await expect(Promise.resolve().then(write)).rejects.toThrow('simulated update put failure');
+		expect(updateSpy).toHaveBeenCalledTimes(1);
+	} finally {
+		beginSpy.mockRestore();
+		updateSpy.mockRestore();
+	}
+	expect(read()).toEqual(before);
+	await write();
+}
+
+test('updateTravelDocument atomically clears companion_id and retains the document number', async () => {
+	const user = makeUser(ctx.kit);
+	const trip = makeTrip(ctx.kit, user.id);
+	const companion = makeCompanion(ctx.kit, trip.id);
+	const number = 'P9876543';
+	const inserted = ctx.kit
+		.insertInto(travelDocuments)
+		.values({
+			user_id: BigInt(user.id),
+			companion_id: BigInt(companion.id),
+			type: 'passport',
+			number: encrypt(number)
+		})
+		.executeSync();
+	const read = () =>
+		ctx.kit.selectFrom(travelDocuments).where(eq(travelDocuments.id, inserted.id)).executeSync()[0];
+
+	await expectAtomicUpdate(travelDocuments.name, read, () =>
+		updateTravelDocument(Number(inserted.id), user.id, { type: 'passport', companionId: null, number })
+	);
+	expect(read()?.companion_id).toBeNull();
+	expect(decrypt(read()!.number!)).toBe(number);
+});
+
+test.each([
+	['updateInsurancePolicy', (id: number, userId: number) =>
+		updateInsurancePolicy(id, userId, { provider: 'Acme Cover', tripId: null })],
+	['detachInsurancePolicyFromTrip', (id: number, userId: number) =>
+		detachInsurancePolicyFromTrip(userId, id)]
+] as const)('%s atomically clears trip_id', async (_name, clearTrip) => {
+	const user = makeUser(ctx.kit);
+	const trip = makeTrip(ctx.kit, user.id);
+	const inserted = ctx.kit
+		.insertInto(insurancePolicies)
+		.values({
+			user_id: BigInt(user.id),
+			provider: 'Acme Cover',
+			trip_id: BigInt(trip.id)
+		})
+		.executeSync();
+	const read = () =>
+		ctx.kit.selectFrom(insurancePolicies).where(eq(insurancePolicies.id, inserted.id)).executeSync()[0];
+
+	await expectAtomicUpdate(insurancePolicies.name, read, () => clearTrip(Number(inserted.id), user.id));
+	expect(read()).toMatchObject({ trip_id: null, provider: 'Acme Cover' });
+});
+
+test.each([
+	['updatePlace', 'address', (id: number, userId: number) => updatePlace(id, userId, { address: null })],
+	['setPlaceImageAttachment', 'image_attachment_id', (id: number, userId: number) => setPlaceImageAttachment(id, userId, null)],
+	['setPlaceVisited', 'visited_at', (id: number, userId: number) => setPlaceVisited(id, userId, false)]
+] as const)('%s atomically clears %s', async (_name, column, clearField) => {
+	const user = makeUser(ctx.kit);
+	const inserted = ctx.kit
+		.insertInto(places)
+		.values({
+			user_id: BigInt(user.id),
+			name: 'Trailhead',
+			address: 'Main Street',
+			status: 'visited',
+			visited_at: '2026-08-01T12:00:00.000Z',
+			image_attachment_id: 42n
+		})
+		.executeSync();
+	const read = () =>
+		ctx.kit.selectFrom(places).where(eq(places.id, inserted.id)).executeSync()[0];
+
+	await expectAtomicUpdate(places.name, read, () => clearField(Number(inserted.id), user.id));
+	expect(read()).toMatchObject({ [column]: null, name: 'Trailhead' });
+	if (column === 'visited_at') expect(read()?.status).toBe('planned');
+});
+
+test('removePlaceGpx atomically clears gpx_attachment_id', async () => {
+	const user = makeUser(ctx.kit);
+	const attachment = ctx.kit
+		.insertInto(attachments)
+		.values({
+			owner_id: BigInt(user.id),
+			storage_key: crypto.randomUUID(),
+			filename: 'track.gpx',
+			content_type: 'application/gpx+xml',
+			context: '{}'
+		})
+		.executeSync();
+	const inserted = ctx.kit
+		.insertInto(places)
+		.values({
+			user_id: BigInt(user.id),
+			name: 'Trailhead',
+			gpx_attachment_id: attachment.id
+		})
+		.executeSync();
+	const read = () =>
+		ctx.kit.selectFrom(places).where(eq(places.id, inserted.id)).executeSync()[0];
+
+	await expectAtomicUpdate(places.name, read, () => removePlaceGpx(user.id, Number(inserted.id)));
+	expect(read()).toMatchObject({ gpx_attachment_id: null, name: 'Trailhead' });
+});
+
+test('setDayNote atomically clears icon and preserves the unique guard', async () => {
+	const user = makeUser(ctx.kit);
+	const trip = makeTrip(ctx.kit, user.id);
+	const date = '2026-08-01';
+	const original = setDayNote(user.id, trip.id, date, { icon: 'star', body: 'Original note' });
+	const read = () =>
+		ctx.kit.selectFrom(tripDayNotes).where(eq(tripDayNotes.id, BigInt(original.id))).executeSync()[0];
+
+	await expectAtomicUpdate(tripDayNotes.name, read, () =>
+		setDayNote(user.id, trip.id, date, { icon: null, body: 'Updated note' })
+	);
+	expect(read()).toMatchObject({ icon: null, body: 'Updated note' });
+	expect(() =>
+		ctx.kit.insertInto(tripDayNotes).values({ trip_id: BigInt(trip.id), date, body: 'Duplicate note' }).executeSync()
+	).toThrow(KitDuplicateError);
 });
 
 const BAD_LAST4 = ['12', 'abcd', '12345', '4111111111111234'] as const;

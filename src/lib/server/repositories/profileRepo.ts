@@ -6,7 +6,7 @@ import { encrypt, decrypt } from '$lib/server/crypto';
 import { compareRows } from '$lib/server/sortUtils';
 import { nowIso } from '$lib/server/tz';
 import type { Row, Insert, Update } from '@visorcraft/mongreldb-kit';
-import { toBigInt, idFromBigInt, optionalBigInt, optionalNumber, optionalFkNumber, nullableText, kitReinsertWithId } from './kitHelpers';
+import { toBigInt, idFromBigInt, optionalBigInt, optionalNumber, optionalFkNumber, nullableText } from './kitHelpers';
 
 export * from './profileCardsRepo';
 export * from './profileInsuranceRepo';
@@ -193,33 +193,13 @@ export function updateTravelDocument(
 	if (!existing) throw error(404, 'Not found');
 
 	const patch = toKitTravelDocumentInput(input);
-	let row: Row<typeof travelDocuments>;
-	if (input.companionId === null) {
-		const existingRow = kit
-			.selectFrom(travelDocuments)
-			.where(
-				and(
-					eq(travelDocuments.id, toBigInt(id)),
-					eq(travelDocuments.user_id, toBigInt(userId))
-				)
-			)
-			.executeSync()[0]!;
-		row = kitReinsertWithId(travelDocuments, existingRow, patch) as Row<typeof travelDocuments>;
-	} else {
-		const rows = kit
-			.updateTable(travelDocuments)
-			.set(patch)
-			.where(
-				and(
-					eq(travelDocuments.id, toBigInt(id)),
-					eq(travelDocuments.user_id, toBigInt(userId))
-				)
-			)
-			.executeSync();
-		row = rows[0]!;
-	}
-	const updated = toTravelDocument(row);
-	return updated;
+	const rows = kit
+		.updateTable(travelDocuments)
+		.set(patch)
+		.where(and(eq(travelDocuments.id, toBigInt(id)), eq(travelDocuments.user_id, toBigInt(userId))))
+		.executeSync();
+	if (rows.length === 0) throw error(404, 'Not found');
+	return toTravelDocument(rows[0]!);
 }
 
 export function deleteTravelDocument(id: number, userId: number): bigint {

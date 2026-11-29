@@ -9,7 +9,6 @@ import { publishTripChanged } from './eventBus';
 import { requireEditableTrip, requireViewableTrip } from './ownership';
 import { Validator, formFail } from './validation';
 import { withTripAction } from './actions';
-import { kitReinsertWithId } from './repositories/kitHelpers';
 
 const BODY_MAX = 10000;
 
@@ -85,24 +84,11 @@ export function setDayNote(userId: number, tripId: number, date: unknown, input:
 	requireEditableTrip(userId, tripId);
 	const existing = findDayNoteRow(tripId, fields.date);
 	if (existing) {
-		let row: Row<typeof tripDayNotes>;
-		if (fields.icon === null && existing.icon != null) {
-			// Clearing the icon writes NULL, which updateTable cannot do.
-			row = kitReinsertWithId(
-				tripDayNotes,
-				existing as Record<string, unknown>,
-				{ icon: null, body: fields.body }
-			) as Row<typeof tripDayNotes>;
-		} else {
-			// null icon here means "already null": only the body changes.
-			const patch: Record<string, unknown> =
-				fields.icon === null ? { body: fields.body } : { icon: fields.icon, body: fields.body };
-			row = kit
-				.updateTable(tripDayNotes)
-				.set(patch as Update<typeof tripDayNotes>)
-				.where(eq(tripDayNotes.id, existing.id))
-				.executeSync()[0]!;
-		}
+		const row = kit
+			.updateTable(tripDayNotes)
+			.set({ icon: fields.icon, body: fields.body } as Update<typeof tripDayNotes>)
+			.where(eq(tripDayNotes.id, existing.id))
+			.executeSync()[0]!;
 		logAudit(userId, 'update', 'trip_day_note', Number(existing.id), { tripId, date: fields.date });
 		publishTripChanged(tripId);
 		return toDayNote(row);

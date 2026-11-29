@@ -147,10 +147,10 @@ test('setBudget updates existing cap', () => {
 		.where(and(eq(tripBudgetCategories.trip_id, BigInt(t.id)), eq(tripBudgetCategories.category, 'food')))
 		.executeSync()[0];
 	expect(Number(row!.amount)).toBe(15000);
-	expect(row!.currency).toBe('USD');
+	expect(row!.currency).toBe('EUR');
 });
 
-test('setTripBudget snapshots the editing users default currency and deleteTripBudget enforces ownership', () => {
+test('setTripBudget anchors the cap to the trip base currency and falls back to the user default', () => {
 	const kit = getKit();
 	const owner = makeSyncedUser(kit, {
 		email: 'bo@x.c',
@@ -159,7 +159,7 @@ test('setTripBudget snapshots the editing users default currency and deleteTripB
 		defaultCurrency: 'GBP'
 	});
 	const other = makeSyncedUser(kit, { email: 'bn@x.c', passwordHash: 'x', displayName: 'N' });
-	const t = makeSyncedTrip(kit, { ownerId: owner.id, name: 'T' });
+	const t = makeSyncedTrip(kit, { ownerId: owner.id, name: 'T', baseCurrency: 'EUR' });
 
 	const revBeforeRejectedSet = currentTripRev(t.id);
 	expect(() => setTripBudget(other.id, t.id, 'food', 10000)).toThrowError(
@@ -172,7 +172,17 @@ test('setTripBudget snapshots the editing users default currency and deleteTripB
 		.selectFrom(tripBudgetCategories)
 		.where(and(eq(tripBudgetCategories.trip_id, BigInt(t.id)), eq(tripBudgetCategories.category, 'food')))
 		.executeSync()[0];
-	expect(row!.currency).toBe('GBP');
+	expect(row!.currency).toBe('EUR');
+
+	const blankBase = makeSyncedTrip(kit, { ownerId: owner.id, name: 'Blank', baseCurrency: '' });
+	setTripBudget(owner.id, blankBase.id, 'lodging', 2000);
+	const fallback = kit
+		.selectFrom(tripBudgetCategories)
+		.where(
+			and(eq(tripBudgetCategories.trip_id, BigInt(blankBase.id)), eq(tripBudgetCategories.category, 'lodging'))
+		)
+		.executeSync()[0];
+	expect(fallback!.currency).toBe('GBP');
 
 	const revBeforeRejectedDelete = currentTripRev(t.id);
 	expect(() => deleteTripBudget(other.id, t.id, 'food')).toThrowError(
@@ -255,6 +265,45 @@ test('setTripBudget publishes once; deleteTripBudget skips publish and audit whe
 	} finally {
 		unsub();
 	}
+});
+
+test('converted foreign spend counts toward a base-currency cap', () => {
+	const kit = getKit();
+	const u = makeSyncedUser(kit, { email: 'b6@x.c', passwordHash: 'x', displayName: 'U' });
+	const t = makeSyncedTrip(kit, { ownerId: u.id, name: 'T', baseCurrency: 'USD' });
+
+	setBudget(t.id, 'food', 10000, 'USD');
+	setBudget(t.id, 'transport', 10000, 'USD');
+	setBudget(t.id, 'lodging', 20000, 'EUR');
+
+	const budgets = listBudgetsWithSpent(
+		t.id,
+		[
+			{ amount: 8000, currency: 'EUR', category: 'food', baseAmount: 7200, exchangeRate: 11111 },
+			{ amount: 1000, currency: 'USD', category: 'food' },
+			{ amount: 9000, currency: 'GBP', category: 'transport', baseAmount: 10000, exchangeRate: 12500 },
+			{ amount: 4000, currency: 'EUR', category: 'food', baseAmount: 3600, exchangeRate: 10000 },
+			{ amount: 5000, currency: 'JPY', category: 'food', baseAmount: null, exchangeRate: 15000 },
+			{ amount: 7000, currency: 'USD', category: 'lodging', baseAmount: 6400, exchangeRate: 11000 }
+		],
+		'USD'
+	);
+
+	const food = budgets.find((b) => b.category === 'food')!;
+	expect(food.spent).toBe(8200);
+	expect(food.unconvertedCount).toBe(2);
+	expect(food.alert).toBe('near');
+	expect(food.remaining).toBe(1800);
+
+	const transport = budgets.find((b) => b.category === 'transport')!;
+	expect(transport.spent).toBe(10000);
+	expect(transport.unconvertedCount).toBe(0);
+	expect(transport.alert).toBe('over');
+
+	const lodging = budgets.find((b) => b.category === 'lodging')!;
+	expect(lodging.spent).toBe(0);
+	expect(lodging.unconvertedCount).toBe(1);
+	expect(lodging.alert).toBe('ok');
 });
 
 test('invalid budget input throws 400 without publishing or writing', () => {

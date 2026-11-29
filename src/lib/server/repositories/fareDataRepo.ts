@@ -288,22 +288,48 @@ export interface FareWatchWithProvider extends FareWatch {
 	provider: FareProviderAccount;
 }
 
-export function listActiveFareWatches(opts: { limit?: number } = {}): FareWatchWithProvider[] {
-	const watchQuery = kit
+/** Minimum gap between scheduler checks of the same watch. */
+export const DEFAULT_FARE_CHECK_COOLDOWN_MS = 60 * 60 * 1000;
+
+export function listActiveFareWatches(
+	opts: { limit?: number; now?: Date; cooldownMs?: number } = {}
+): FareWatchWithProvider[] {
+	const enabledProviders = kit
+		.selectFrom(fareProviders)
+		.where(eq(fareProviders.enabled, true))
+		.executeSync();
+	if (enabledProviders.length === 0) return [];
+
+	const enabledProviderIds = enabledProviders.map((p) => p.id);
+	const providerMap = new Map(
+		enabledProviders.map((row) => {
+			const account = toFareProviderAccount(row);
+			return [account.id, account] as const;
+		})
+	);
+
+	const watchRows = kit
 		.selectFrom(fareWatches)
-		.where(eq(fareWatches.status, 'active'))
-		.orderBy(asc(fareWatches.last_checked_at));
-	const watchRows = (opts.limit != null ? watchQuery.limit(opts.limit) : watchQuery).executeSync();
-	if (watchRows.length === 0) return [];
+		.where(and(eq(fareWatches.status, 'active'), inList(fareWatches.provider_id, enabledProviderIds)))
+		.orderBy(asc(fareWatches.last_checked_at))
+		.executeSync();
 
-	const providerIds = Array.from(new Set(watchRows.map((w) => Number(w.provider_id))));
-	const providers = providerIds
-		.map((id) => getFareProviderById(id))
-		.filter((p): p is FareProviderAccount => p != null && p.enabled);
-	const providerMap = new Map(providers.map((p) => [p.id, p]));
+	let watches = watchRows.map(toFareWatch);
+	if (opts.now) {
+		const cooldownMs = opts.cooldownMs ?? DEFAULT_FARE_CHECK_COOLDOWN_MS;
+		if (cooldownMs > 0) {
+			const nowMs = opts.now.getTime();
+			watches = watches.filter((w) => {
+				if (w.lastCheckedAt == null) return true;
+				const checkedAt = Date.parse(w.lastCheckedAt);
+				if (Number.isNaN(checkedAt)) return true;
+				return nowMs - checkedAt >= cooldownMs;
+			});
+		}
+	}
+	if (opts.limit != null) watches = watches.slice(0, opts.limit);
 
-	return watchRows
-		.map(toFareWatch)
+	return watches
 		.filter((w) => providerMap.has(w.providerId))
 		.map((w) => ({ ...w, provider: providerMap.get(w.providerId)! }));
 }

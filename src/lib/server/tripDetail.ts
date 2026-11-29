@@ -75,7 +75,7 @@ export async function buildTripDetail(
 ) {
 	const view = loadTripFor(u.id, tripId);
 	const weather = await tripWeatherOverview(view.trip.id, u.id);
-	const baseCurrency = ((view.trip as Trip).baseCurrency as string | undefined) ?? 'USD';
+	const baseCurrency = (view.trip as Trip).baseCurrency || u.defaultCurrency || 'USD';
 	const companions = listTripCompanions(view.trip.id).map((c) =>
 		view.editor ? c : companionViewerProjection(c)
 	);
@@ -95,7 +95,7 @@ export async function buildTripDetail(
 	const expenseSummary = summarizeTripExpenses(expenses, companions, baseCurrency);
 	const expenseSettlement = computeSettlement(expenses, companions);
 	const budgets = view.editor
-		? listBudgetsWithSpent(view.trip.id, expenses, u.defaultCurrency ?? 'USD')
+		? listBudgetsWithSpent(view.trip.id, expenses, baseCurrency)
 		: [];
 	const journalEntries = view.editor ? listJournalEntriesForTrip(view.trip.id) : [];
 	const documentLinks = view.editor ? listDocumentLinksForTrip(view.trip.id) : [];
@@ -181,26 +181,28 @@ export async function buildTripDetail(
 			}))
 		: [];
 	if (view.owner) {
-		const providers = listFareProvidersForUser(u.id)
+		const allProviders = listFareProvidersForUser(u.id);
+		const providers = allProviders
 			.filter((p) => p.enabled)
-			.map((p) => ({
-				id: p.id,
-				providerKey: p.providerKey,
-				label: p.label
-			}));
+			.map(({ id, providerKey, label }) => ({ id, providerKey, label }));
+		const providerById = new Map(allProviders.map((p) => [p.id, p]));
 		const segmentTitleMap = new Map(view.segments.map((s) => [s.id, s.title]));
 		const watches = listFareWatchesForUser(u.id)
 			.filter((w) => w.tripId === view.trip.id)
-			.map((w) => ({
-				id: w.id,
-				status: w.status,
-				segmentId: w.segmentId,
-				providerKey: providers.find((p) => p.id === w.providerId)?.providerKey ?? null,
-				label: providers.find((p) => p.id === w.providerId)?.label ?? null,
-				lastCheckedAt: w.lastCheckedAt,
-				lastResultJson: w.lastResultJson,
-				segmentTitle: w.segmentId != null ? segmentTitleMap.get(w.segmentId) ?? null : null
-			}));
+			.map((w) => {
+				const provider = providerById.get(w.providerId);
+				return {
+					id: w.id,
+					status: w.status,
+					segmentId: w.segmentId,
+					providerKey: provider?.providerKey ?? null,
+					label: provider?.label ?? null,
+					providerEnabled: provider?.enabled ?? false,
+					lastCheckedAt: w.lastCheckedAt,
+					lastResultJson: w.lastResultJson,
+					segmentTitle: w.segmentId != null ? segmentTitleMap.get(w.segmentId) ?? null : null
+				};
+			});
 		const publicShareUrl = view.trip.publicToken
 			? `${url.origin}/share/${encodeURIComponent(view.trip.publicToken)}`
 			: null;

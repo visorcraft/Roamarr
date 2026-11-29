@@ -124,6 +124,8 @@ export function toggleWatch(
 	// existing row instead of stacking duplicate watches (and duplicate provider calls).
 	const existing = getFareWatchByTripAndProvider(tripId, providerId, sid);
 	if (existing) return existing;
+	const provider = getFareProviderById(providerId);
+	if (!provider || !provider.enabled) throw error(400, 'Provider not found or disabled');
 	const created = createFareWatch({ tripId, providerId, segmentId: sid, status: 'active' });
 	publishTripChanged(tripId);
 	return created;
@@ -162,10 +164,17 @@ export function deleteWatch(userId: number, watchId: number) {
 	if (deleted) publishTripChanged(tripId);
 }
 
-function previousSummary(watch: FareWatch): string | null {
+function priorGoodSummary(watch: FareWatch): string | null {
 	if (!watch.lastResultJson) return null;
 	try {
-		return (JSON.parse(watch.lastResultJson) as FareResult).summary ?? null;
+		const parsed = JSON.parse(watch.lastResultJson) as {
+			ok?: boolean;
+			summary?: unknown;
+			lastGoodSummary?: unknown;
+		};
+		if (typeof parsed.lastGoodSummary === 'string') return parsed.lastGoodSummary;
+		if (parsed.ok !== false && typeof parsed.summary === 'string') return parsed.summary;
+		return null;
 	} catch {
 		return null;
 	}
@@ -177,12 +186,16 @@ async function applyResult(
 	result: FareResult,
 	now: Date
 ) {
-	const prior = previousSummary(watch);
+	const prior = priorGoodSummary(watch);
+	const stored = result.ok
+		? { ...result, lastGoodSummary: result.summary }
+		: { ok: false, summary: result.summary, lastGoodSummary: prior };
 	updateFareWatch(watch.id, {
-		lastResultJson: JSON.stringify(result),
+		lastResultJson: JSON.stringify(stored),
 		lastCheckedAt: now.toISOString()
 	});
-	if (prior !== null && result.summary !== prior) {
+	publishTripChanged(watch.tripId);
+	if (result.ok && prior !== null && result.summary !== prior) {
 		await deliver(providerRow.userId, {
 			title: 'Fare watch update',
 			body: 'A fare watch result changed.',
@@ -215,7 +228,7 @@ export async function checkWatch(userId: number, watchId: number): Promise<FareR
 export const MAX_FARE_CHECKS_PER_TICK = 50;
 
 export async function runFareChecks(now: Date): Promise<{ checked: number }> {
-	const rows = listActiveFareWatches({ limit: MAX_FARE_CHECKS_PER_TICK });
+	const rows = listActiveFareWatches({ limit: MAX_FARE_CHECKS_PER_TICK, now });
 	for (const row of rows) {
 		const w = row;
 		const p = row.provider;

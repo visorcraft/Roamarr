@@ -31,12 +31,14 @@ import {
 	toggleWatch,
 	pauseWatch,
 	resumeWatch,
-	deleteWatch
+	deleteWatch,
+	checkWatch
 } from './index';
 import { makeKitUser } from '../../../../tests/kitHelpers';
 import { createTrip } from '../repositories/tripsRepo';
 import { createSegment } from '../repositories/segmentsRepo';
-import { getFareWatchById } from '../repositories/travelDataRepo';
+import { getFareWatchById, DEFAULT_FARE_CHECK_COOLDOWN_MS } from '../repositories/travelDataRepo';
+import { currentTripRev, subscribeUser } from '../eventBus';
 import { users, trips, fareProviders, fareWatches } from '../db/mongrelSchema';
 import { eq as kitEq } from '@visorcraft/mongreldb-kit';
 
@@ -163,8 +165,8 @@ test('runFareChecks skips paused watches and disabled providers', async () => {
 	const b = makeKitUser({ email: 'fare-skip-disabled@x.c' });
 	const t2 = createTrip(Number(b.id), { name: 'Disabled' });
 	const p2 = createProvider(Number(b.id), 'stub', 'B', 'K2', true);
-	updateProvider(Number(b.id), p2.id, 'B', '', false); // disable provider without changing key
 	const wDisabled = toggleWatch(Number(b.id), t2.id, p2.id);
+	updateProvider(Number(b.id), p2.id, 'B', '', false); // disable provider without changing key
 
 	await runFareChecks(new Date());
 
@@ -245,4 +247,88 @@ test('runFareChecks does not notify on the first check', async () => {
 	delivered.length = 0;
 	await runFareChecks(new Date());
 	expect(delivered.length).toBe(0);
+});
+
+test('toggleWatch rejects creating a new watch on a disabled provider', () => {
+	const u = makeKitUser({ email: 'fare-disabled-new@x.c' });
+	const t = createTrip(Number(u.id), { name: 'Disabled new' });
+	const p = createProvider(Number(u.id), 'stub', 'Off', 'K', false);
+	try {
+		toggleWatch(Number(u.id), t.id, p.id);
+		expect.unreachable();
+	} catch (cause) {
+		expect(cause).toMatchObject({ status: 400, body: { message: 'Provider not found or disabled' } });
+	}
+	const enabled = createProvider(Number(u.id), 'stub', 'On', 'K', true);
+	const existing = toggleWatch(Number(u.id), t.id, enabled.id);
+	updateProvider(Number(u.id), enabled.id, 'On', '', false);
+	expect(toggleWatch(Number(u.id), t.id, enabled.id).id).toBe(existing.id);
+});
+
+test('a transient failure keeps the last good summary and does not notify', async () => {
+	const u = makeKitUser({ email: 'fare-fail@x.c' });
+	const t = createTrip(Number(u.id), { name: 'Fail' });
+	const p = createProvider(Number(u.id), 'stub', 'A', 'K', true);
+	const w = toggleWatch(Number(u.id), t.id, p.id);
+	const original = registry.stub.check;
+	const seen: Array<{ type: string; id: number }> = [];
+	const unsub = subscribeUser(Number(u.id), (e) => seen.push(e as { type: string; id: number }))!;
+	try {
+		registry.stub.check = async () => ({ ok: true, summary: 'fare A' });
+		const rev = currentTripRev(t.id);
+		await checkWatch(Number(u.id), w.id);
+		expect(currentTripRev(t.id)).toBe(rev + 1);
+		expect(delivered).toHaveLength(0);
+
+		delivered.length = 0;
+		seen.length = 0;
+		const checkedAt = getFareWatchById(w.id)!.lastCheckedAt;
+		registry.stub.check = async () => ({ ok: false, summary: 'down' });
+		await checkWatch(Number(u.id), w.id);
+		expect(delivered).toHaveLength(0);
+		const failed = getFareWatchById(w.id)!;
+		expect(failed.lastCheckedAt).not.toBe(checkedAt);
+		expect(JSON.parse(failed.lastResultJson!).lastGoodSummary).toBe('fare A');
+		expect(seen.some((e) => e.type === 'trip' && e.id === t.id)).toBe(true);
+
+		delivered.length = 0;
+		registry.stub.check = async () => ({ ok: true, summary: 'fare A' });
+		await checkWatch(Number(u.id), w.id);
+		expect(delivered).toHaveLength(0);
+
+		registry.stub.check = async () => ({ ok: true, summary: 'fare B' });
+		await checkWatch(Number(u.id), w.id);
+		expect(delivered).toHaveLength(1);
+		expect(delivered[0].m.link).toBe(`/trips/${t.id}`);
+	} finally {
+		registry.stub.check = original;
+		unsub();
+	}
+});
+
+test('runFareChecks respects the 60-minute cooldown', async () => {
+	const u = makeKitUser({ email: 'fare-cool@x.c' });
+	const t = createTrip(Number(u.id), { name: 'Cool' });
+	const recentProvider = createProvider(Number(u.id), 'stub', 'Recent', 'K', true);
+	const dueProvider = createProvider(Number(u.id), 'stub', 'Due', 'K', true);
+	const recent = toggleWatch(Number(u.id), t.id, recentProvider.id);
+	const due = toggleWatch(Number(u.id), t.id, dueProvider.id);
+	const now = new Date('2026-06-15T12:00:00.000Z');
+	const recentAt = new Date(now.getTime() - 30 * 60 * 1000).toISOString();
+	const dueAt = new Date(now.getTime() - DEFAULT_FARE_CHECK_COOLDOWN_MS - 1000).toISOString();
+	(ctx as { kit: import('@visorcraft/mongreldb-kit').KitDatabase }).kit
+		.updateTable(fareWatches)
+		.set({ last_checked_at: recentAt })
+		.where(kitEq(fareWatches.id, BigInt(recent.id)))
+		.executeSync();
+	(ctx as { kit: import('@visorcraft/mongreldb-kit').KitDatabase }).kit
+		.updateTable(fareWatches)
+		.set({ last_checked_at: dueAt })
+		.where(kitEq(fareWatches.id, BigInt(due.id)))
+		.executeSync();
+
+	await runFareChecks(now);
+
+	expect(getFareWatchById(recent.id)!.lastCheckedAt).toBe(recentAt);
+	expect(getFareWatchById(due.id)!.lastCheckedAt).toBe(now.toISOString());
 });

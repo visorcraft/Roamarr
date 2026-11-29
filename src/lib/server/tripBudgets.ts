@@ -18,12 +18,15 @@ interface BudgetWithSpent {
 	spent: number;
 	remaining: number | null;
 	alert: BudgetAlertLevel;
+	unconvertedCount: number;
 }
 
 interface BudgetExpense {
 	amount: number;
 	currency?: string | null;
 	category?: string | null;
+	baseAmount?: number | null;
+	exchangeRate?: number | null;
 }
 
 function assertCategory(category: string): BudgetCategory {
@@ -84,7 +87,7 @@ export function setBudget(tripId: number, category: BudgetCategory, amount: numb
 
 	const existing = expensesRepo.getBudgetCategoryByTripAndCategory(tripId, category);
 	const row = existing
-		? expensesRepo.updateBudgetCategory(existing.id, { amount })!
+		? expensesRepo.updateBudgetCategory(existing.id, { amount, currency: normalizedCurrency })!
 		: expensesRepo.createBudgetCategory({ tripId, category, amount, currency: normalizedCurrency });
 	publishTripChanged(tripId);
 	return row;
@@ -116,21 +119,41 @@ export function listBudgetsWithSpent(
 		}
 	}
 
-	const spentByCategoryCurrency = new Map<string, number>();
+	const spentByCategory = new Map<BudgetCategory, number>();
+	const unconvertedByCategory = new Map<BudgetCategory, number>();
 	for (const e of expenses) {
 		const bucket = bucketForExpense(e);
-		const currency = normalizeCurrency(e.currency ?? defaultCurrency);
-		const key = `${bucket}:${currency}`;
-		spentByCategoryCurrency.set(key, (spentByCategoryCurrency.get(key) ?? 0) + e.amount);
+		const capCurrency = capByCategory.get(bucket)?.currency ?? defaultCurrency;
+		const expenseCurrency = normalizeCurrency(e.currency ?? defaultCurrency);
+		if (expenseCurrency === capCurrency) {
+			spentByCategory.set(bucket, (spentByCategory.get(bucket) ?? 0) + e.amount);
+		} else if (
+			capCurrency === defaultCurrency &&
+			e.exchangeRate != null &&
+			e.exchangeRate !== 10000 &&
+			e.baseAmount != null
+		) {
+			spentByCategory.set(bucket, (spentByCategory.get(bucket) ?? 0) + e.baseAmount);
+		} else {
+			unconvertedByCategory.set(bucket, (unconvertedByCategory.get(bucket) ?? 0) + 1);
+		}
 	}
 
 	return BUDGET_CATEGORIES.map((category) => {
 		const cap = capByCategory.get(category);
 		const amount = cap?.amount ?? null;
 		const currency = cap?.currency ?? defaultCurrency;
-		const spent = spentByCategoryCurrency.get(`${category}:${currency}`) ?? 0;
+		const spent = spentByCategory.get(category) ?? 0;
 		const remaining = amount != null ? amount - spent : null;
-		return { category, amount, currency, spent, remaining, alert: computeAlert(spent, amount) };
+		return {
+			category,
+			amount,
+			currency,
+			spent,
+			remaining,
+			alert: computeAlert(spent, amount),
+			unconvertedCount: unconvertedByCategory.get(category) ?? 0
+		};
 	});
 }
 
@@ -140,9 +163,9 @@ export function setTripBudget(
 	category: BudgetCategory,
 	amount: number
 ) {
-	requireEditableTrip(userId, tripId);
+	const trip = requireEditableTrip(userId, tripId);
 	const u = usersRepo.getUserById(userId);
-	const row = setBudget(tripId, category, amount, u?.default_currency ?? 'USD');
+	const row = setBudget(tripId, category, amount, trip.baseCurrency || u?.default_currency || 'USD');
 	logAudit(userId, 'set', 'trip_budget_category', row.id, {
 		tripId,
 		category,

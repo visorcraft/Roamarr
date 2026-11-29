@@ -101,6 +101,7 @@
 	let showTypeFilters = $state(false);
 	let sortAscending = $state(true);
 	let segmentPanelTab = $state<SegmentPanelTab>('details');
+	let editingBudgetCategory = $state<string | null>(null);
 	let deleteSegmentTarget = $state<SegmentRow | null>(null);
 	let reminderFeedback = $state<string | null>(null);
 	let travelerCategory = $state('adult');
@@ -249,9 +250,24 @@
 		return id === 'owner' ? 'You' : (companionNameMap.get(id) ?? 'Unknown');
 	}
 
+	function budgetPercent(spent: number, amount: number | null): number {
+		if (amount == null || amount <= 0) return 0;
+		return Math.min(100, Math.max(0, Math.round((spent / amount) * 100)));
+	}
+
+	function fareWatchSummary(raw: string | null | undefined): string | null {
+		if (!raw) return null;
+		try {
+			const parsed = JSON.parse(raw) as { summary?: unknown };
+			return typeof parsed.summary === 'string' && parsed.summary ? parsed.summary : null;
+		} catch {
+			return null;
+		}
+	}
+
 	function exportExpensesCsv() {
 		const csv = buildExpensesCsv(data.expenses ?? [], companionNameMap);
-		const blob = new Blob([csv], { type: 'text/csv' });
+		const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' });
 		const url = URL.createObjectURL(blob);
 		const a = document.createElement('a');
 		a.href = url;
@@ -1175,16 +1191,50 @@
 					<div class="mt-5 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
 						{#each data.budgets as budget (budget.category)}
 							<div class="trip-modern-list-row min-h-24 flex-col items-stretch">
-								<strong class="capitalize">{budget.category}</strong>
+								<div class="flex flex-wrap items-center gap-2">
+									<strong class="capitalize">{budget.category}</strong>
+									{#if budget.amount != null && budget.alert === 'over'}
+										<span class="badge badge-red badge-compact">Over budget</span>
+									{:else if budget.amount != null && budget.alert === 'near'}
+										<span class="badge badge-amber badge-compact">Near limit</span>
+									{/if}
+								</div>
 								{#if budget.amount != null}
+									<p class="text-sm font-mono">{formatCents(budget.spent, budget.currency)} / {formatCents(budget.amount, budget.currency)}</p>
 									<p class="trip-modern-panel-muted text-sm">{formatCents(budget.remaining ?? 0, budget.currency)} remaining</p>
-								{:else if isEditor}
-									<form method="POST" action="?/setBudget" class="flex flex-wrap items-center gap-2" use:enhance={refreshTripAction}>
-										<input type="hidden" name="category" value={budget.category} />
-										<input name="amount" type="number" min="0.01" step="0.01" inputmode="decimal" class="input input-compact w-28" placeholder="Amount" required />
-										<span class="badge badge-slate badge-compact font-mono">{budget.currency}</span>
-										<button class="btn btn-primary btn-sm">Set cap</button>
-									</form>
+									<div class="progress-track"><div class="progress-fill" style="width: {budgetPercent(budget.spent, budget.amount)}%;"></div></div>
+									{#if budget.unconvertedCount > 0}
+										<p class="trip-modern-panel-muted text-sm">+{budget.unconvertedCount} unconverted foreign expense{budget.unconvertedCount === 1 ? '' : 's'}</p>
+									{/if}
+									{#if isEditor}
+										{#if editingBudgetCategory === budget.category}
+											<form method="POST" action="?/setBudget" class="flex flex-wrap items-center gap-2" use:enhance={refreshTripAction}>
+												<input type="hidden" name="category" value={budget.category} />
+												<input name="amount" type="number" min="0.01" step="0.01" inputmode="decimal" class="input input-compact w-28" value={(budget.amount / 100).toFixed(2)} required aria-label={`${budget.category} budget amount`} />
+												<span class="badge badge-slate badge-compact font-mono">{budget.currency}</span>
+												<button class="btn btn-primary btn-sm">Save</button>
+												<button type="button" class="btn btn-secondary btn-sm" onclick={() => (editingBudgetCategory = null)}>Cancel</button>
+											</form>
+										{:else}
+											<button type="button" class="btn btn-secondary btn-sm" onclick={() => (editingBudgetCategory = budget.category)}>Edit</button>
+										{/if}
+										<form method="POST" action="?/deleteBudget" use:enhance={refreshTripAction}>
+											<input type="hidden" name="category" value={budget.category} />
+											<button type="submit" class="btn btn-secondary btn-sm" aria-label={`Delete ${budget.category} budget`}>Delete</button>
+										</form>
+									{/if}
+								{:else}
+									{#if budget.unconvertedCount > 0}
+										<p class="trip-modern-panel-muted text-sm">+{budget.unconvertedCount} unconverted foreign expense{budget.unconvertedCount === 1 ? '' : 's'}</p>
+									{/if}
+									{#if isEditor}
+										<form method="POST" action="?/setBudget" class="flex flex-wrap items-center gap-2" use:enhance={refreshTripAction}>
+											<input type="hidden" name="category" value={budget.category} />
+											<input name="amount" type="number" min="0.01" step="0.01" inputmode="decimal" class="input input-compact w-28" placeholder="Amount" required />
+											<span class="badge badge-slate badge-compact font-mono">{budget.currency}</span>
+											<button class="btn btn-primary btn-sm">Set cap</button>
+										</form>
+									{/if}
 								{/if}
 							</div>
 						{/each}
@@ -1211,6 +1261,65 @@
 					{#if data.expenses?.length}<form method="POST" action="?/addAttachment" enctype="multipart/form-data" class="trip-modern-form-inline" use:enhance={refreshAndResetTripAction}><input type="hidden" name="expenseId" value={data.expenses[0].id} /><input type="file" name="file" accept="image/*,application/pdf" class="input text-sm" required /><button class="btn btn-primary btn-sm">Upload</button></form>{/if}
 				{/if}
 			</section>
+			{#if data.owner === true && ((data.watches?.length ?? 0) > 0 || (data.providers?.length ?? 0) > 0)}
+				<section class="trip-modern-panel mt-4">
+					<div class="trip-modern-panel-head"><h2 class="trip-modern-panel-title">Fare watches</h2></div>
+					{#if data.watches?.length}
+						<div class="trip-modern-list">
+							{#each data.watches as w (w.id)}
+								{@const summary = fareWatchSummary(w.lastResultJson)}
+								<div class="trip-modern-list-row min-h-20 flex-col items-stretch">
+									<div class="flex flex-wrap items-center gap-2">
+										<strong>{w.label || w.providerKey || 'Unknown provider'}</strong>
+										{#if w.segmentTitle}<span class="trip-modern-panel-muted text-sm">{w.segmentTitle}</span>{/if}
+										<span class="badge badge-compact {w.status === 'active' ? 'badge-green' : 'badge-slate'}">{w.status}</span>
+										{#if w.providerEnabled === false}<span class="badge badge-amber badge-compact">Disabled provider</span>{/if}
+									</div>
+									<p class="trip-modern-panel-muted text-sm">{w.lastCheckedAt ? formatDateTime(w.lastCheckedAt) : 'Not checked yet'}</p>
+									{#if summary}<p class="text-sm">{summary}</p>{/if}
+									<div class="flex flex-wrap gap-2">
+										{#if w.status === 'active'}
+											<form method="POST" action={`/trips/${trip.id}/fare-watch?/pause`} use:enhance={refreshTripAction}>
+												<input type="hidden" name="watchId" value={w.id} />
+												<button class="btn btn-secondary btn-sm">Pause</button>
+											</form>
+										{:else}
+											<form method="POST" action={`/trips/${trip.id}/fare-watch?/resume`} use:enhance={refreshTripAction}>
+												<input type="hidden" name="watchId" value={w.id} />
+												<button class="btn btn-secondary btn-sm">Resume</button>
+											</form>
+										{/if}
+										<form method="POST" action={`/trips/${trip.id}/fare-watch?/check`} use:enhance={refreshTripAction}>
+											<input type="hidden" name="watchId" value={w.id} />
+											<button class="btn btn-secondary btn-sm" disabled={w.providerEnabled === false}>Check now</button>
+										</form>
+										<form method="POST" action={`/trips/${trip.id}/fare-watch?/delete`} use:enhance={refreshTripAction}>
+											<input type="hidden" name="watchId" value={w.id} />
+											<button class="btn btn-secondary btn-sm">Delete</button>
+										</form>
+									</div>
+								</div>
+							{/each}
+						</div>
+					{/if}
+					{#if (data.providers?.length ?? 0) > 0}
+						<form method="POST" action={`/trips/${trip.id}/fare-watch?/enable`} class="trip-modern-form-inline mt-4" use:enhance={refreshAndResetTripAction}>
+							<select name="providerId" class="input w-auto text-sm" aria-label="Fare provider" required>
+								{#each data.providers as provider (provider.id)}
+									<option value={provider.id}>{provider.label}</option>
+								{/each}
+							</select>
+							<select name="segmentId" class="input w-auto text-sm" aria-label="Fare watch segment">
+								<option value="">Whole trip</option>
+								{#each segmentList as segment (segment.id)}
+									{#if segment.id}<option value={segment.id}>{segment.title}</option>{/if}
+								{/each}
+							</select>
+							<button class="btn btn-primary btn-sm">Watch</button>
+						</form>
+					{/if}
+				</section>
+			{/if}
 		{:else if activeTab === 'people'}
 			<section class="trip-modern-panel">
 				<div class="trip-modern-panel-head">

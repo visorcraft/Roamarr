@@ -358,6 +358,94 @@ test('listActiveFareWatches honors an optional limit, oldest-checked first', () 
 	expect(limited.map((r) => r.id)).toEqual([ids[0], ids[1], ids[2]]);
 });
 
+test('listActiveFareWatches drops disabled-provider watches before applying limit', () => {
+	const u = makeKitUser({ email: 'fw-starve@x.c' });
+	const trip = createTrip(Number(u.id), { name: 'T' });
+	const disabledIds: number[] = [];
+	for (let i = 0; i < 3; i++) {
+		const provider = repo.createFareProvider({
+			userId: Number(u.id),
+			providerKey: 'stub',
+			label: `Off${i}`,
+			apiKey: null,
+			enabled: false
+		});
+		const w = repo.createFareWatch({ tripId: trip.id, providerId: provider.id });
+		repo.updateFareWatch(w.id, { lastCheckedAt: `2020-01-0${i + 1}T00:00:00Z` });
+		disabledIds.push(w.id);
+	}
+	const older = repo.createFareProvider({
+		userId: Number(u.id),
+		providerKey: 'stub',
+		label: 'Older',
+		apiKey: null,
+		enabled: true
+	});
+	const newer = repo.createFareProvider({
+		userId: Number(u.id),
+		providerKey: 'stub',
+		label: 'Newer',
+		apiKey: null,
+		enabled: true
+	});
+	const olderWatch = repo.createFareWatch({ tripId: trip.id, providerId: older.id });
+	const newerWatch = repo.createFareWatch({ tripId: trip.id, providerId: newer.id });
+	repo.updateFareWatch(olderWatch.id, { lastCheckedAt: '2026-02-01T00:00:00Z' });
+	repo.updateFareWatch(newerWatch.id, { lastCheckedAt: '2026-03-01T00:00:00Z' });
+
+	const limited = repo.listActiveFareWatches({ limit: 1 });
+	expect(limited).toHaveLength(1);
+	expect(limited[0].id).toBe(olderWatch.id);
+	expect(limited.map((r) => r.id)).not.toEqual(expect.arrayContaining(disabledIds));
+
+	const both = repo.listActiveFareWatches({ limit: 2 });
+	expect(both.map((r) => r.id)).toEqual([olderWatch.id, newerWatch.id]);
+});
+
+test('listActiveFareWatches enforces the 60-minute cooldown only when now is passed', () => {
+	const u = makeKitUser({ email: 'fw-cool@x.c' });
+	const trip = createTrip(Number(u.id), { name: 'T' });
+	const provider = repo.createFareProvider({
+		userId: Number(u.id),
+		providerKey: 'stub',
+		label: 'P',
+		apiKey: null,
+		enabled: true
+	});
+	const recent = repo.createFareWatch({ tripId: trip.id, providerId: provider.id });
+	const due = repo.createFareProvider({
+		userId: Number(u.id),
+		providerKey: 'stub',
+		label: 'Due',
+		apiKey: null,
+		enabled: true
+	});
+	const dueWatch = repo.createFareWatch({ tripId: trip.id, providerId: due.id });
+	const fresh = repo.createFareProvider({
+		userId: Number(u.id),
+		providerKey: 'stub',
+		label: 'Fresh',
+		apiKey: null,
+		enabled: true
+	});
+	const freshWatch = repo.createFareWatch({ tripId: trip.id, providerId: fresh.id });
+
+	const now = new Date('2026-06-01T12:00:00.000Z');
+	repo.updateFareWatch(recent.id, {
+		lastCheckedAt: new Date(now.getTime() - repo.DEFAULT_FARE_CHECK_COOLDOWN_MS + 1000).toISOString()
+	});
+	repo.updateFareWatch(dueWatch.id, {
+		lastCheckedAt: new Date(now.getTime() - repo.DEFAULT_FARE_CHECK_COOLDOWN_MS).toISOString()
+	});
+
+	expect(repo.listActiveFareWatches().map((r) => r.id).sort()).toEqual(
+		[recent.id, dueWatch.id, freshWatch.id].sort()
+	);
+	const cooled = repo.listActiveFareWatches({ now });
+	expect(cooled.map((r) => r.id).sort()).toEqual([dueWatch.id, freshWatch.id].sort());
+	expect(repo.DEFAULT_FARE_CHECK_COOLDOWN_MS).toBe(60 * 60 * 1000);
+});
+
 test('getFareWatchByTripAndProvider is idempotent', () => {
 	const u = makeKitUser({ email: 'fw-idem@x.c' });
 	const trip = createTrip(Number(u.id), { name: 'T' });

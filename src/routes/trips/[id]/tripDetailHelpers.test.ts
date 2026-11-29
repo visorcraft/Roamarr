@@ -37,33 +37,100 @@ describe('tripDays', () => {
 
 describe('buildExpensesCsv', () => {
 	test('emits the header row', () => {
-		expect(buildExpensesCsv([], new Map())).toBe('"Description","Amount","Currency","Category","Paid by","Date"');
+		expect(buildExpensesCsv([], new Map())).toBe(
+			'"Description","Amount","Currency","Base Amount","Exchange Rate","Category","Paid by","Split Among","Date"'
+		);
 	});
 
 	test('formats amount in major units and resolves owner vs companion payers', () => {
 		const csv = buildExpensesCsv(
 			[
-				{ description: 'Hotel', amount: 12345, currency: 'USD', category: 'lodging', paidBy: 'owner', createdAt: '2026-06-01T10:00:00Z' },
-				{ description: 'Dinner', amount: 500, currency: 'EUR', category: 'food', paidBy: 7, createdAt: '2026-06-02T18:30:00Z' },
+				{
+					description: 'Hotel',
+					amount: 12345,
+					currency: 'USD',
+					category: 'lodging',
+					paidBy: 'owner',
+					createdAt: '2026-06-01T10:00:00Z',
+					baseAmount: 12345,
+					exchangeRate: 10000,
+					splitAmong: ['owner', 7]
+				},
+				{
+					description: 'Dinner',
+					amount: 500,
+					currency: 'EUR',
+					category: 'food',
+					paidBy: 7,
+					createdAt: '2026-06-02T18:30:00Z',
+					baseAmount: 540,
+					exchangeRate: 10800,
+					splitAmong: [7, 8]
+				},
 				{ description: 'Taxi', amount: 2500, currency: 'USD', category: 'transport', paidBy: 99, createdAt: null }
 			],
 			new Map([[7, 'Alice']])
 		);
 		const lines = csv.split('\n');
 		expect(lines).toHaveLength(4);
-		expect(lines[1]).toBe('"Hotel","123.45","USD","lodging","You","2026-06-01T10:00:00Z"');
-		expect(lines[2]).toBe('"Dinner","5.00","EUR","food","Alice","2026-06-02T18:30:00Z"');
-		expect(lines[3]).toBe('"Taxi","25.00","USD","transport","Unknown",""');
+		expect(lines[1]).toBe('"Hotel","123.45","USD","123.45","1","lodging","You","You; Alice","2026-06-01T10:00:00Z"');
+		expect(lines[2]).toBe('"Dinner","5.00","EUR","5.40","1.08","food","Alice","Alice; Unknown","2026-06-02T18:30:00Z"');
+		expect(lines[3]).toBe('"Taxi","25.00","USD","","","transport","Unknown","",""');
 	});
 
-	test('quotes embedded quotes and commas per RFC 4180', () => {
+	test('quotes embedded quotes and commas per RFC 4180 and leaves a null category empty', () => {
 		const csv = buildExpensesCsv(
 			[{ description: 'Meal, "spicy"', amount: 100, currency: 'USD', category: null, paidBy: 'owner' }],
 			new Map()
 		);
 		const lines = csv.split('\n');
-		expect(lines[1]).toContain('"Meal, ""spicy"""');
-		expect(lines[1]).toContain('"1.00"');
+		expect(lines[1]).toBe('"Meal, ""spicy""","1.00","USD","","","","You","",""');
+	});
+
+	test('neutralizes formula triggers in description, payer, and split names', () => {
+		const csv = buildExpensesCsv(
+			[
+				{
+					description: '=SUM(A1)',
+					amount: 100,
+					currency: 'USD',
+					category: '+food',
+					paidBy: 1,
+					splitAmong: [2, 'owner', 3],
+					createdAt: '@today'
+				},
+				{
+					description: ' =SUM(A1)',
+					amount: 200,
+					currency: 'USD',
+					category: 'food',
+					paidBy: 'owner',
+					splitAmong: [4]
+				},
+				{
+					description: '\tcmd',
+					amount: 300,
+					currency: 'USD',
+					category: '\rfood',
+					paidBy: 5,
+					splitAmong: [6]
+				}
+			],
+			new Map([
+				[1, '-Eve'],
+				[2, '@Mallory'],
+				[3, 'Pat'],
+				[4, '+Bob'],
+				[5, 'Sam'],
+				[6, '=Zoe']
+			])
+		);
+		const lines = csv.split('\n');
+		expect(lines[1]).toBe(
+			'"\'=SUM(A1)","1.00","USD","","","\'+food","\'-Eve","\'@Mallory; You; Pat","\'@today"'
+		);
+		expect(lines[2]).toBe('"\' =SUM(A1)","2.00","USD","","","food","You","\'+Bob",""');
+		expect(lines[3]).toBe('"\'\tcmd","3.00","USD","","","\'\rfood","Sam","\'=Zoe",""');
 	});
 });
 

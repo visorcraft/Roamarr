@@ -22,7 +22,10 @@ import { currentTripRev, subscribeUser } from '../eventBus';
 import { makeKitUser } from '../../../../tests/kitHelpers';
 import { makeSegment } from '../../../../tests/helpers';
 import { eq as kitEq } from '@visorcraft/mongreldb-kit';
-import { toggleWatch, pauseWatch, resumeWatch, deleteWatch, updateProvider } from './index';
+import { toggleWatch, pauseWatch, resumeWatch, deleteWatch, updateProvider, checkWatch } from './index';
+import { actions as fareWatchActions } from '../../../routes/trips/[id]/fare-watch/+page.server';
+import { POST as createFareProviderRoute } from '../../../routes/api/fare-providers/+server';
+import { resetRateLimit } from '../rateLimit';
 
 beforeEach(() => {
 	ctx.kit.deleteFrom(fareWatches).executeSync();
@@ -233,6 +236,69 @@ test('updateProvider rejects an invalid label without mutating the row', () => {
 	const row = ctx.kit.selectFrom(fareProviders).where(kitEq(fareProviders.id, BigInt(provider.id))).executeSync()[0]!;
 	expect(row.label).toBe('Work');
 	expect(row.enabled).toBe(true);
+});
+
+test('checkWatch publishes trip-changed', async () => {
+	const { ownerId, trip, provider } = setupOwnerTrip();
+	const w = toggleWatch(ownerId, trip.id, provider.id);
+	const { events, unsubscribe } = captureTripEvents(ownerId);
+	const before = currentTripRev(trip.id);
+
+	const result = await checkWatch(ownerId, w.id);
+
+	expect(result.ok).toBe(true);
+	expect(currentTripRev(trip.id) - before).toBe(1);
+	expect(events).toHaveLength(1);
+	expect(events[0]).toMatchObject({ type: 'trip', id: trip.id });
+	unsubscribe();
+});
+
+test('POST /api/fare-providers maps an invalid label to HTTP 400', async () => {
+	resetRateLimit();
+	const admin = makeKitUser({ role: 'admin', email: 'fare-post@x.c' });
+	const request = new Request('http://localhost/api/fare-providers', {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ providerKey: 'stub', label: '   ', apiKey: 'k', enabled: true })
+	});
+	await expect(
+		createFareProviderRoute({
+			request,
+			locals: { user: { id: Number(admin.id), role: 'admin' } },
+			getClientAddress: () => '203.0.113.9'
+		} as never)
+	).rejects.toMatchObject({
+		status: 400,
+		body: { message: 'Label is required and must be 200 characters or fewer.' }
+	});
+});
+
+test('fare-watch actions reject a watch from another trip and rethrow check errors', async () => {
+	resetRateLimit();
+	const { ownerId, trip, provider } = setupOwnerTrip();
+	const other = createTrip(ownerId, { name: 'Other trip' });
+	const w = createFareWatch({ tripId: trip.id, providerId: provider.id });
+	const body = new FormData();
+	body.set('watchId', String(w.id));
+	const eventFor = (tripId: number) =>
+		({
+			locals: { user: { id: ownerId } },
+			request: { formData: async () => body },
+			params: { id: String(tripId) },
+			getClientAddress: () => '203.0.113.10'
+		}) as never;
+
+	await expect(fareWatchActions.pause(eventFor(other.id))).rejects.toMatchObject({ status: 404 });
+	await expect(fareWatchActions.resume(eventFor(other.id))).rejects.toMatchObject({ status: 404 });
+	await expect(fareWatchActions.delete(eventFor(other.id))).rejects.toMatchObject({ status: 404 });
+	await expect(fareWatchActions.check(eventFor(other.id))).rejects.toMatchObject({ status: 404 });
+	expect(getFareWatchById(w.id)?.status).toBe('active');
+
+	updateProvider(ownerId, provider.id, null, '', false);
+	await expect(fareWatchActions.check(eventFor(trip.id))).rejects.toMatchObject({
+		status: 400,
+		body: { message: 'Provider not found or disabled' }
+	});
 });
 
 test('updateProvider enforces ownership', () => {

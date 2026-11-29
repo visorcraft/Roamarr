@@ -18,6 +18,29 @@ export function tripDays(start: string | null | undefined, end: string | null | 
 	return Math.max(1, Math.ceil(e.diff(s, 'days').days) + 1);
 }
 
+function neutralizeFormula(value: string): string {
+	return /^\s*[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+}
+
+/** Quote one CSV cell. Null and undefined stay empty so they never become the words "null" or "undefined". */
+function sanitizeCsvCell(value: unknown): string {
+	if (value == null) return '""';
+	const safe = neutralizeFormula(String(value));
+	return `"${safe.replace(/"/g, '""')}"`;
+}
+
+function splitAmongLabel(
+	splitAmong: ReadonlyArray<'owner' | number> | null | undefined,
+	companionNameMap: ReadonlyMap<number, string>
+): string {
+	return (splitAmong ?? [])
+		.map((id) => {
+			const name = id === 'owner' ? 'You' : (companionNameMap.get(id) ?? 'Unknown');
+			return neutralizeFormula(name);
+		})
+		.join('; ');
+}
+
 export function buildExpensesCsv(
 	expenses: ReadonlyArray<{
 		description: string;
@@ -26,21 +49,25 @@ export function buildExpensesCsv(
 		category: string | null;
 		paidBy: 'owner' | number;
 		createdAt?: string | null;
+		baseAmount?: number | null;
+		exchangeRate?: number | null;
+		splitAmong?: ReadonlyArray<'owner' | number> | null;
 	}>,
 	companionNameMap: ReadonlyMap<number, string>
 ): string {
-	const headers = ['Description', 'Amount', 'Currency', 'Category', 'Paid by', 'Date'];
+	const headers = ['Description', 'Amount', 'Currency', 'Base Amount', 'Exchange Rate', 'Category', 'Paid by', 'Split Among', 'Date'];
 	const rows = expenses.map((e) => [
 		e.description,
 		(e.amount / 100).toFixed(2),
 		e.currency,
+		e.baseAmount != null ? (e.baseAmount / 100).toFixed(2) : '',
+		e.exchangeRate != null ? String(e.exchangeRate / 10000) : '',
 		e.category,
 		e.paidBy === 'owner' ? 'You' : companionNameMap.get(e.paidBy) ?? 'Unknown',
+		splitAmongLabel(e.splitAmong, companionNameMap),
 		e.createdAt ?? ''
 	]);
-	return [headers, ...rows]
-		.map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(','))
-		.join('\n');
+	return [headers, ...rows].map((row) => row.map((cell) => sanitizeCsvCell(cell)).join(',')).join('\n');
 }
 
 export function formatSegmentDuration(start: string | null | undefined, end: string | null | undefined): string | null {

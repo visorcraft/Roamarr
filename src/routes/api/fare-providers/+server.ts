@@ -1,4 +1,4 @@
-import { error, json } from '@sveltejs/kit';
+import { error, isHttpError, json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { parseTableParams } from '$lib/tableParams';
 import { requireAdmin } from '$lib/server/auth';
@@ -43,7 +43,12 @@ export const POST: RequestHandler = async ({ request, locals, getClientAddress }
 	const limit = checkRateLimit(getClientAddress(), 'fare-providers:create');
 	if (!limit.allowed) throw error(429, 'Too many requests');
 	const body = await request.json().catch(() => { throw error(400, 'Invalid JSON'); }) as Record<string, unknown>;
-	const provider = createProvider(admin.id, String(body.providerKey ?? ''), String(body.label ?? ''), String(body.apiKey ?? ''), body.enabled === true);
-	logAudit(admin.id, 'fare_provider_create', 'fare_provider', provider.id);
-	return json({ id: provider.id }, { status: 201 });
+	try {
+		const provider = createProvider(admin.id, String(body.providerKey ?? ''), String(body.label ?? ''), String(body.apiKey ?? ''), body.enabled === true);
+		logAudit(admin.id, 'fare_provider_create', 'fare_provider', provider.id);
+		return json({ id: provider.id }, { status: 201 });
+	} catch (e) {
+		if (isHttpError(e)) throw e;
+		throw error(400, e instanceof Error ? e.message : 'Invalid provider');
+	}
 };

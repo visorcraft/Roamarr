@@ -13,8 +13,57 @@ import mongreldb from '@visorcraft/mongreldb';
 import type { Database as NativeDatabase } from '@visorcraft/mongreldb/native.js';
 import { getDatabasePath } from './db/paths';
 import { getAttachmentsPath } from './paths';
+// Namespace import: a named import of databaseCredentialsFromEnv fails in
+// suites that mock `$lib/server/db` without that export.
+import * as dbIndex from './db/index';
 
 export { getAttachmentsPath };
+
+function readDatabaseCredentials(): { username: string; password: string } | undefined {
+	if (typeof dbIndex.databaseCredentialsFromEnv === 'function') {
+		return dbIndex.databaseCredentialsFromEnv();
+	}
+	const username = process.env.DATABASE_USER;
+	const password = process.env.DATABASE_PASS;
+	if (!username && !password) return undefined;
+	if (!username || !password) throw new Error('DATABASE_USER and DATABASE_PASS must both be set.');
+	return { username, password };
+}
+
+function nativeErrorCode(err: unknown): string {
+	if (typeof err === 'object' && err !== null && 'code' in err) {
+		const code = (err as { code: unknown }).code;
+		if (typeof code === 'string') return code;
+	}
+	return '';
+}
+
+function rethrowRestoreOpenError(err: unknown): never {
+	const code = nativeErrorCode(err);
+	const msg = err instanceof Error ? err.message : String(err);
+	if (code === 'MONGRELDB_AUTH_REQUIRED' || /authentication required/i.test(msg)) {
+		throw new Error(
+			'This backup requires database credentials (DATABASE_USER and DATABASE_PASS).'
+		);
+	}
+	if (/invalid credentials/i.test(msg)) {
+		throw new Error('DATABASE_USER / DATABASE_PASS credentials do not match the backup.');
+	}
+	if (/authentication not required/i.test(msg)) {
+		throw new Error(
+			'This backup does not use database credentials while DATABASE_USER and DATABASE_PASS are configured.'
+		);
+	}
+	// Unencrypted directories also report MONGRELDB_NOT_FOUND. Match the salt
+	// file message before the generic decrypt failure.
+	if (/encryption salt file/i.test(msg)) {
+		throw new Error('This backup is not encrypted and cannot be opened with ROAMARR_SECRET.');
+	}
+	if (code === 'MONGRELDB_NOT_FOUND' || /no catalog found/i.test(msg)) {
+		throw new Error('The backup could not be decrypted with the current ROAMARR_SECRET.');
+	}
+	throw err;
+}
 
 const NativeDatabaseClass = (mongreldb as unknown as { Database: typeof NativeDatabase }).Database;
 
@@ -85,7 +134,26 @@ export function validateRestoredDirectory(dir: string): void {
 		throw new Error('Extracted directory is not a valid MongrelDB database');
 	}
 
-	const db = NativeDatabaseClass.open(dir);
+	const passphrase = process.env.ROAMARR_SECRET;
+	if (!passphrase) {
+		throw new Error('ROAMARR_SECRET is required to validate encrypted backups');
+	}
+
+	const credentials = readDatabaseCredentials();
+	let db: NativeDatabase;
+	try {
+		db = credentials
+			? NativeDatabaseClass.openEncryptedWithCredentials(
+					dir,
+					passphrase,
+					credentials.username,
+					credentials.password
+				)
+			: NativeDatabaseClass.openEncrypted(dir, passphrase);
+	} catch (err) {
+		rethrowRestoreOpenError(err);
+	}
+
 	try {
 		const doctorReport = JSON.parse(db.doctor()) as { ok: boolean; quarantined?: unknown[] };
 		if (!doctorReport.ok) {

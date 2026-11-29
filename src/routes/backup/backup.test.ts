@@ -1,6 +1,6 @@
 import { test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createHash, randomBytes } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createGunzip, createGzip } from 'node:zlib';
@@ -10,16 +10,18 @@ import { pack, type Header } from 'tar-stream';
 import { KitDatabase } from '@visorcraft/mongreldb-kit';
 import { schema as kitSchema } from '$lib/server/db/mongrelSchema';
 import { migrations as kitMigrations } from '$lib/server/db/mongrelMigrations/0001_initial';
+import { freshDbDir } from '../../../tests/helpers';
 
 const ctx = vi.hoisted(() => ({ kit: null as never }));
 vi.mock(import('node:fs'), async (importOriginal) => {
 	const fs = await importOriginal();
 	return { ...fs, createReadStream: vi.fn(fs.createReadStream) };
 });
-vi.mock('$lib/server/db', async () => {
+vi.mock('$lib/server/db', async (importOriginal) => {
 	const { freshDb } = await import('../../../tests/helpers');
+	const actual = await importOriginal<typeof import('$lib/server/db')>();
 	Object.assign(ctx, freshDb());
-	return ctx;
+	return { ...actual, ...ctx };
 });
 
 import { GET } from './+server';
@@ -28,20 +30,56 @@ import * as usersRepo from '$lib/server/repositories/usersRepo';
 import { applyPendingRestore, getRestoreMarkerPath } from '$lib/server/restore';
 import { checkRateLimit, resetRateLimit } from '$lib/server/rateLimit';
 
+const CRED_USER = 'backup-user';
+const CRED_PASS = 'backup-pass';
+const templatePassphrase = process.env.ROAMARR_SECRET;
+let credentialedTemplateDir: string | null = null;
+
 let testRoot: string;
 let originalDatabasePath: string | undefined;
+let originalSecret: string | undefined;
+let originalDatabaseUser: string | undefined;
+let originalDatabasePass: string | undefined;
+
+function removeOnExit(dir: string) {
+	process.once('exit', () => {
+		try {
+			rmSync(dir, { recursive: true, force: true });
+		} catch {
+			// best-effort cleanup
+		}
+	});
+}
+
+function credentialedDbDir(): string {
+	if (!credentialedTemplateDir) {
+		if (!templatePassphrase) throw new Error('ROAMARR_SECRET must be set');
+		const dir = mkdtempSync(join(tmpdir(), 'roamarr-backup-cred-template-'));
+		removeOnExit(dir);
+		const kit = KitDatabase.createEncryptedWithCredentialsSync(
+			dir,
+			kitSchema,
+			templatePassphrase,
+			CRED_USER,
+			CRED_PASS
+		);
+		kit.migrateSync(kitSchema, kitMigrations);
+		kit.close();
+		credentialedTemplateDir = dir;
+	}
+	const copy = join(testRoot, `cred-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+	cpSync(credentialedTemplateDir, copy, { recursive: true });
+	return copy;
+}
 
 function makeDbDir(): string {
-	const dir = join(testRoot, `roamarr-${Date.now()}-db`);
-	const kitInstance = KitDatabase.openSync(dir, kitSchema);
-	kitInstance.migrateSync(kitSchema, kitMigrations);
-	kitInstance.close();
-	return dir;
+	const dir = join(testRoot, `roamarr-${Date.now()}-${Math.random().toString(36).slice(2)}-db`);
+	return freshDbDir(dir);
 }
 
 function adminLocals() {
 	const u = usersRepo.createUser({
-		email: `admin-${Date.now()}@x.c`,
+		email: `admin-${Date.now()}-${Math.random().toString(36).slice(2)}@x.c`,
 		password_hash: 'x',
 		display_name: 'Admin',
 		calendar_token: null,
@@ -57,7 +95,10 @@ function fileFrom(path: string, name: string): File {
 }
 
 async function createBackupArchive(dbDir: string, attachmentsDir?: string): Promise<string> {
-	const archivePath = join(tmpdir(), `roamarr-backup-test-${Date.now()}.mongreldb.tar.gz`);
+	const archivePath = join(
+		testRoot,
+		`roamarr-backup-test-${Date.now()}-${Math.random().toString(36).slice(2)}.mongreldb.tar.gz`
+	);
 	const parent = join(dbDir, '..');
 	const entries: string[] = [];
 
@@ -82,15 +123,26 @@ async function extractArchive(archivePath: string, extractDir: string): Promise<
 
 beforeEach(() => {
 	resetRateLimit();
-	testRoot = join(tmpdir(), `roamarr-backup-test-${Date.now()}`);
+	testRoot = join(tmpdir(), `roamarr-backup-test-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 	mkdirSync(testRoot, { recursive: true });
 	originalDatabasePath = process.env.DATABASE_PATH;
+	originalSecret = process.env.ROAMARR_SECRET;
+	originalDatabaseUser = process.env.DATABASE_USER;
+	originalDatabasePass = process.env.DATABASE_PASS;
+	delete process.env.DATABASE_USER;
+	delete process.env.DATABASE_PASS;
 });
 
 afterEach(() => {
 	rmSync(testRoot, { recursive: true, force: true });
 	if (originalDatabasePath === undefined) delete process.env.DATABASE_PATH;
 	else process.env.DATABASE_PATH = originalDatabasePath;
+	if (originalSecret === undefined) delete process.env.ROAMARR_SECRET;
+	else process.env.ROAMARR_SECRET = originalSecret;
+	if (originalDatabaseUser === undefined) delete process.env.DATABASE_USER;
+	else process.env.DATABASE_USER = originalDatabaseUser;
+	if (originalDatabasePass === undefined) delete process.env.DATABASE_PASS;
+	else process.env.DATABASE_PASS = originalDatabasePass;
 	delete process.env.ROAMARR_MAX_RESTORE_BYTES;
 });
 
@@ -386,6 +438,104 @@ test('restore accepts a valid backup and writes a pending restore marker', async
 		name.startsWith('.roamarr-restore-')
 	);
 	expect(leftoverWrappers.length).toBe(0);
+});
+
+test('restore rejects an encrypted backup when ROAMARR_SECRET does not match', async () => {
+	const sourceDbDir = makeDbDir();
+	const targetRoot = join(testRoot, 'target-wrong-secret');
+	mkdirSync(targetRoot, { recursive: true });
+	const targetDbDir = join(targetRoot, 'roamarr-db');
+	process.env.DATABASE_PATH = targetDbDir;
+	process.env.ROAMARR_SECRET = 'wrong-secret-value';
+
+	const archivePath = await createBackupArchive(sourceDbDir);
+	const form = new FormData();
+	form.append('file', fileFrom(archivePath, 'backup.mongreldb.tar.gz'));
+	const result = await actions.restore({
+		locals: adminLocals(),
+		request: new Request('http://localhost/backup', { method: 'POST', body: form }),
+		cookies: { set: vi.fn() },
+		getClientAddress: () => '127.0.0.1'
+	} as any);
+
+	expect(result).toMatchObject({ status: 400, data: { error: 'Backup integrity check failed' } });
+	expect(existsSync(getRestoreMarkerPath(targetDbDir))).toBe(false);
+	expect(readdirSync(targetRoot).filter((name) => name.startsWith('.roamarr-restore-'))).toEqual([]);
+});
+
+test('restore accepts a credentialed encrypted backup when the secret and credentials match', async () => {
+	const sourceDbDir = credentialedDbDir();
+	const attachmentsDir = join(sourceDbDir, 'attachments');
+	mkdirSync(attachmentsDir, { recursive: true });
+	writeFileSync(join(attachmentsDir, 'sample.txt'), 'hello');
+
+	const targetRoot = join(testRoot, 'target-cred');
+	mkdirSync(targetRoot, { recursive: true });
+	const targetDbDir = join(targetRoot, 'roamarr-db');
+	process.env.DATABASE_PATH = targetDbDir;
+	process.env.ROAMARR_SECRET = templatePassphrase;
+	process.env.DATABASE_USER = CRED_USER;
+	process.env.DATABASE_PASS = CRED_PASS;
+
+	const archivePath = await createBackupArchive(sourceDbDir);
+	const form = new FormData();
+	form.append('file', fileFrom(archivePath, 'backup.mongreldb.tar.gz'));
+	await expect(
+		actions.restore({
+			locals: adminLocals(),
+			request: new Request('http://localhost/backup', { method: 'POST', body: form }),
+			cookies: { set: vi.fn() },
+			getClientAddress: () => '127.0.0.1'
+		} as any)
+	).rejects.toMatchObject({ status: 303, location: '/backup' });
+
+	const markerPath = getRestoreMarkerPath(targetDbDir);
+	expect(existsSync(markerPath)).toBe(true);
+	const targetParent = dirname(targetDbDir);
+	expect(readdirSync(targetParent).filter((name) => name.startsWith('.roamarr-restore-')).length).toBe(1);
+
+	applyPendingRestore(targetDbDir);
+
+	expect(existsSync(join(targetDbDir, 'CATALOG'))).toBe(true);
+	expect(existsSync(join(targetDbDir, 'tables'))).toBe(true);
+	expect(existsSync(join(targetDbDir, '_meta', 'keys'))).toBe(true);
+	expect(existsSync(join(targetDbDir, 'attachments', 'sample.txt'))).toBe(true);
+	expect(existsSync(markerPath)).toBe(false);
+	expect(readdirSync(targetParent).filter((name) => name.startsWith('.roamarr-restore-')).length).toBe(0);
+});
+
+test('restore rejects a credentialed encrypted backup when credentials are missing or wrong', async () => {
+	const targetRoot = join(testRoot, 'target-cred-reject');
+	mkdirSync(targetRoot, { recursive: true });
+	const targetDbDir = join(targetRoot, 'roamarr-db');
+	process.env.DATABASE_PATH = targetDbDir;
+	process.env.ROAMARR_SECRET = templatePassphrase;
+
+	async function restoreCredentialed(user?: string, pass?: string) {
+		if (user === undefined) delete process.env.DATABASE_USER;
+		else process.env.DATABASE_USER = user;
+		if (pass === undefined) delete process.env.DATABASE_PASS;
+		else process.env.DATABASE_PASS = pass;
+		const archivePath = await createBackupArchive(credentialedDbDir());
+		const form = new FormData();
+		form.append('file', fileFrom(archivePath, 'backup.mongreldb.tar.gz'));
+		return actions.restore({
+			locals: adminLocals(),
+			request: new Request('http://localhost/backup', { method: 'POST', body: form }),
+			cookies: { set: vi.fn() },
+			getClientAddress: () => '127.0.0.21'
+		} as any);
+	}
+
+	const missing = await restoreCredentialed();
+	expect(missing).toMatchObject({ status: 400, data: { error: 'Backup integrity check failed' } });
+	expect(existsSync(getRestoreMarkerPath(targetDbDir))).toBe(false);
+	expect(readdirSync(targetRoot).filter((name) => name.startsWith('.roamarr-restore-'))).toEqual([]);
+
+	const wrong = await restoreCredentialed(CRED_USER, 'wrong-pass');
+	expect(wrong).toMatchObject({ status: 400, data: { error: 'Backup integrity check failed' } });
+	expect(existsSync(getRestoreMarkerPath(targetDbDir))).toBe(false);
+	expect(readdirSync(targetRoot).filter((name) => name.startsWith('.roamarr-restore-'))).toEqual([]);
 });
 
 test('saveAutoBackup validates interval and retention bounds', async () => {

@@ -10,6 +10,17 @@ const ctx = vi.hoisted(
 			close: () => void;
 		})
 );
+const argon2Calls = vi.hoisted(() => ({ verify: 0 }));
+vi.mock('@node-rs/argon2', async () => {
+	const actual = await vi.importActual<typeof import('@node-rs/argon2')>('@node-rs/argon2');
+	return {
+		...actual,
+		verify: async (...args: Parameters<typeof actual.verify>) => {
+			argon2Calls.verify += 1;
+			return actual.verify(...args);
+		}
+	};
+});
 vi.mock('$lib/server/db', async () => {
 	const { freshDb } = await import('../../../tests/helpers');
 	const { kit, close } = freshDb();
@@ -25,7 +36,9 @@ import {
 	invalidateSession,
 	sessionCookieOptions,
 	updateSessionMetadata,
-	SESSION_RENEWAL_THRESHOLD_MS
+	SESSION_RENEWAL_THRESHOLD_MS,
+	MAX_PASSWORD_BYTES,
+	DUMMY_PASSWORD_HASH
 } from './auth';
 import * as usersRepo from './repositories/usersRepo';
 import { users, sessions } from './db/mongrelSchema';
@@ -57,6 +70,42 @@ test('hash verifies, rejects wrong', async () => {
 
 test('password length is bounded', async () => {
 	await expect(hashPassword('short')).rejects.toThrow();
+});
+
+test('verifyPassword rejects oversized passwords before argon2', async () => {
+	const h = await hashPassword('correcthorse');
+	argon2Calls.verify = 0;
+	expect(await verifyPassword(h, 'nope')).toBe(false);
+	expect(argon2Calls.verify).toBe(1);
+
+	argon2Calls.verify = 0;
+	expect(await verifyPassword(h, 'a'.repeat(MAX_PASSWORD_BYTES + 1))).toBe(false);
+	const multi = `${'é'}${'a'.repeat(1023)}`;
+	expect(multi.length).toBeLessThanOrEqual(1024);
+	expect(Buffer.byteLength(multi, 'utf8')).toBeGreaterThan(MAX_PASSWORD_BYTES);
+	expect(await verifyPassword(h, multi)).toBe(false);
+	expect(argon2Calls.verify).toBe(0);
+
+	const exact = 'b'.repeat(MAX_PASSWORD_BYTES);
+	const hashed = await hashPassword(exact);
+	expect(await verifyPassword(hashed, exact)).toBe(true);
+
+	const exactMulti = 'é'.repeat(MAX_PASSWORD_BYTES / 2);
+	expect(Buffer.byteLength(exactMulti, 'utf8')).toBe(MAX_PASSWORD_BYTES);
+	const hashedMulti = await hashPassword(exactMulti);
+	expect(await verifyPassword(hashedMulti, exactMulti)).toBe(true);
+});
+
+test('DUMMY_PASSWORD_HASH is a real argon2id hash that rejects a wrong password', async () => {
+	expect(DUMMY_PASSWORD_HASH).toMatch(/^\$argon2id\$v=19\$m=19456,t=2,p=1\$/);
+	const argon2 = await vi.importActual<typeof import('@node-rs/argon2')>('@node-rs/argon2');
+	await expect(
+		argon2.verify(DUMMY_PASSWORD_HASH, 'wrong-password', {
+			memoryCost: 19456,
+			timeCost: 2,
+			parallelism: 1
+		})
+	).resolves.toBe(false);
 });
 
 test('session: raw token never stored; validates then invalidates', async () => {

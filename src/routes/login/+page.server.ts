@@ -1,7 +1,8 @@
 import { fail, redirect, type Actions } from '@sveltejs/kit';
 import type { PageServerLoad } from './$types';
 import * as usersRepo from '$lib/server/repositories/usersRepo';
-import { verifyPassword, createSession, sessionCookieOptions } from '$lib/server/auth';
+import { verifyPassword, createSession, sessionCookieOptions, DUMMY_PASSWORD_HASH } from '$lib/server/auth';
+import { logAudit } from '$lib/server/audit';
 import { checkRateLimit } from '$lib/server/rateLimit';
 import { normalizeEmail } from '$lib/server/users';
 import { isTwoFactorEnabled, createPendingCookie } from '$lib/server/twoFactor';
@@ -11,7 +12,13 @@ import { safeNextPath } from '$lib/server/params';
 
 export async function _authenticate(email: string, password: string) {
 	const u = usersRepo.getUserByEmail(normalizeEmail(email));
-	if (!u || u.disabled || !(await verifyPassword(u.password_hash, password))) return null;
+	if (!u) {
+		await verifyPassword(DUMMY_PASSWORD_HASH, password);
+		return null;
+	}
+	const hashToVerify = u.password_hash.startsWith('$argon2') ? u.password_hash : DUMMY_PASSWORD_HASH;
+	const ok = await verifyPassword(hashToVerify, password);
+	if (u.disabled || !u.password_hash.startsWith('$argon2') || !ok) return null;
 	return {
 		id: Number(u.id),
 		email: u.email,
@@ -60,6 +67,7 @@ export const actions: Actions = {
 		}
 
 		cookies.set('session', createSession(u.id, ip, ua), sessionCookieOptions());
+		logAudit(u.id, 'login_success', 'user', u.id, { method: 'password' });
 		throw redirect(303, next ?? '/');
 	}
 };

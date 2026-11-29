@@ -35,6 +35,7 @@
 
 		<div class="mt-6 flex gap-3">
 			<form method="POST" action="?/deny" class="flex-1">
+				<input type="hidden" name="client_id" value={data.client.clientId} />
 				<input type="hidden" name="redirect_uri" value={data.redirectUri} />
 				<input type="hidden" name="state" value={data.state ?? ''} />
 				<button class="btn btn-ghost w-full">Deny</button>

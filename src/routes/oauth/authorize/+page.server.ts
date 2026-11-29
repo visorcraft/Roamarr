@@ -104,7 +104,8 @@ export const actions: Actions = {
 		throw redirect(302, location, { external: true });
 	},
 
-	deny: async ({ request, getClientAddress }) => {
+	deny: async ({ locals, request, getClientAddress }) => {
+		requireUser(locals);
 		const limit = checkRateLimit(getClientAddress(), 'oauth_authorize');
 		if (!limit.allowed) return fail(429, { error: 'Too many requests' });
 
@@ -112,9 +113,11 @@ export const actions: Actions = {
 		const clientId = String(f.get('client_id') ?? '');
 		const redirectUri = String(f.get('redirect_uri') ?? '');
 		const state = String(f.get('state') ?? '');
-		// Only redirect back to a URI the client actually registered.
 		const client = getClient(clientId);
-		if (!client || !client.redirectUris.includes(redirectUri)) throw error(400, 'redirect_uri mismatch');
+		if (!client) throw error(400, 'Unknown client');
+		if (!isClientAllowed(clientId)) throw error(400, 'client_id is not on the admin allow-list');
+		// Only redirect back to a URI the client actually registered.
+		if (!client.redirectUris.includes(redirectUri)) throw error(400, 'redirect_uri mismatch');
 		const sep = redirectUri.includes('?') ? '&' : '?';
 		throw redirect(302, `${redirectUri}${sep}error=access_denied${state ? `&state=${encodeURIComponent(state)}` : ''}`, { external: true });
 	}

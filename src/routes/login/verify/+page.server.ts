@@ -1,5 +1,6 @@
 import { fail, redirect, type Actions } from '@sveltejs/kit';
 import { createSession, sessionCookieOptions } from '$lib/server/auth';
+import { logAudit } from '$lib/server/audit';
 import { checkRateLimit } from '$lib/server/rateLimit';
 import { verifyPendingCookie, verifyTwoFactor } from '$lib/server/twoFactor';
 import { getUserById } from '$lib/server/repositories/usersRepo';
@@ -38,19 +39,20 @@ export const actions: Actions = {
 
 		if (!code) return fail(400, { error: 'Enter your 6-digit code or a backup code.' });
 
-		if (!verifyTwoFactor(pending.userId, code)) {
-			return fail(401, { error: 'Invalid code. Try again.' });
-		}
-
 		const user = getUserById(pending.userId);
 		if (!user || user.disabled) {
 			return fail(401, { error: 'Account disabled.' });
+		}
+
+		if (!verifyTwoFactor(pending.userId, code)) {
+			return fail(401, { error: 'Invalid code. Try again.' });
 		}
 
 		cookies.delete('tfa_pending', { path: '/' });
 		const ip = getClientAddress();
 		const ua = request.headers.get('user-agent') ?? undefined;
 		cookies.set('session', createSession(pending.userId, ip, ua), sessionCookieOptions());
+		logAudit(pending.userId, 'login_success', 'user', pending.userId, { method: 'password_2fa' });
 		throw redirect(303, safeNext(url) ?? '/');
 	}
 };

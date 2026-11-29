@@ -538,6 +538,80 @@ describe('oauth routes', () => {
 			});
 		});
 
+		test('deny action rejects a missing or empty client_id', async () => {
+			const { client } = makeClient();
+			for (const clientId of [undefined, ''] as const) {
+				const form = new FormData();
+				if (clientId !== undefined) form.set('client_id', clientId);
+				form.set('redirect_uri', client.redirectUris[0]);
+				form.set('state', 'xyz');
+				try {
+					await actions.deny({
+						locals: makeLocals(user),
+						request: { formData: async () => form },
+						getClientAddress: () => '127.0.0.1'
+					} as any);
+					expect.fail('expected deny to reject a missing client_id');
+				} catch (e: any) {
+					expect(e.status).toBe(400);
+				}
+			}
+		});
+
+		test('deny action requires a signed-in user', async () => {
+			const { client } = makeClient();
+			const form = new FormData();
+			form.set('client_id', client.clientId);
+			form.set('redirect_uri', client.redirectUris[0]);
+			try {
+				await actions.deny({
+					locals: {},
+					request: { formData: async () => form },
+					getClientAddress: () => '127.0.0.1'
+				} as any);
+				expect.fail('expected deny to reject an anonymous user');
+			} catch (e: any) {
+				expect(e.status).toBe(401);
+			}
+		});
+
+		test('deny action rejects a client that is not on the admin allow-list', async () => {
+			const { client } = makeClient();
+			updateSettings({ oauthClientAllowList: ['some-other-client'] });
+			const form = new FormData();
+			form.set('client_id', client.clientId);
+			form.set('redirect_uri', client.redirectUris[0]);
+			try {
+				await actions.deny({
+					locals: makeLocals(user),
+					request: { formData: async () => form },
+					getClientAddress: () => '127.0.0.1'
+				} as any);
+				expect.fail('expected deny to reject an unlisted client');
+			} catch (e: any) {
+				expect(e.status).toBe(400);
+				expect(e.body?.message ?? e.message).toMatch(/allow-list/i);
+			}
+		});
+
+		test('deny action rejects an unregistered redirect_uri', async () => {
+			const { client } = makeClient();
+			const form = new FormData();
+			form.set('client_id', client.clientId);
+			form.set('redirect_uri', 'https://evil.example/cb');
+			try {
+				await actions.deny({
+					locals: makeLocals(user),
+					request: { formData: async () => form },
+					getClientAddress: () => '127.0.0.1'
+				} as any);
+				expect.fail('expected deny to reject an unregistered redirect_uri');
+			} catch (e: any) {
+				expect(e.status).toBe(400);
+				expect(e.body?.message ?? e.message).toMatch(/redirect_uri mismatch/);
+			}
+		});
+
 		test('load rejects a client that is not on the admin allow-list', async () => {
 			const { client } = makeClient();
 			updateSettings({ oauthClientAllowList: ['some-other-client'] });

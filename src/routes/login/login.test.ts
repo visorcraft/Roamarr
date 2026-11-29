@@ -1,4 +1,5 @@
 import { test, expect, vi } from 'vitest';
+import { eq } from '@visorcraft/mongreldb-kit';
 import type { KitDatabase } from '@visorcraft/mongreldb-kit';
 
 const ctx = vi.hoisted(() => ({ kit: null as never }));
@@ -9,7 +10,9 @@ vi.mock('$lib/server/db', async () => {
 });
 
 import { _authenticate as authenticate, actions, load } from './+page.server';
-import { hashPassword } from '$lib/server/auth';
+import { hashPassword, DUMMY_PASSWORD_HASH } from '$lib/server/auth';
+import * as auth from '$lib/server/auth';
+import { auditLogs } from '$lib/server/db/mongrelSchema';
 import { checkRateLimit, resetRateLimit, DEFAULT_MAX_ATTEMPTS } from '$lib/server/rateLimit';
 import { generateSecret, enableTwoFactor } from '$lib/server/twoFactor';
 import * as OTPAuth from 'otpauth';
@@ -39,6 +42,49 @@ test('authenticate rejects disabled users', async () => {
 		disabled: true
 	});
 	expect(await authenticate('disabled@b.c', 'correcthorse')).toBeNull();
+});
+
+test('authenticate runs argon2 verify for unknown emails', async () => {
+	const spy = vi.spyOn(auth, 'verifyPassword');
+	try {
+		expect(await authenticate('missing@b.c', 'whatever1')).toBeNull();
+		expect(spy).toHaveBeenCalledWith(DUMMY_PASSWORD_HASH, 'whatever1');
+	} finally {
+		spy.mockRestore();
+	}
+});
+
+test('authenticate runs argon2 verify for disabled users and still returns null', async () => {
+	const password = 'correcthorse';
+	const passwordHash = await hashPassword(password);
+	makeUser(kitDb(), {
+		email: 'disabled-cost@b.c',
+		passwordHash,
+		displayName: 'D',
+		disabled: true
+	});
+	const spy = vi.spyOn(auth, 'verifyPassword');
+	try {
+		expect(await authenticate('disabled-cost@b.c', password)).toBeNull();
+		expect(spy).toHaveBeenCalledWith(passwordHash, password);
+	} finally {
+		spy.mockRestore();
+	}
+});
+
+test('authenticate runs dummy argon2 verify for non-argon2 password hashes', async () => {
+	makeUser(kitDb(), {
+		email: 'placeholder@b.c',
+		passwordHash: 'disabled-demo-account',
+		displayName: 'P'
+	});
+	const spy = vi.spyOn(auth, 'verifyPassword');
+	try {
+		expect(await authenticate('placeholder@b.c', 'correcthorse')).toBeNull();
+		expect(spy).toHaveBeenCalledWith(DUMMY_PASSWORD_HASH, 'correcthorse');
+	} finally {
+		spy.mockRestore();
+	}
 });
 
 test('login action returns 429 when rate limited', async () => {
@@ -142,4 +188,66 @@ test('login action issues a fingerprint-bound tfa_pending cookie when 2FA is ena
 	const pendingValue = cookies.set.mock.calls.find((c) => c[0] === 'tfa_pending')![1] as string;
 	// userId.nonce.expires.fingerprint.signature
 	expect(pendingValue.split('.')).toHaveLength(5);
+	const success = kitDb()
+		.selectFrom(auditLogs)
+		.where(eq(auditLogs.user_id, BigInt(u.id)))
+		.executeSync()
+		.filter((row) => row.action === 'login_success');
+	expect(success).toHaveLength(0);
+});
+
+test('password login without 2FA records login_success', async () => {
+	resetRateLimit();
+	const password = 'correcthorse';
+	const u = makeUser(kitDb(), { email: 'audit-ok@x.c', passwordHash: await hashPassword(password) });
+	const form = new FormData();
+	form.set('email', u.email);
+	form.set('password', password);
+	const cookies = { set: vi.fn() };
+	try {
+		await actions.default({
+			request: { formData: async () => form, headers: new Headers() },
+			getClientAddress: () => '203.0.113.20',
+			cookies
+		} as any);
+		expect.fail('should have redirected');
+	} catch (e: any) {
+		expect(e.status).toBe(303);
+		expect(e.location).toBe('/');
+	}
+	const success = kitDb()
+		.selectFrom(auditLogs)
+		.where(eq(auditLogs.user_id, BigInt(u.id)))
+		.executeSync()
+		.filter((row) => row.action === 'login_success');
+	expect(success).toHaveLength(1);
+	expect(success[0]).toMatchObject({
+		action: 'login_success',
+		entity_type: 'user',
+		entity_id: BigInt(u.id)
+	});
+	expect(JSON.parse(success[0]!.meta_json as string)).toEqual({ method: 'password' });
+});
+
+test('failed password login records no audit row', async () => {
+	resetRateLimit();
+	const u = makeUser(kitDb(), {
+		email: 'audit-fail@x.c',
+		passwordHash: await hashPassword('correcthorse')
+	});
+	const form = new FormData();
+	form.set('email', u.email);
+	form.set('password', 'wrong-password');
+	const result = (await actions.default({
+		request: { formData: async () => form, headers: new Headers() },
+		getClientAddress: () => '203.0.113.21',
+		cookies: { set: vi.fn() }
+	} as any)) as { status: number };
+	expect(result.status).toBe(401);
+	const logs = kitDb()
+		.selectFrom(auditLogs)
+		.where(eq(auditLogs.user_id, BigInt(u.id)))
+		.executeSync()
+		.filter((row) => row.action === 'login_failed' || row.action === 'login_success');
+	expect(logs).toHaveLength(0);
 });

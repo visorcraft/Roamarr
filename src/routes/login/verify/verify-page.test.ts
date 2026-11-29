@@ -22,7 +22,8 @@ test('clean load', () => {
 	expect(input).toContain('id="code"');
 	expect(input).toContain('name="code"');
 	expect(input).toContain('autocomplete="one-time-code"');
-	expect(input).toContain('inputmode="numeric"');
+	expect(input).not.toContain('inputmode="numeric"');
+	expect(input).not.toContain('inputmode=');
 	expect(input).toContain('required');
 	expect(input).not.toContain('aria-invalid');
 	expect(input).not.toContain('aria-describedby');

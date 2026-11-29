@@ -338,14 +338,17 @@ export function verifyTwoFactor(userId: number, code: string): boolean {
 	if (!row || !row.enabled) return false;
 	const secret = decrypt(row.secret_encrypted as string);
 
-	const trimmed = code.trim();
-	if (/^\d{6}$/.test(trimmed)) {
-		const delta = validateTotpDelta(secret, trimmed);
+	const compact = code.replace(/\s+/g, '');
+	if (/^\d{6}$/.test(compact)) {
+		const delta = validateTotpDelta(secret, compact);
 		if (delta === null) return false;
 		return consumeTotpStep(userId, delta);
 	}
 
-	const normalized = trimmed.toLowerCase();
+	const stripped = compact.replace(/-/g, '').toLowerCase();
+	const normalized = /^[0-9a-f]{8}$/.test(stripped)
+		? `${stripped.slice(0, 4)}-${stripped.slice(4)}`
+		: code.trim().toLowerCase();
 	const unused = kit
 		.selectFrom(twoFactorBackupCodes)
 		.where(

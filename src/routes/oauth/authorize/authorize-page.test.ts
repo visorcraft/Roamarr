@@ -27,6 +27,12 @@ test('renders every requested scope with theme-driven text', () => {
 	expect(body).toContain('Share private travel details');
 	expect(body).toContain('action="?/deny"');
 	expect(body).toContain('action="?/approve"');
+	const deny = body.match(/<form\b[^>]*action="\?\/deny"[^>]*>[\s\S]*?<\/form>/)?.[0] ?? '';
+	const clientInput = deny.match(/<input\b[^>]*name="client_id"[^>]*>/)?.[0] ?? '';
+	expect(clientInput).toContain('type="hidden"');
+	expect(clientInput).toContain('value="client_1"');
+	expect(deny).toContain('name="redirect_uri"');
+	expect(deny).toContain('name="state"');
 });
 
 test('uses no fixed palette utilities inside the themed card', () => {

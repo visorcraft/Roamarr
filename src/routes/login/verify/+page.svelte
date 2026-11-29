@@ -27,7 +27,6 @@
 				placeholder="123456"
 				class="input text-center text-lg tracking-widest {showError ? 'input-error' : ''}"
 				autocomplete="one-time-code"
-				inputmode="numeric"
 				required
 				aria-invalid={showError ? 'true' : undefined}
 				aria-describedby={showError ? 'verify-error' : undefined}

@@ -10,6 +10,10 @@ import type { SessionCookieSameSite } from './db/mongrelSchema';
 import { nowIso, utcIsoAfter } from './tz';
 
 const ARGON = { memoryCost: 19456, timeCost: 2, parallelism: 1 };
+export const MAX_PASSWORD_BYTES = 1024;
+// Real Argon2id (same ARGON parameters) so unknown emails still pay verify cost.
+export const DUMMY_PASSWORD_HASH =
+	'$argon2id$v=19$m=19456,t=2,p=1$EipyneJgLnKHNiXh5SOcVg$zZq07MzfY6DgGmHJRpQii+jZQJAmZRRsC8JVnDzOv9U';
 const th = (t: string) => createHash('sha256').update(t).digest('hex');
 
 export const SESSION_DURATION_DAYS = 30;
@@ -73,12 +77,13 @@ export function validateOAuthUser(userId: number) {
 }
 
 export async function hashPassword(pw: string) {
-	if (pw.length < 8 || Buffer.byteLength(pw) > 1024)
+	if (pw.length < 8 || Buffer.byteLength(pw, 'utf8') > MAX_PASSWORD_BYTES)
 		throw new Error('password must be 8–1024 bytes');
 	return hash(pw, ARGON);
 }
 
 export async function verifyPassword(h: string, pw: string) {
+	if (Buffer.byteLength(pw, 'utf8') > MAX_PASSWORD_BYTES) return false;
 	return verify(h, pw, ARGON).catch(() => false);
 }
 

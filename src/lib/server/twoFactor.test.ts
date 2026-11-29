@@ -207,6 +207,43 @@ describe('twoFactor', () => {
 		expect(verifyPendingCookie(legacy, '1.1.1.1', 'Mozilla/5.0')).toBeNull();
 	});
 
+	test('verifyTwoFactor accepts spaced TOTP and blocks replay across spacing', () => {
+		const setup = generateSecret('u@e.com');
+		const token = validToken(setup.secret);
+		enableTwoFactor(userId, setup.secret, token);
+		const spaced = `${token.slice(0, 3)} ${token.slice(3)}`;
+		expect(verifyTwoFactor(userId, spaced)).toBe(true);
+		expect(verifyTwoFactor(userId, token)).toBe(false);
+		expect(verifyTwoFactor(userId, ` ${token.slice(0, 2)} ${token.slice(2, 4)} ${token.slice(4)} `)).toBe(false);
+
+		const otherUser = makeUser(ctx.kit);
+		const otherSetup = generateSecret('other@e.com');
+		const otherToken = validToken(otherSetup.secret);
+		enableTwoFactor(otherUser.id, otherSetup.secret, otherToken);
+		const surrounded = ` ${otherToken.slice(0, 2)} ${otherToken.slice(2, 4)} ${otherToken.slice(4)} `;
+		expect(verifyTwoFactor(otherUser.id, surrounded)).toBe(true);
+		expect(verifyTwoFactor(otherUser.id, otherToken)).toBe(false);
+	});
+
+	test('verifyTwoFactor accepts normalized backup codes and keeps them single-use', () => {
+		const setup = generateSecret('u@e.com');
+		const result = enableTwoFactor(userId, setup.secret, validToken(setup.secret));
+		if (!result.ok) throw new Error('enable failed');
+		const [plain, spaced, upper, hyphenSpaced] = result.backupCodes;
+
+		expect(verifyTwoFactor(userId, plain.replace('-', ''))).toBe(true);
+		expect(verifyTwoFactor(userId, plain.toUpperCase())).toBe(false);
+		expect(getTwoFactorState(userId).backupCodesRemaining).toBe(9);
+
+		const [left, right] = spaced.split('-');
+		expect(verifyTwoFactor(userId, `${left} ${right}`)).toBe(true);
+		expect(verifyTwoFactor(userId, upper.replace('-', '').toUpperCase())).toBe(true);
+		const [hLeft, hRight] = hyphenSpaced.split('-');
+		expect(verifyTwoFactor(userId, ` ${hLeft} - ${hRight} `)).toBe(true);
+		expect(getTwoFactorState(userId).backupCodesRemaining).toBe(6);
+		expect(verifyTwoFactor(userId, ` ${hLeft} - ${hRight} `)).toBe(false);
+	});
+
 	test('verifyTwoFactor rejects replaying the same TOTP token within the same time step', () => {
 		const setup = generateSecret('u@e.com');
 		enableTwoFactor(userId, setup.secret, validToken(setup.secret));

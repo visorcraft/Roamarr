@@ -108,7 +108,7 @@ export const actions: Actions = {
 		if (!limit.allowed) return rateLimited(limit);
 		const f = await request.formData();
 		const secret = String(f.get('secret') ?? '');
-		const token = String(f.get('token') ?? '').trim();
+		const token = String(f.get('token') ?? '').replace(/\s+/g, '');
 		if (!secret || !/^\d{6}$/.test(token)) {
 			return fail(400, { error: 'Enter the 6-digit code from your authenticator app.' });
 		}
@@ -141,7 +141,7 @@ export const actions: Actions = {
 		const limit = checkRateLimit(clientIp(getClientAddress), 'profile_security:2fa_regenerate');
 		if (!limit.allowed) return rateLimited(limit);
 		const f = await request.formData();
-		const token = String(f.get('token') ?? '').trim();
+		const token = String(f.get('token') ?? '').replace(/\s+/g, '');
 		if (!/^\d{6}$/.test(token)) {
 			return fail(400, { error: 'Enter your current 6-digit code to regenerate backup codes.' });
 		}

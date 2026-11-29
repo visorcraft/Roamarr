@@ -1,4 +1,8 @@
 import { test, expect, vi, beforeEach } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 const ctx = vi.hoisted(() => ({
 	kit: null as unknown as import('@visorcraft/mongreldb-kit').KitDatabase
@@ -16,9 +20,10 @@ vi.mock('./notify', () => ({
 import { createHash } from 'node:crypto';
 import { eq } from '@visorcraft/mongreldb-kit';
 import { hashPassword, verifyPassword } from './auth';
-import { apiKeys, auditLogs, notifications, users, sessions, oauthTokens } from './db/mongrelSchema';
+import { apiKeys, attachments, auditLogs, notifications, tripDocuments, users, sessions, oauthTokens } from './db/mongrelSchema';
 import { makeKitUser } from '../../../tests/kitHelpers';
-import { makeSyncedUser } from '../../../tests/helpers';
+import { makeSyncedUser, makeTrip } from '../../../tests/helpers';
+import { attachmentPath } from './attachments/attachmentStorage';
 import { createApiKey, listApiKeys, verifyApiKey } from './apiKeys';
 import { getSettings, updateSettings } from './settings';
 import {
@@ -388,4 +393,66 @@ test('adminDeleteUser revokes active API keys and audits under the acting admin'
 	expect(Number(log?.user_id)).toBe(admin.id);
 	expect(Number(log?.entity_id)).toBe(0);
 	expect(JSON.parse(String(log?.meta_json))).toEqual({ userId: target.id, count: 1 });
+});
+
+test('adminDeleteUser removes owned attachment rows and ciphertext files', async () => {
+	const previous = process.env.ATTACHMENTS_PATH;
+	const dir = mkdtempSync(path.join(tmpdir(), 'roamarr-user-delete-'));
+	process.env.ATTACHMENTS_PATH = dir;
+	try {
+		const admin = makeSyncedUser(ctx.kit, { email: 'admin@x.c', passwordHash: 'x', displayName: 'Admin', role: 'admin' });
+		const target = makeSyncedUser(ctx.kit, { email: 'target@x.c', passwordHash: 'x', displayName: 'T', role: 'user' });
+		const other = makeSyncedUser(ctx.kit, { email: 'other@x.c', passwordHash: 'x', displayName: 'O', role: 'user' });
+		const trip = makeTrip(ctx.kit, target.id, { name: 'Owned' });
+
+		function seed(ownerId: number) {
+			const storageKey = randomUUID();
+			const filePath = attachmentPath(storageKey, dir);
+			mkdirSync(path.dirname(filePath), { recursive: true });
+			writeFileSync(filePath, 'cipher');
+			const row = ctx.kit
+				.insertInto(attachments)
+				.values({
+					owner_id: BigInt(ownerId),
+					storage_key: storageKey,
+					filename: 'file.bin',
+					content_type: 'application/octet-stream',
+					size_bytes: 6n,
+					context: '{}'
+				} as never)
+				.executeSync();
+			return { id: Number(row.id), filePath };
+		}
+
+		const owned = seed(target.id);
+		const collaboratorOnTrip = seed(other.id);
+		const unrelated = seed(other.id);
+		ctx.kit
+			.insertInto(tripDocuments)
+			.values({
+				trip_id: BigInt(trip.id),
+				segment_id: null,
+				attachment_id: BigInt(collaboratorOnTrip.id),
+				label: 'Shared upload',
+				notes: null
+			} as never)
+			.executeSync();
+		expect(existsSync(owned.filePath)).toBe(true);
+		expect(existsSync(unrelated.filePath)).toBe(true);
+
+		await adminDeleteUser(admin.id, target.id);
+
+		expect(ctx.kit.selectFrom(users).where(eq(users.id, BigInt(target.id))).executeSync()).toHaveLength(0);
+		expect(ctx.kit.selectFrom(attachments).where(eq(attachments.id, BigInt(owned.id))).executeSync()).toHaveLength(0);
+		expect(ctx.kit.selectFrom(attachments).where(eq(attachments.id, BigInt(collaboratorOnTrip.id))).executeSync()).toHaveLength(0);
+		expect(existsSync(owned.filePath)).toBe(false);
+		expect(existsSync(collaboratorOnTrip.filePath)).toBe(false);
+		expect(ctx.kit.selectFrom(users).where(eq(users.id, BigInt(other.id))).executeSync()).toHaveLength(1);
+		expect(ctx.kit.selectFrom(attachments).where(eq(attachments.id, BigInt(unrelated.id))).executeSync()).toHaveLength(1);
+		expect(existsSync(unrelated.filePath)).toBe(true);
+	} finally {
+		if (previous === undefined) delete process.env.ATTACHMENTS_PATH;
+		else process.env.ATTACHMENTS_PATH = previous;
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

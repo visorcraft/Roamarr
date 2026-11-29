@@ -4,9 +4,9 @@ import { SEGMENT_TYPES, type SegmentType } from '$lib/server/db/mongrelSchema';
 import * as tripsRepo from '$lib/server/repositories/tripsRepo';
 import { Validator } from '$lib/server/validation';
 import { localToUtc } from '$lib/server/tz';
-import { upsertRemindersForSegment } from '$lib/server/reminders';
+import { cancelRemindersFor, upsertRemindersForSegment } from '$lib/server/reminders';
 import { logAudit } from '$lib/server/audit';
-import { createSegment } from '$lib/server/repositories/segmentsRepo';
+import { createSegment, listSegmentsForTrip } from '$lib/server/repositories/segmentsRepo';
 import { addMailHold, parseMailHold } from '$lib/server/tripMailHolds';
 import { resolveCitySelection } from '$lib/server/cities';
 
@@ -532,7 +532,11 @@ export function importTrips(userId: number, input: { trips: ImportTrip[] }, dryR
 			result.segmentCount += createdSegs;
 		} catch (e) {
 			if (trip !== null) {
-				try { tripsRepo.deleteTrip(trip.id); } catch { /* best-effort rollback */ }
+				try {
+					cancelRemindersFor('trip', trip.id);
+					for (const s of listSegmentsForTrip(trip.id)) cancelRemindersFor('segment', s.id);
+					tripsRepo.deleteTrip(trip.id);
+				} catch { /* best-effort rollback */ }
 			}
 			result.errors.push({
 				row,

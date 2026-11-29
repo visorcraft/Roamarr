@@ -9,10 +9,15 @@ import {
 	groupMembers,
 	tripShares,
 	tripMailHolds,
-	reminders
+	reminders,
+	tripDocuments,
+	tripExpenses,
+	tripExpenseAttachments,
+	galleryImages
 } from '$lib/server/db/mongrelSchema';
 import type { Row, Insert, Update } from '@visorcraft/mongreldb-kit';
 import { publishSharesChanged, publishTripChanged, clearTripRev } from '$lib/server/eventBus';
+import { deleteAttachment } from '$lib/server/attachments/attachmentService';
 import { toBigInt as kitId, idFromBigInt as num } from './kitHelpers';
 
 export type KitTrip = Row<typeof trips>;
@@ -289,15 +294,69 @@ export function updateTrip(id: number, patch: UpdateTripInput): Trip | null {
 	return trip;
 }
 
-export function deleteTrip(id: number): number {
-	const holds = kit.selectFrom(tripMailHolds).where(kitEq(tripMailHolds.trip_id, kitId(id))).executeSync();
+/** Attachment ids referenced by a trip, collected before cascading deletion. */
+export function collectTripAttachmentIds(tripId: number): number[] {
+	const tripKey = kitId(tripId);
+	const ids = new Set<number>();
+
+	for (const row of kit.selectFrom(tripDocuments).where(kitEq(tripDocuments.trip_id, tripKey)).executeSync()) {
+		if (row.attachment_id != null) ids.add(num(row.attachment_id));
+	}
+
+	for (const expense of kit.selectFrom(tripExpenses).where(kitEq(tripExpenses.trip_id, tripKey)).executeSync()) {
+		for (const link of kit
+			.selectFrom(tripExpenseAttachments)
+			.where(kitEq(tripExpenseAttachments.expense_id, expense.id))
+			.executeSync()) {
+			if (link.attachment_id != null) ids.add(num(link.attachment_id));
+		}
+	}
+
+	for (const row of kit
+		.selectFrom(galleryImages)
+		.where(kitAnd(kitEq(galleryImages.owner_type, 'trip'), kitEq(galleryImages.owner_id, tripKey)))
+		.executeSync()) {
+		if (row.attachment_id != null) ids.add(num(row.attachment_id));
+	}
+
+	const tripRow = kit.selectFrom(trips).where(kitEq(trips.id, tripKey)).executeSync()[0];
+	const posterId = tripRow?.poster_attachment_id;
+	if (posterId != null) {
+		const shared = kit
+			.selectFrom(trips)
+			.where(kitEq(trips.poster_attachment_id, posterId))
+			.executeSync()
+			.some((row) => Number(row.id) !== tripId);
+		if (!shared) ids.add(num(posterId));
+	}
+
+	return [...ids];
+}
+
+export function deleteTrip(id: number, opts?: { skipAttachmentCleanup?: boolean }): number {
+	const tripKey = kitId(id);
+	let attachmentIds: number[] = [];
+	if (!opts?.skipAttachmentCleanup) {
+		attachmentIds = collectTripAttachmentIds(id);
+		kit.deleteFrom(galleryImages)
+			.where(kitAnd(kitEq(galleryImages.owner_type, 'trip'), kitEq(galleryImages.owner_id, tripKey)))
+			.executeSync();
+	}
+	const holds = kit.selectFrom(tripMailHolds).where(kitEq(tripMailHolds.trip_id, tripKey)).executeSync();
 	for (const hold of holds) {
 		kit.deleteFrom(reminders)
 			.where(kitAnd(kitEq(reminders.ref_type, 'mail_hold'), kitEq(reminders.ref_id, hold.id)))
 			.executeSync();
 	}
-	const deleted = kit.deleteFrom(trips).where(kitEq(trips.id, kitId(id))).executeSync();
+	const deleted = kit.deleteFrom(trips).where(kitEq(trips.id, tripKey)).executeSync();
 	if (Number(deleted) > 0) {
+		if (!opts?.skipAttachmentCleanup && attachmentIds.length > 0) {
+			for (const attachmentId of attachmentIds) {
+				void deleteAttachment(attachmentId).catch((e) => {
+					console.warn('Failed to delete trip attachment', { tripId: id, attachmentId, error: e });
+				});
+			}
+		}
 		publishTripChanged(id);
 		clearTripRev(id);
 		void import('$lib/server/embeddings/index')

@@ -8,7 +8,9 @@
 
 	let {
 		trip,
-		showCheckbox = false
+		showCheckbox = false,
+		selected = false,
+		onToggleSelect
 	}: {
 		trip: {
 			id: number;
@@ -27,6 +29,8 @@
 			status: TripStatus;
 		};
 		showCheckbox?: boolean;
+		selected?: boolean;
+		onToggleSelect?: (id: number, checked: boolean) => void;
 	} = $props();
 
 	const destinationLabel = $derived(
@@ -50,7 +54,9 @@
 			value={trip.id}
 			aria-label={`Select ${trip.name}`}
 			class="checkbox absolute top-4 right-4 z-10"
+			checked={onToggleSelect ? selected : undefined}
 			onclick={(e) => e.stopPropagation()}
+			onchange={(e) => onToggleSelect?.(trip.id, e.currentTarget.checked)}
 		/>
 	{/if}
 	<div class="flex flex-col gap-3 {showCheckbox && !trip.isShared ? 'pr-7' : ''}">

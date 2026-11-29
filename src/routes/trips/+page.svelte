@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ConfirmModal from '$lib/components/ConfirmModal.svelte';
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 	import TripCard from '$lib/components/TripCard.svelte';
@@ -7,6 +8,46 @@
 
 	let { data, form }: { data: { trips: { id: number; name: string; destinationCountryCode: string | null; destinationCityName: string | null; destinationCityLat: number | null; destinationCityLng: number | null; startDate: string; endDate: string; tags: string | string[]; archived?: boolean; favorite?: boolean; defaultVisibility?: string; isShared?: boolean; status: TripStatus }[]; q?: string; tag?: string; sort: string; order: string; filter: string; status?: TripStatus; completedHidden?: boolean }; form?: { error?: string } } = $props();
 	let bulkMode = $state(false);
+	let selectedIds = $state<number[]>([]);
+	let confirmDeleteOpen = $state(false);
+	let bulkForm = $state<HTMLFormElement | null>(null);
+	let bulkDeleteSubmit = $state<HTMLButtonElement | null>(null);
+
+	const ownedTripIds = $derived(data.trips.filter((t) => !t.isShared).map((t) => t.id));
+	const visibleSelectedIds = $derived(selectedIds.filter((id) => ownedTripIds.includes(id)));
+	const selectedCount = $derived(visibleSelectedIds.length);
+	const allOwnedSelected = $derived(ownedTripIds.length > 0 && selectedCount === ownedTripIds.length);
+	const deleteConfirmTitle = $derived(
+		`Delete ${selectedCount} ${selectedCount === 1 ? 'trip' : 'trips'}?`
+	);
+	const deleteConfirmMessage = $derived(
+		selectedCount === 1
+			? 'Delete 1 trip? This permanently removes the trip and its files.'
+			: `Delete ${selectedCount} trips? This permanently removes the trips and their files.`
+	);
+
+	function toggleSelect(id: number, checked: boolean) {
+		if (checked) {
+			if (!selectedIds.includes(id)) selectedIds = [...selectedIds, id];
+		} else {
+			selectedIds = selectedIds.filter((existing) => existing !== id);
+		}
+	}
+
+	function toggleSelectAll() {
+		selectedIds = allOwnedSelected ? [] : [...ownedTripIds];
+	}
+
+	function exitBulkMode() {
+		bulkMode = false;
+		selectedIds = [];
+		confirmDeleteOpen = false;
+	}
+
+	function confirmBulkDelete() {
+		confirmDeleteOpen = false;
+		bulkForm?.requestSubmit(bulkDeleteSubmit ?? undefined);
+	}
 
 	const isDefaultList = $derived(data.filter === 'active' && !data.status && !data.q && !data.tag);
 	const emptyMessage = $derived(
@@ -138,16 +179,42 @@
 {#if form?.error}<p class="notice notice-error mt-4">{form.error}</p>{/if}
 
 {#if data.trips.length}
-	<form method="POST" class="mt-6">
+	<form method="POST" class="mt-6" bind:this={bulkForm}>
 		<div class="mb-3 flex flex-wrap items-center justify-between gap-3">
-			<div class="flex flex-wrap gap-2">
+			<div class="flex flex-wrap items-center gap-2">
 				{#if bulkMode}
-					<button type="button" class="btn btn-primary" onclick={() => (bulkMode = false)}>Done</button>
-					<button formaction="?/favorite" class="btn btn-primary">Favorite</button>
-					<button formaction="?/archive" class="btn btn-primary">Archive</button>
-					<button formaction="?/unfavorite" class="btn btn-primary">Unfavorite</button>
-					<button formaction="?/unarchive" class="btn btn-primary">Unarchive</button>
-					<button formaction="?/delete" class="btn btn-danger">Delete</button>
+					<button type="button" class="btn btn-primary" onclick={exitBulkMode}>Done</button>
+					<button
+						type="button"
+						class="btn btn-ghost"
+						disabled={ownedTripIds.length === 0}
+						onclick={toggleSelectAll}
+					>
+						{allOwnedSelected ? 'Clear' : 'Select all'}
+					</button>
+					<span class="text-sm text-[var(--theme-muted)]">{selectedCount} selected</span>
+					<button formaction="?/favorite" class="btn btn-primary" disabled={selectedCount === 0}>Favorite</button>
+					<button formaction="?/archive" class="btn btn-primary" disabled={selectedCount === 0}>Archive</button>
+					<button formaction="?/unfavorite" class="btn btn-primary" disabled={selectedCount === 0}>Unfavorite</button>
+					<button formaction="?/unarchive" class="btn btn-primary" disabled={selectedCount === 0}>Unarchive</button>
+					<button
+						type="button"
+						class="btn btn-danger"
+						disabled={selectedCount === 0}
+						onclick={() => {
+							if (selectedCount > 0) confirmDeleteOpen = true;
+						}}
+					>
+						Delete
+					</button>
+					<button
+						type="submit"
+						formaction="?/delete"
+						hidden
+						tabindex="-1"
+						aria-hidden="true"
+						bind:this={bulkDeleteSubmit}
+					></button>
 				{:else}
 					<button type="button" class="btn btn-ghost" onclick={() => (bulkMode = true)}>
 						<Icon name="check" class="h-4 w-4" />
@@ -158,10 +225,25 @@
 		</div>
 		<div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
 			{#each data.trips as t (t.id)}
-				<TripCard trip={t} showCheckbox={bulkMode} />
+				<TripCard
+					trip={t}
+					showCheckbox={bulkMode}
+					selected={visibleSelectedIds.includes(t.id)}
+					onToggleSelect={toggleSelect}
+				/>
 			{/each}
 		</div>
 	</form>
+	<ConfirmModal
+		bind:open={confirmDeleteOpen}
+		title={deleteConfirmTitle}
+		message={deleteConfirmMessage}
+		confirmLabel="Delete"
+		onconfirm={confirmBulkDelete}
+		oncancel={() => {
+			confirmDeleteOpen = false;
+		}}
+	/>
 {:else}
 	<EmptyState
 		message={emptyMessage}

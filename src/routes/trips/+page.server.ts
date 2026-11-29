@@ -2,8 +2,7 @@ import { fail, redirect, type Actions } from '@sveltejs/kit';
 import { requireUser } from '$lib/server/auth';
 import { listViewableTrips, TRIP_STATUSES } from '$lib/server/sharing';
 import * as tripsRepo from '$lib/server/repositories/tripsRepo';
-import { listSegmentsForTrip } from '$lib/server/repositories/segmentsRepo';
-import { cancelRemindersFor } from '$lib/server/reminders';
+import { deleteOwnedTrip } from '$lib/server/tripDeletion';
 import type { PageServerLoad } from './$types';
 
 const SORT_FIELDS = ['name', 'startDate', 'createdAt'] as const;
@@ -40,7 +39,15 @@ export const load: PageServerLoad = ({ locals, url }) => {
 };
 
 function selectedIds(formData: FormData): number[] {
-	return formData.getAll('selected').map((v) => Number(v)).filter((n) => Number.isFinite(n) && n > 0);
+	const ids: number[] = [];
+	const seen = new Set<number>();
+	for (const value of formData.getAll('selected')) {
+		const n = Number(value);
+		if (!Number.isSafeInteger(n) || n <= 0 || seen.has(n)) continue;
+		seen.add(n);
+		ids.push(n);
+	}
+	return ids;
 }
 
 function requireOwnedIds(userId: number, ids: number[]) {
@@ -56,10 +63,7 @@ export const actions: Actions = {
 		const ids = selectedIds(await request.formData());
 		if (ids.length === 0) return fail(400, { error: 'No trips selected' });
 		for (const id of requireOwnedIds(u.id, ids)) {
-			cancelRemindersFor('trip', id);
-			const segs = listSegmentsForTrip(id);
-			for (const s of segs) cancelRemindersFor('segment', s.id);
-			tripsRepo.deleteTrip(id);
+			await deleteOwnedTrip(u.id, id);
 		}
 		throw redirect(303, '/trips');
 	},

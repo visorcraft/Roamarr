@@ -1,5 +1,9 @@
 import { test, expect, vi } from 'vitest';
 import { DateTime } from 'luxon';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 const ctx = vi.hoisted(() => ({ kit: null as never }));
 vi.mock('$lib/server/db', async () => {
@@ -9,7 +13,7 @@ vi.mock('$lib/server/db', async () => {
 });
 import { kit } from '$lib/server/db';
 
-import { makeUser, makeTrip, makeSegment, makeGroup, makeGroupMember, makeShare } from '../../../tests/helpers';
+import { makeUser, makeTrip, makeSegment, makeGroup, makeGroupMember, makeShare, makeExpense } from '../../../tests/helpers';
 
 
 import { eq } from '@visorcraft/mongreldb-kit';
@@ -21,7 +25,8 @@ import { actions as tripEditActions } from './[id]/edit/+page.server';
 import { makeLocals, makeFormData } from '../../../tests/eventHelpers';
 import { load, actions } from './+page.server';
 import { upsertCustomReminder } from '$lib/server/reminders';
-import { trips, segments, reminders } from '$lib/server/db/mongrelSchema';
+import { trips, segments, reminders, attachments, galleryImages, tripDocuments, tripExpenseAttachments, auditLogs } from '$lib/server/db/mongrelSchema';
+import { attachmentPath } from '$lib/server/attachments/attachmentStorage';
 import { makeGetEvent } from '../../../tests/eventHelpers';
 
 function event(user: { id: number; email: string }, search = '') {
@@ -301,6 +306,163 @@ test('bulk delete removes trip-level and segment reminders', async () => {
 	await expect(actions.delete(makeEvent(a, body))).rejects.toMatchObject({ status: 303, location: '/trips' });
 	expect(kit.selectFrom(trips).where(eq(trips.id, BigInt(t.id))).executeSync()[0]).toBeUndefined();
 	expect(kit.selectFrom(reminders).where(eq(reminders.ref_type, 'trip')).executeSync()).toHaveLength(0);
+});
+
+function seedCipherAttachment(ownerId: number, baseDir: string) {
+	const storageKey = randomUUID();
+	const filePath = attachmentPath(storageKey, baseDir);
+	mkdirSync(path.dirname(filePath), { recursive: true });
+	writeFileSync(filePath, 'cipher');
+	const row = kit
+		.insertInto(attachments)
+		.values({
+			owner_id: BigInt(ownerId),
+			storage_key: storageKey,
+			filename: 'file.bin',
+			content_type: 'application/octet-stream',
+			size_bytes: 6n,
+			context: '{}'
+		} as never)
+		.executeSync();
+	return { id: Number(row.id), filePath };
+}
+
+async function withAttachmentsDir(fn: (dir: string) => Promise<void>) {
+	const previous = process.env.ATTACHMENTS_PATH;
+	const dir = mkdtempSync(path.join(tmpdir(), 'roamarr-trip-delete-'));
+	process.env.ATTACHMENTS_PATH = dir;
+	try {
+		await fn(dir);
+	} finally {
+		if (previous === undefined) delete process.env.ATTACHMENTS_PATH;
+		else process.env.ATTACHMENTS_PATH = previous;
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+test('bulk delete removes trip attachments, ciphertext, and reminders once per trip', async () => {
+	await withAttachmentsDir(async (dir) => {
+		const a = makeUser(kit, { email: 'del-files@x.c', passwordHash: 'x', displayName: 'A' });
+		const t = makeTrip(kit, a.id, { name: 'ToDelete', startDate: '2099-01-01' });
+		const seg = makeSegment(kit, t.id, { title: 'Leg', startAt: '2099-01-02T09:00:00Z' });
+		upsertCustomReminder(a.id, 'trip', t.id, '2099-01-01T09:00:00Z', 60);
+		upsertCustomReminder(a.id, 'segment', seg.id, '2099-01-02T09:00:00Z', 30);
+
+		const document = seedCipherAttachment(a.id, dir);
+		const receipt = seedCipherAttachment(a.id, dir);
+		const poster = seedCipherAttachment(a.id, dir);
+		const gallery = seedCipherAttachment(a.id, dir);
+		kit.insertInto(tripDocuments)
+			.values({
+				trip_id: BigInt(t.id),
+				segment_id: null,
+				attachment_id: BigInt(document.id),
+				label: 'Pass',
+				notes: null
+			} as never)
+			.executeSync();
+		const expense = makeExpense(kit, { tripId: t.id, description: 'Taxi', amount: 1200 });
+		kit.insertInto(tripExpenseAttachments)
+			.values({ expense_id: BigInt(expense.id), attachment_id: BigInt(receipt.id) } as never)
+			.executeSync();
+		kit.insertInto(galleryImages)
+			.values({
+				owner_type: 'trip',
+				owner_id: BigInt(t.id),
+				attachment_id: BigInt(gallery.id),
+				caption: null,
+				sort_order: 0n
+			} as never)
+			.executeSync();
+		kit.updateTable(trips)
+			.set({ poster_attachment_id: BigInt(poster.id) })
+			.where(eq(trips.id, BigInt(t.id)))
+			.executeSync();
+
+		const body = new FormData();
+		body.append('selected', String(t.id));
+		body.append('selected', String(t.id));
+		body.append('selected', 'nope');
+		await expect(actions.delete(makeEvent(a, body))).rejects.toMatchObject({ status: 303, location: '/trips' });
+
+		expect(kit.selectFrom(trips).where(eq(trips.id, BigInt(t.id))).executeSync()).toHaveLength(0);
+		const leftoverReminders = kit
+			.selectFrom(reminders)
+			.executeSync()
+			.filter((row) => Number(row.ref_id) === t.id || Number(row.ref_id) === seg.id);
+		expect(leftoverReminders).toHaveLength(0);
+		expect(kit.selectFrom(galleryImages).where(eq(galleryImages.owner_id, BigInt(t.id))).executeSync()).toHaveLength(0);
+		expect(kit.selectFrom(tripDocuments).where(eq(tripDocuments.trip_id, BigInt(t.id))).executeSync()).toHaveLength(0);
+		expect(
+			kit
+				.selectFrom(tripExpenseAttachments)
+				.where(eq(tripExpenseAttachments.expense_id, BigInt(expense.id)))
+				.executeSync()
+		).toHaveLength(0);
+		for (const attachmentId of [document.id, receipt.id, poster.id, gallery.id]) {
+			expect(kit.selectFrom(attachments).where(eq(attachments.id, BigInt(attachmentId))).executeSync()).toHaveLength(0);
+		}
+		expect(existsSync(document.filePath)).toBe(false);
+		expect(existsSync(receipt.filePath)).toBe(false);
+		expect(existsSync(poster.filePath)).toBe(false);
+		expect(existsSync(gallery.filePath)).toBe(false);
+		const deletes = kit
+			.selectFrom(auditLogs)
+			.where(eq(auditLogs.action, 'trip_delete'))
+			.executeSync()
+			.filter((row) => Number(row.entity_id) === t.id);
+		expect(deletes).toHaveLength(1);
+	});
+});
+
+test('bulk delete skips shared and unowned trips', async () => {
+	await withAttachmentsDir(async (dir) => {
+		const a = makeUser(kit, { email: 'del-owner-skip@x.c', passwordHash: 'x', displayName: 'A' });
+		const b = makeUser(kit, { email: 'del-other-skip@x.c', passwordHash: 'x', displayName: 'B' });
+		const owned = makeTrip(kit, a.id, { name: 'Mine', startDate: '2099-03-01' });
+		const shared = makeTrip(kit, b.id, { name: 'Theirs', startDate: '2099-04-01' });
+		makeShare(kit, { tripId: shared.id, sharedWithUserId: a.id, permission: 'edit' });
+		const ownedFile = seedCipherAttachment(a.id, dir);
+		const sharedFile = seedCipherAttachment(b.id, dir);
+		kit.insertInto(tripDocuments)
+			.values({
+				trip_id: BigInt(owned.id),
+				segment_id: null,
+				attachment_id: BigInt(ownedFile.id),
+				label: 'Mine',
+				notes: null
+			} as never)
+			.executeSync();
+		kit.insertInto(tripDocuments)
+			.values({
+				trip_id: BigInt(shared.id),
+				segment_id: null,
+				attachment_id: BigInt(sharedFile.id),
+				label: 'Theirs',
+				notes: null
+			} as never)
+			.executeSync();
+
+		const body = new FormData();
+		body.append('selected', String(owned.id));
+		body.append('selected', String(shared.id));
+		body.append('selected', '999999');
+		await expect(actions.delete(makeEvent(a, body))).rejects.toMatchObject({ status: 303, location: '/trips' });
+
+		expect(kit.selectFrom(trips).where(eq(trips.id, BigInt(owned.id))).executeSync()).toHaveLength(0);
+		expect(kit.selectFrom(trips).where(eq(trips.id, BigInt(shared.id))).executeSync()).toHaveLength(1);
+		expect(kit.selectFrom(attachments).where(eq(attachments.id, BigInt(sharedFile.id))).executeSync()).toHaveLength(1);
+		expect(kit.selectFrom(tripDocuments).where(eq(tripDocuments.trip_id, BigInt(shared.id))).executeSync()).toHaveLength(1);
+		expect(existsSync(sharedFile.filePath)).toBe(true);
+		expect(existsSync(ownedFile.filePath)).toBe(false);
+		const deletes = kit
+			.selectFrom(auditLogs)
+			.where(eq(auditLogs.action, 'trip_delete'))
+			.executeSync()
+			.filter((row) => Number(row.entity_id) === owned.id || Number(row.entity_id) === shared.id);
+		expect(deletes).toHaveLength(1);
+		expect(Number(deletes[0]!.entity_id)).toBe(owned.id);
+	});
 });
 
 

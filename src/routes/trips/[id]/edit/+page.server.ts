@@ -1,10 +1,9 @@
 import { fail, redirect, type Actions } from '@sveltejs/kit';
 import { requireUser } from '$lib/server/auth';
-import { requireOwnedTrip, requireEditableTrip } from '$lib/server/ownership';
+import { requireEditableTrip } from '$lib/server/ownership';
 import { logAudit } from '$lib/server/audit';
-import { cancelRemindersFor } from '$lib/server/reminders';
 import * as tripsRepo from '$lib/server/repositories/tripsRepo';
-import { listSegmentsForTrip } from '$lib/server/repositories/segmentsRepo';
+import { deleteOwnedTrip } from '$lib/server/tripDeletion';
 import { nowIso } from '$lib/server/tz';
 import { parseTripId } from '$lib/server/params';
 import { Validator } from '$lib/server/validation';
@@ -32,16 +31,7 @@ export const load: PageServerLoad = ({ locals, params }) => {
 };
 
 export async function _deleteTrip(userId: number, tripId: number) {
-	requireOwnedTrip(userId, tripId);
-	cancelRemindersFor('trip', tripId);
-	const segs = listSegmentsForTrip(tripId);
-	for (const s of segs) cancelRemindersFor('segment', s.id);
-	// gallery_images.owner_id is polymorphic and cannot cascade via FK, so
-	// remove gallery rows and their attachments explicitly.
-	const { deleteGalleryForOwner } = await import('$lib/server/gallery');
-	await deleteGalleryForOwner('trip', tripId);
-	tripsRepo.deleteTrip(tripId);
-	logAudit(userId, 'trip_delete', 'trip', tripId);
+	return deleteOwnedTrip(userId, tripId);
 }
 
 export const actions: Actions = {

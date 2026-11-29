@@ -171,8 +171,12 @@ export function mergeTrips(ownerId: number, donorId: number, recipientId: number
 	const endDate = [recipient.endDate, donor.endDate].filter(Boolean).sort().at(-1) ?? null;
 	const tags = [...new Set([...JSON.parse(recipient.tags || '[]'), ...JSON.parse(donor.tags || '[]')])];
 	const notes = [recipient.notes, donor.notes].filter(Boolean).join('\n\n') || null;
+	const inheritPoster = recipient.posterAttachmentId == null && donor.posterAttachmentId != null;
 	tripsRepo.updateTrip(recipientId, { startDate, endDate, tags: JSON.stringify(tags), notes,
 		posterAttachmentId: recipient.posterAttachmentId ?? donor.posterAttachmentId });
+	if (inheritPoster) {
+		tripsRepo.updateTrip(donorId, { posterAttachmentId: null });
+	}
 	tripsRepo.deleteTrip(donorId);
 
 	publishTripChanged(recipientId);

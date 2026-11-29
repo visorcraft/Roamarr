@@ -1,5 +1,8 @@
 import { test, expect, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 const ctx = vi.hoisted(() => ({ kit: null as never }));
 vi.mock('$lib/server/db', async () => {
@@ -20,6 +23,8 @@ import {
 	makeExpense,
 	makeCard
 } from '../../../../tests/helpers';
+import { mergeTrips } from '$lib/server/tripMerge';
+import { attachmentPath } from '$lib/server/attachments/attachmentStorage';
 
 
 import { load, actions } from './+page.server';
@@ -39,6 +44,7 @@ import {
 	tripEntryRequirements,
 	tripImportantItems,
 	tripExpenseAttachments,
+	tripDocuments,
 	galleryImages,
 	attachments
 } from '$lib/server/db/mongrelSchema';
@@ -867,5 +873,121 @@ test('_deleteTrip removes gallery rows and attachments', async () => {
 				.where(eq(attachments.id, seeded[0]!.attachment_id))
 				.executeSync()
 		).toHaveLength(0);
+	});
+});
+
+function seedCipherAttachment(ownerId: number, baseDir: string) {
+	const storageKey = randomUUID();
+	const filePath = attachmentPath(storageKey, baseDir);
+	mkdirSync(path.dirname(filePath), { recursive: true });
+	writeFileSync(filePath, 'cipher');
+	const row = kit
+		.insertInto(attachments)
+		.values({
+			owner_id: BigInt(ownerId),
+			storage_key: storageKey,
+			filename: 'file.bin',
+			content_type: 'application/octet-stream',
+			size_bytes: 6n,
+			context: '{}'
+		} as never)
+		.executeSync();
+	return { id: Number(row.id), filePath };
+}
+
+async function withAttachmentsDir(fn: (dir: string) => Promise<void>) {
+	const previous = process.env.ATTACHMENTS_PATH;
+	const dir = mkdtempSync(path.join(tmpdir(), 'roamarr-detail-delete-'));
+	process.env.ATTACHMENTS_PATH = dir;
+	try {
+		await fn(dir);
+	} finally {
+		if (previous === undefined) delete process.env.ATTACHMENTS_PATH;
+		else process.env.ATTACHMENTS_PATH = previous;
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+test('_deleteTrip removes document, receipt, poster, and gallery ciphertext', async () => {
+	await withAttachmentsDir(async (dir) => {
+		const u = makeUser(kit, { email: 'del-files-detail@x.c', passwordHash: 'x', displayName: 'U' });
+		const t = makeTrip(kit, u.id, { name: 'Files' });
+		const document = seedCipherAttachment(u.id, dir);
+		const receipt = seedCipherAttachment(u.id, dir);
+		const poster = seedCipherAttachment(u.id, dir);
+		const gallery = seedCipherAttachment(u.id, dir);
+		kit.insertInto(tripDocuments)
+			.values({
+				trip_id: BigInt(t.id),
+				segment_id: null,
+				attachment_id: BigInt(document.id),
+				label: 'Pass',
+				notes: null
+			} as never)
+			.executeSync();
+		const expense = makeExpense(kit, { tripId: t.id, description: 'Taxi', amount: 900 });
+		kit.insertInto(tripExpenseAttachments)
+			.values({ expense_id: BigInt(expense.id), attachment_id: BigInt(receipt.id) } as never)
+			.executeSync();
+		kit.insertInto(galleryImages)
+			.values({
+				owner_type: 'trip',
+				owner_id: BigInt(t.id),
+				attachment_id: BigInt(gallery.id),
+				caption: null,
+				sort_order: 0n
+			} as never)
+			.executeSync();
+		kit.updateTable(trips)
+			.set({ poster_attachment_id: BigInt(poster.id) })
+			.where(eq(trips.id, BigInt(t.id)))
+			.executeSync();
+
+		await _deleteTrip(u.id, t.id);
+
+		for (const attachmentId of [document.id, receipt.id, poster.id, gallery.id]) {
+			expect(kit.selectFrom(attachments).where(eq(attachments.id, BigInt(attachmentId))).executeSync()).toHaveLength(0);
+		}
+		expect(existsSync(document.filePath)).toBe(false);
+		expect(existsSync(receipt.filePath)).toBe(false);
+		expect(existsSync(poster.filePath)).toBe(false);
+		expect(existsSync(gallery.filePath)).toBe(false);
+		expect(tripGalleryRows(t.id)).toHaveLength(0);
+	});
+});
+
+test('mergeTrips keeps an inherited poster and removes an untransferred donor poster', async () => {
+	await withAttachmentsDir(async (dir) => {
+		const u = makeUser(kit, { email: 'merge-poster-detail@x.c', passwordHash: 'x', displayName: 'U' });
+		const recipient = makeTrip(kit, u.id, { name: 'Recipient' });
+		const donor = makeTrip(kit, u.id, { name: 'Donor' });
+		const inherited = seedCipherAttachment(u.id, dir);
+		kit.updateTable(trips)
+			.set({ poster_attachment_id: BigInt(inherited.id) })
+			.where(eq(trips.id, BigInt(donor.id)))
+			.executeSync();
+
+		mergeTrips(u.id, donor.id, recipient.id);
+
+		const kept = kit.selectFrom(trips).where(eq(trips.id, BigInt(recipient.id))).executeSync()[0]!;
+		expect(Number(kept.poster_attachment_id)).toBe(inherited.id);
+		expect(existsSync(inherited.filePath)).toBe(true);
+
+		const otherDonor = makeTrip(kit, u.id, { name: 'Other donor' });
+		const dropped = seedCipherAttachment(u.id, dir);
+		kit.updateTable(trips)
+			.set({ poster_attachment_id: BigInt(dropped.id) })
+			.where(eq(trips.id, BigInt(otherDonor.id)))
+			.executeSync();
+
+		mergeTrips(u.id, otherDonor.id, recipient.id);
+
+		const stillKept = kit.selectFrom(trips).where(eq(trips.id, BigInt(recipient.id))).executeSync()[0]!;
+		expect(Number(stillKept.poster_attachment_id)).toBe(inherited.id);
+		expect(kit.selectFrom(attachments).where(eq(attachments.id, BigInt(dropped.id))).executeSync()).toHaveLength(0);
+		expect(existsSync(inherited.filePath)).toBe(true);
+		await vi.waitFor(() => {
+			expect(existsSync(dropped.filePath)).toBe(false);
+		});
 	});
 });

@@ -61,18 +61,19 @@ export async function deleteEncryptedAttachment(storageKey: string, baseDir: str
 }
 
 /**
- * Age after which a leftover `.staging` file is considered an orphan and is
- * safe to remove. A staging file is only ever renamed to its final path
- * after encryption completes, so anything older than this cannot be a
- * legitimate in-flight upload.
+ * Age after which a leftover `.staging` or `.staging.tmp` file is considered
+ * an orphan and is safe to remove. A staging file is only ever renamed to its
+ * final path after encryption completes, so anything older than this cannot be
+ * a legitimate in-flight upload.
  */
 export const STAGING_ORPHAN_MAX_AGE_MS = 60 * 60_000;
 
 /**
- * Delete stale `.staging` orphan files under `baseDir` (recursively, including
- * sharded subdirectories). Committed ciphertext files (without `.staging`)
- * and fresh `.staging` files younger than `maxAgeMs` are never touched.
- * Per-entry errors are logged/ignored so cleanup never throws.
+ * Delete stale `.staging` and `.staging.tmp` orphan files under `baseDir`
+ * (recursively, including sharded subdirectories). Committed ciphertext files,
+ * fresh `.staging` / `.staging.tmp` files younger than `maxAgeMs`, and
+ * unrelated `.tmp` files are never touched. Per-entry errors are logged and
+ * ignored so cleanup never throws.
  */
 export async function sweepStaleStagingFiles(
 	baseDir: string,
@@ -98,7 +99,7 @@ export async function sweepStaleStagingFiles(
 			try {
 				if (entry.isDirectory()) {
 					await walk(fullPath);
-				} else if (entry.isFile() && entry.name.endsWith('.staging')) {
+				} else if (entry.isFile() && (entry.name.endsWith('.staging') || entry.name.endsWith('.staging.tmp'))) {
 					const stat = await fs.stat(fullPath);
 					if (stat.mtimeMs <= cutoff) {
 						await fs.rm(fullPath, { force: true });

@@ -346,11 +346,11 @@ export const tripsAndSegmentsTools: McpToolModule = {
 			if (typeof raw !== 'number' || !Number.isSafeInteger(tripId) || tripId <= 0) {
 				return { content: [{ type: 'text' as const, text: 'tripId must be a positive integer' }], isError: true };
 			}
-			// Use the same helper as the web UI: cancels trip + segment
-			// reminders, then deletes, then logs trip_delete. MCP logs
-			// its own mcp_trip_delete on top for traceability.
-			const { _deleteTrip } = await import('../../../routes/trips/[id]/edit/+page.server');
-			await _deleteTrip(userId, tripId);
+			// Same path as the web UI: ownership, reminders, attachment
+			// cleanup, then trip_delete. MCP logs its own mcp_trip_delete
+			// on top for traceability.
+			const { deleteOwnedTrip } = await import('../tripDeletion');
+			await deleteOwnedTrip(userId, tripId);
 			logAudit(userId, 'mcp_trip_delete', 'trip', tripId, {});
 			return textResult({ ok: true, tripId, deleted: true });
 		}

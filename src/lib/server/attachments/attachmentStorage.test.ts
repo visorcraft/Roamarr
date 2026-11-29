@@ -105,6 +105,37 @@ describe('attachmentStorage', () => {
 		expect(existsSync(committed)).toBe(true);
 	});
 
+	test('sweepStaleStagingFiles deletes stale .staging.tmp files', async () => {
+		const staleDir = path.join(dir, 'ab', 'cd');
+		mkdirSync(staleDir, { recursive: true });
+		const staleTmp = path.join(staleDir, 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.staging.tmp');
+		writeFileSync(staleTmp, 'x');
+		const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+		utimesSync(staleTmp, old, old);
+
+		const removed = await sweepStaleStagingFiles(dir, { now: Date.now() });
+
+		expect(removed).toBe(1);
+		expect(existsSync(staleTmp)).toBe(false);
+	});
+
+	test('sweepStaleStagingFiles keeps fresh .staging.tmp files and unrelated .tmp files', async () => {
+		const freshDir = path.join(dir, 'ef', 'gh');
+		mkdirSync(freshDir, { recursive: true });
+		const freshTmp = path.join(freshDir, 'fresh.staging.tmp');
+		const unrelated = path.join(freshDir, 'notes.tmp');
+		writeFileSync(freshTmp, 'x');
+		writeFileSync(unrelated, 'x');
+		const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+		utimesSync(unrelated, old, old);
+
+		const removed = await sweepStaleStagingFiles(dir, { now: Date.now() });
+
+		expect(removed).toBe(0);
+		expect(existsSync(freshTmp)).toBe(true);
+		expect(existsSync(unrelated)).toBe(true);
+	});
+
 	test('sweepStaleStagingFiles returns 0 when baseDir does not exist', async () => {
 		const removed = await sweepStaleStagingFiles(path.join(dir, 'does-not-exist'));
 		expect(removed).toBe(0);

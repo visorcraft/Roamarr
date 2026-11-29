@@ -45,12 +45,18 @@ let cachedAttachmentKeyPromise: Promise<Buffer> | null = null;
 
 function attachmentKey(): Promise<Buffer> {
 	if (!cachedAttachmentKeyPromise) {
-		cachedAttachmentKeyPromise = new Promise<Buffer>((resolve, reject) => {
+		const pending = new Promise<Buffer>((resolve, reject) => {
 			scrypt(aesKey(), 'roamarr.attachments.v1', 32, (err, key) => {
 				if (err) reject(err);
 				else resolve(key);
 			});
+		}).catch((err) => {
+			if (cachedAttachmentKeyPromise === pending) {
+				cachedAttachmentKeyPromise = null;
+			}
+			throw err;
 		});
+		cachedAttachmentKeyPromise = pending;
 	}
 	return cachedAttachmentKeyPromise;
 }
@@ -214,8 +220,11 @@ export async function encryptChunkedFile(
 		});
 
 		const handle = await fs.open(tempPath, 'r+');
-		await handle.sync();
-		await handle.close();
+		try {
+			await handle.sync();
+		} finally {
+			await handle.close();
+		}
 		await fs.rename(tempPath, outputPath);
 
 		return { plaintextBytes, chunkCount: index };
@@ -231,12 +240,13 @@ export async function encryptChunkedFile(
 }
 
 export async function decryptChunkedFileStream(cipherPath: string): Promise<ReadableStream<Uint8Array>> {
-	const handle = await fs.open(cipherPath, 'r');
-	const source = handle.readableWebStream() as ReadableStream<Uint8Array>;
-	const buffered = new BufferedReader(source);
-
 	async function* decryptChunks(): AsyncGenerator<Uint8Array, void, unknown> {
+		let handle: Awaited<ReturnType<typeof fs.open>> | null = null;
+		let buffered: BufferedReader | null = null;
 		try {
+			handle = await fs.open(cipherPath, 'r');
+			const source = handle.readableWebStream() as ReadableStream<Uint8Array>;
+			buffered = new BufferedReader(source);
 			const key = await attachmentKey();
 			const header = await buffered.readExactly(HEADER_LENGTH);
 			if (header.length < HEADER_LENGTH) {
@@ -302,29 +312,38 @@ export async function decryptChunkedFileStream(cipherPath: string): Promise<Read
 				dataChunkCount++;
 			}
 		} finally {
-			buffered.release();
-			await handle.close();
+			buffered?.release();
+			if (handle) {
+				await handle.close();
+			}
 		}
 	}
 
 	const iterator = decryptChunks();
 
-	return new ReadableStream<Uint8Array>({
-		async pull(controller) {
-			try {
-				const { done, value } = await iterator.next();
-				if (value && value.length > 0) {
-					controller.enqueue(value);
+	// A default high-water mark of 1 pulls as soon as the stream is constructed,
+	// which would open the ciphertext file before any consumer reads. Zero defers
+	// the first pull (and therefore fs.open) until a reader actually requests data,
+	// so cancelling an unread stream never opens a descriptor.
+	return new ReadableStream<Uint8Array>(
+		{
+			async pull(controller) {
+				try {
+					const { done, value } = await iterator.next();
+					if (value && value.length > 0) {
+						controller.enqueue(value);
+					}
+					if (done) {
+						controller.close();
+					}
+				} catch (err) {
+					controller.error(err);
 				}
-				if (done) {
-					controller.close();
-				}
-			} catch (err) {
-				controller.error(err);
+			},
+			async cancel() {
+				await iterator.return?.();
 			}
 		},
-		async cancel() {
-			await iterator.return?.();
-		}
-	});
+		{ highWaterMark: 0 }
+	);
 }

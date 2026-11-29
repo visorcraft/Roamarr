@@ -3,14 +3,18 @@ import { randomBytes } from 'node:crypto';
 import { hashPassword, invalidateAllSessions, invalidateOtherSessions } from './auth';
 import { logAudit } from './audit';
 import { kit } from './db';
-import { users } from './db/mongrelSchema';
+import { attachments, galleryImages, places, users } from './db/mongrelSchema';
 import * as usersRepo from './repositories/usersRepo';
+import * as tripsRepo from './repositories/tripsRepo';
 import { createPasswordResetToken } from './passwordReset';
 import { sendMail } from './notify';
 import { resolveOrigin } from './oidc';
 import { revokeTokensForUser } from './oauth';
 import { revokeApiKeysForUser } from './apiKeys';
 import { getSettings } from './settings';
+import { deleteAttachment } from './attachments/attachmentService';
+import { deleteEncryptedAttachment } from './attachments/attachmentStorage';
+import { getAttachmentsPath } from './paths';
 
 export function normalizeEmail(raw: string): string {
 	return raw.trim().toLowerCase();
@@ -135,11 +139,66 @@ export async function adminDeleteUser(actorId: number, userId: number) {
 		throw new Error('Cannot delete the last admin.');
 	}
 
+	const storageKeys = new Set(
+		kit
+			.selectFrom(attachments)
+			.where(kitEq(attachments.owner_id, BigInt(userId)))
+			.executeSync()
+			.map((row) => String(row.storage_key))
+	);
+
+	const foreignAttachmentIds = new Set<number>();
+	for (const trip of tripsRepo.listTripsForUser(userId)) {
+		for (const attachmentId of tripsRepo.collectTripAttachmentIds(trip.id)) {
+			const row = kit
+				.selectFrom(attachments)
+				.where(kitEq(attachments.id, BigInt(attachmentId)))
+				.executeSync()[0];
+			if (row && Number(row.owner_id) !== userId) foreignAttachmentIds.add(attachmentId);
+		}
+		kit.deleteFrom(galleryImages)
+			.where(
+				kitAnd(kitEq(galleryImages.owner_type, 'trip'), kitEq(galleryImages.owner_id, BigInt(trip.id)))
+			)
+			.executeSync();
+	}
+	for (const attachmentId of foreignAttachmentIds) {
+		try {
+			await deleteAttachment(attachmentId);
+		} catch (e) {
+			console.warn('Failed to delete collaborator attachment on owned trip', {
+				userId,
+				attachmentId,
+				error: e
+			});
+		}
+	}
+
+	for (const place of kit.selectFrom(places).where(kitEq(places.user_id, BigInt(userId))).executeSync()) {
+		kit.deleteFrom(galleryImages)
+			.where(kitAnd(kitEq(galleryImages.owner_type, 'place'), kitEq(galleryImages.owner_id, place.id)))
+			.executeSync();
+	}
+
 	usersRepo.deleteUser(userId);
 	// oauth_tokens has no FK cascade, so revoke MCP tokens explicitly to avoid
 	// leaving orphaned (otherwise-valid-looking) rows behind.
 	revokeTokensForUser(userId);
 	revokeApiKeysForUser(userId, actorId);
+	if (storageKeys.size > 0) {
+		try {
+			const baseDir = getAttachmentsPath();
+			for (const storageKey of storageKeys) {
+				try {
+					await deleteEncryptedAttachment(storageKey, baseDir);
+				} catch (e) {
+					console.warn('Failed to delete user attachment ciphertext', { userId, storageKey, error: e });
+				}
+			}
+		} catch (e) {
+			console.warn('Failed to resolve attachment storage for user deletion', { userId, error: e });
+		}
+	}
 	logAudit(actorId, 'user_delete', 'user', userId, { email: target.email, role: target.role });
 }
 

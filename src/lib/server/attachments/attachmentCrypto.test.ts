@@ -1,5 +1,5 @@
-import { test, expect, describe, beforeEach, afterEach } from 'vitest';
-import { existsSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { test, expect, describe, beforeEach, afterEach, vi } from 'vitest';
+import { existsSync, mkdtempSync, rmSync, readFileSync, writeFileSync, promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -226,6 +226,95 @@ describe('attachmentCrypto', () => {
 		await expect(streamToBuffer(await decryptChunkedFileStream(cipherPath))).rejects.toThrow(
 			/chunk out of order/
 		);
+	});
+
+	test('cancel before the first read does not open a file', async () => {
+		const cipherPath = path.join(dir, 'cipher');
+		await encryptChunkedFile(streamFromBuffer('hello'), cipherPath);
+		const openSpy = vi.spyOn(fs, 'open');
+		try {
+			const stream = await decryptChunkedFileStream(cipherPath);
+			await stream.cancel();
+			expect(openSpy).not.toHaveBeenCalled();
+		} finally {
+			openSpy.mockRestore();
+		}
+	});
+
+	test('cancel mid-stream closes the opened file handle', async () => {
+		const cipherPath = path.join(dir, 'cipher');
+		const plain = Buffer.alloc(CHUNK_SIZE + 10, 7);
+		await encryptChunkedFile(streamFromBuffer(plain), cipherPath);
+		const realOpen = fs.open.bind(fs);
+		let closeCalled = false;
+		const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+			const handle = await realOpen(...args);
+			const realClose = handle.close.bind(handle);
+			handle.close = async () => {
+				closeCalled = true;
+				return realClose();
+			};
+			return handle;
+		});
+		try {
+			const stream = await decryptChunkedFileStream(cipherPath);
+			const reader = stream.getReader();
+			const first = await reader.read();
+			expect(first.done).toBe(false);
+			expect(first.value!.byteLength).toBeGreaterThan(0);
+			await reader.cancel();
+			expect(closeCalled).toBe(true);
+		} finally {
+			openSpy.mockRestore();
+		}
+	});
+
+	test('encryptChunkedFile closes the handle and unlinks the temp file when sync fails', async () => {
+		const cipherPath = path.join(dir, 'cipher');
+		const tempPath = `${cipherPath}.tmp`;
+		const realOpen = fs.open.bind(fs);
+		let closeCalled = false;
+		const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+			const handle = await realOpen(file, flags, mode);
+			if (String(file).endsWith('.tmp')) {
+				handle.sync = async () => {
+					throw new Error('sync failed');
+				};
+				const realClose = handle.close.bind(handle);
+				handle.close = async () => {
+					closeCalled = true;
+					return realClose();
+				};
+			}
+			return handle;
+		});
+		try {
+			await expect(encryptChunkedFile(streamFromBuffer('hello'), cipherPath)).rejects.toThrow('sync failed');
+			expect(closeCalled).toBe(true);
+			expect(existsSync(tempPath)).toBe(false);
+			expect(existsSync(cipherPath)).toBe(false);
+		} finally {
+			openSpy.mockRestore();
+		}
+	});
+
+	test('attachment key derivation failure clears the cached promise', async () => {
+		vi.resetModules();
+		const saved = process.env.ROAMARR_SECRET;
+		delete process.env.ROAMARR_SECRET;
+		try {
+			const mod = await import('./attachmentCrypto');
+			const cipherPath = path.join(dir, 'cache-cipher');
+			await expect(mod.encryptChunkedFile(streamFromBuffer('x'), cipherPath)).rejects.toThrow(/ROAMARR_SECRET/);
+			process.env.ROAMARR_SECRET = 'ACpm0VlkwltJpcNWtxlilgjX+ZbW2nTV7QqYbZK0Fig=';
+			const result = await mod.encryptChunkedFile(streamFromBuffer('x'), cipherPath);
+			expect(result.plaintextBytes).toBe(1);
+			expect(existsSync(cipherPath)).toBe(true);
+		} finally {
+			if (saved === undefined) delete process.env.ROAMARR_SECRET;
+			else process.env.ROAMARR_SECRET = saved;
+			vi.resetModules();
+		}
 	});
 
 	test('rejects chunk length exceeding CHUNK_SIZE', async () => {

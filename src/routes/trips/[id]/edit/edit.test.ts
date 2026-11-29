@@ -1,4 +1,8 @@
 import { test, expect, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 const ctx = vi.hoisted(() => ({ kit: null as never }));
 vi.mock('$lib/server/db', async () => {
@@ -8,11 +12,13 @@ vi.mock('$lib/server/db', async () => {
 });
 import { kit } from '$lib/server/db';
 
-import { makeUser, makeShare, makeGroup, makeGroupMember } from '../../../../../tests/helpers';
+import { makeUser, makeShare, makeGroup, makeGroupMember, makeExpense } from '../../../../../tests/helpers';
 
 
 import { _deleteTrip, actions, load } from './+page.server';
 import { createTrip, loadTripFor } from '../../shared';
+import { mergeTrips } from '$lib/server/tripMerge';
+import { attachmentPath } from '$lib/server/attachments/attachmentStorage';
 import * as tripsRepo from '$lib/server/repositories/tripsRepo';
 import { addSegment } from '$lib/server/segments';
 import { updateSettings } from '$lib/server/settings';
@@ -24,7 +30,11 @@ import {
 	reminders,
 	fareWatches,
 	fareProviders,
-	auditLogs
+	auditLogs,
+	attachments,
+	galleryImages,
+	tripDocuments,
+	tripExpenseAttachments
 } from '$lib/server/db/mongrelSchema';
 import { eq } from '@visorcraft/mongreldb-kit';
 import { beforeEach } from 'vitest';
@@ -731,4 +741,122 @@ test('omitted base currency is kept and blank or invalid currency follows the ex
 		expect(result.data.errors.baseCurrency).toBe('Base currency must be 1-3 letters');
 		expect(tripRow(t.id).base_currency).toBe('USD');
 	}
+});
+
+function seedCipherAttachment(ownerId: number, baseDir: string) {
+	const storageKey = randomUUID();
+	const filePath = attachmentPath(storageKey, baseDir);
+	mkdirSync(path.dirname(filePath), { recursive: true });
+	writeFileSync(filePath, 'cipher');
+	const row = kit
+		.insertInto(attachments)
+		.values({
+			owner_id: BigInt(ownerId),
+			storage_key: storageKey,
+			filename: 'file.bin',
+			content_type: 'application/octet-stream',
+			size_bytes: 6n,
+			context: '{}'
+		} as never)
+		.executeSync();
+	return { id: Number(row.id), filePath };
+}
+
+async function withAttachmentsDir(fn: (dir: string) => Promise<void>) {
+	const previous = process.env.ATTACHMENTS_PATH;
+	const dir = mkdtempSync(path.join(tmpdir(), 'roamarr-edit-delete-'));
+	process.env.ATTACHMENTS_PATH = dir;
+	try {
+		await fn(dir);
+	} finally {
+		if (previous === undefined) delete process.env.ATTACHMENTS_PATH;
+		else process.env.ATTACHMENTS_PATH = previous;
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+test('_deleteTrip removes document, receipt, poster, and gallery ciphertext', async () => {
+	await withAttachmentsDir(async (dir) => {
+		const a = makeUser(kit, { email: 'del-files@x.c', passwordHash: 'x', displayName: 'A' });
+		const t = createTrip(a.id, { name: 'Files' });
+		const document = seedCipherAttachment(a.id, dir);
+		const receipt = seedCipherAttachment(a.id, dir);
+		const poster = seedCipherAttachment(a.id, dir);
+		const gallery = seedCipherAttachment(a.id, dir);
+		kit.insertInto(tripDocuments)
+			.values({
+				trip_id: BigInt(t.id),
+				segment_id: null,
+				attachment_id: BigInt(document.id),
+				label: 'Pass',
+				notes: null
+			} as never)
+			.executeSync();
+		const expense = makeExpense(kit, { tripId: t.id, description: 'Taxi', amount: 900 });
+		kit.insertInto(tripExpenseAttachments)
+			.values({ expense_id: BigInt(expense.id), attachment_id: BigInt(receipt.id) } as never)
+			.executeSync();
+		kit.insertInto(galleryImages)
+			.values({
+				owner_type: 'trip',
+				owner_id: BigInt(t.id),
+				attachment_id: BigInt(gallery.id),
+				caption: null,
+				sort_order: 0n
+			} as never)
+			.executeSync();
+		kit.updateTable(trips)
+			.set({ poster_attachment_id: BigInt(poster.id) })
+			.where(eq(trips.id, BigInt(t.id)))
+			.executeSync();
+
+		await _deleteTrip(a.id, t.id);
+
+		expect(kit.selectFrom(trips).where(eq(trips.id, BigInt(t.id))).executeSync()).toHaveLength(0);
+		for (const attachmentId of [document.id, receipt.id, poster.id, gallery.id]) {
+			expect(kit.selectFrom(attachments).where(eq(attachments.id, BigInt(attachmentId))).executeSync()).toHaveLength(0);
+		}
+		expect(existsSync(document.filePath)).toBe(false);
+		expect(existsSync(receipt.filePath)).toBe(false);
+		expect(existsSync(poster.filePath)).toBe(false);
+		expect(existsSync(gallery.filePath)).toBe(false);
+	});
+});
+
+test('mergeTrips keeps an inherited poster and removes an untransferred donor poster', async () => {
+	await withAttachmentsDir(async (dir) => {
+		const a = makeUser(kit, { email: 'merge-poster@x.c', passwordHash: 'x', displayName: 'A' });
+		const recipient = createTrip(a.id, { name: 'Recipient' });
+		const donor = createTrip(a.id, { name: 'Donor' });
+		const inherited = seedCipherAttachment(a.id, dir);
+		kit.updateTable(trips)
+			.set({ poster_attachment_id: BigInt(inherited.id) })
+			.where(eq(trips.id, BigInt(donor.id)))
+			.executeSync();
+
+		mergeTrips(a.id, donor.id, recipient.id);
+
+		const kept = kit.selectFrom(trips).where(eq(trips.id, BigInt(recipient.id))).executeSync()[0]!;
+		expect(Number(kept.poster_attachment_id)).toBe(inherited.id);
+		expect(kit.selectFrom(attachments).where(eq(attachments.id, BigInt(inherited.id))).executeSync()).toHaveLength(1);
+		expect(existsSync(inherited.filePath)).toBe(true);
+
+		const otherDonor = createTrip(a.id, { name: 'Other donor' });
+		const dropped = seedCipherAttachment(a.id, dir);
+		kit.updateTable(trips)
+			.set({ poster_attachment_id: BigInt(dropped.id) })
+			.where(eq(trips.id, BigInt(otherDonor.id)))
+			.executeSync();
+
+		mergeTrips(a.id, otherDonor.id, recipient.id);
+
+		const stillKept = kit.selectFrom(trips).where(eq(trips.id, BigInt(recipient.id))).executeSync()[0]!;
+		expect(Number(stillKept.poster_attachment_id)).toBe(inherited.id);
+		expect(kit.selectFrom(attachments).where(eq(attachments.id, BigInt(inherited.id))).executeSync()).toHaveLength(1);
+		expect(existsSync(inherited.filePath)).toBe(true);
+		expect(kit.selectFrom(attachments).where(eq(attachments.id, BigInt(dropped.id))).executeSync()).toHaveLength(0);
+		await vi.waitFor(() => {
+			expect(existsSync(dropped.filePath)).toBe(false);
+		});
+	});
 });

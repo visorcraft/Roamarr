@@ -1,5 +1,4 @@
 import type { Trip } from './repositories/tripsRepo';
-import { listInsurancePolicies } from './repositories/profileRepo';
 import { listComments } from './tripComments';
 import { loadTripFor } from '../../routes/trips/shared';
 import { listTripCompanions } from './tripCompanions';
@@ -9,7 +8,7 @@ import { listTripExpenses, summarizeTripExpenses, computeSettlement } from './tr
 import { listAttendeesForSegments } from './segmentAttendees';
 import { listPollsWithVotes } from './tripPolls';
 import { listBudgetsWithSpent } from './tripBudgets';
-import { listEmergencyContacts, listCards } from './repositories/profileRepo';
+import { listEmergencyContacts, listCards, listInsurancePolicies, listBenefitsForCards } from './repositories/profileRepo';
 import { listAttachmentsForExpenses } from './repositories/expensesRepo';
 import { listTripTemplates } from './tripTemplates';
 import { tripMapCity } from './tripMap';
@@ -211,6 +210,14 @@ export async function buildTripDetail(
 		const availablePolicies = allPolicies.filter((p) => p.tripId !== view.trip.id);
 		const tripTemplates = listTripTemplates(u.id);
 		const emergencyContacts = listEmergencyContacts(u.id);
+		const cardBenefitsByCard = listBenefitsForCards(userCards.map((c) => c.id)).map((b) => ({
+			id: b.id,
+			cardId: b.cardId,
+			benefitType: b.benefitType,
+			coverageAmount: b.coverageAmount,
+			currency: b.currency,
+			notes: b.notes
+		}));
 		const mapEnabled = getMapSettings().mapsEnabled;
 		const nextCity = mapEnabled ? tripMapCity(view.trip.id) : null;
 		const tileConfig = mapEnabled ? resolveTileConfig() : null;
@@ -233,6 +240,7 @@ export async function buildTripDetail(
 			providers,
 			watches,
 			cards: userCards,
+			cardBenefitsByCard,
 			policies,
 			availablePolicies,
 			publicShareUrl,

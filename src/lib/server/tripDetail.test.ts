@@ -15,7 +15,8 @@ import { buildTripDetail } from './tripDetail';
 import { saveTemplate } from './packingTemplates';
 import { weatherCache } from './db/mongrelSchema';
 import { checkRateLimit, resetRateLimit } from './rateLimit';
-import { makeUser, makeTrip, makeShare } from '../../../tests/helpers';
+import { makeUser, makeTrip, makeShare, makeCard, makeInsurancePolicy } from '../../../tests/helpers';
+import { createCardBenefit } from './repositories/profileRepo';
 
 describe('buildTripDetail', () => {
 	beforeEach(() => {
@@ -123,5 +124,61 @@ describe('buildTripDetail', () => {
 			new URL(`http://example.com/trips/${trip.id}?tab=documents`)
 		);
 		expect(hidden.initialTab).toBe('itinerary');
+	});
+
+	test('includes card benefits for the owner and hides benefits and policies from shared viewers', async () => {
+		const owner = makeUser(ctx.kit);
+		const editor = makeUser(ctx.kit);
+		const reader = makeUser(ctx.kit);
+		const trip = makeTrip(ctx.kit, owner.id, { name: 'Benefits' });
+		makeShare(ctx.kit, { tripId: trip.id, sharedWithUserId: editor.id, permission: 'edit' });
+		makeShare(ctx.kit, { tripId: trip.id, sharedWithUserId: reader.id, permission: 'read' });
+		const card = makeCard(ctx.kit, owner.id, {
+			nickname: 'Owner Card',
+			network: 'visa',
+			last4: '4242',
+			notes: '4111111111114242'
+		});
+		const editorCard = makeCard(ctx.kit, editor.id, { nickname: 'Editor Card', network: 'mc', last4: '1111' });
+		createCardBenefit(owner.id, card.id, {
+			benefitType: 'trip_delay',
+			coverageAmount: 150000,
+			currency: 'USD',
+			notes: 'delay cover'
+		});
+		createCardBenefit(editor.id, editorCard.id, {
+			benefitType: 'other',
+			coverageAmount: 100,
+			currency: 'EUR',
+			notes: 'editor only'
+		});
+		makeInsurancePolicy(ctx.kit, owner.id, { provider: 'Attached', policyNumber: 'PN-SECRET', tripId: trip.id });
+
+		const ownerDetail = await buildTripDetail(owner, trip.id, new URL(`http://example.com/trips/${trip.id}`));
+		expect(ownerDetail.owner).toBe(true);
+		if (!ownerDetail.owner) return;
+		expect(ownerDetail.cardBenefitsByCard).toEqual([
+			expect.objectContaining({
+				cardId: card.id,
+				benefitType: 'trip_delay',
+				coverageAmount: 150000,
+				currency: 'USD',
+				notes: 'delay cover'
+			})
+		]);
+		expect(ownerDetail.cardBenefitsByCard).toHaveLength(1);
+		expect(JSON.stringify(ownerDetail.cardBenefitsByCard)).not.toContain('4111111111114242');
+		expect(JSON.stringify(ownerDetail.cards)).not.toContain('4111111111114242');
+		expect(ownerDetail.policies.map((p) => p.provider)).toEqual(['Attached']);
+
+		const editorDetail = await buildTripDetail(editor, trip.id, new URL(`http://example.com/trips/${trip.id}`));
+		expect(editorDetail.owner).toBe(false);
+		expect('cardBenefitsByCard' in editorDetail).toBe(false);
+		expect('policies' in editorDetail).toBe(false);
+
+		const readerDetail = await buildTripDetail(reader, trip.id, new URL(`http://example.com/trips/${trip.id}`));
+		expect(readerDetail.owner).toBe(false);
+		expect('cardBenefitsByCard' in readerDetail).toBe(false);
+		expect('policies' in readerDetail).toBe(false);
 	});
 });

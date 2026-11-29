@@ -18,6 +18,7 @@ import { insurancePolicies, emergencyContacts } from '../db/mongrelSchema';
 import { logAudit } from '../audit';
 import { compareRows } from '../sortUtils';
 import { nowIso } from '../tz';
+import { publishTripChanged } from '../eventBus';
 import type { Row, Insert, Update } from '@visorcraft/mongreldb-kit';
 import { toBigInt, idFromBigInt, optionalBigInt, optionalNumber, optionalFkNumber, nullableText, getConstraintKit } from './kitHelpers';
 
@@ -106,11 +107,19 @@ export interface ListInsurancePoliciesOptions {
 	to?: string;
 }
 
-function matchesInsuranceDateRange(value: string | null, from?: string, to?: string): boolean {
+function matchesInsuranceDateRange(
+	policy: { startDate: string | null; endDate: string | null },
+	from?: string,
+	to?: string
+): boolean {
 	if (!from && !to) return true;
-	if (!value) return false;
-	const date = value.slice(0, 10);
-	return (!from || date >= from) && (!to || date <= to);
+	if (!policy.startDate && !policy.endDate) return false;
+	const start = policy.startDate?.slice(0, 10) ?? null;
+	const end = policy.endDate?.slice(0, 10) ?? null;
+	// A missing end date is open-ended: the policy never ends before `from`.
+	const endsOnOrAfterFrom = !from || !end || end >= from;
+	const startsOnOrBeforeTo = !to || !start || start <= to;
+	return endsOnOrAfterFrom && startsOnOrBeforeTo;
 }
 
 export function listInsurancePoliciesPaginated(
@@ -128,7 +137,7 @@ export function listInsurancePoliciesPaginated(
 				(p.notes?.toLowerCase().includes(q) ?? false)
 		);
 	}
-	rows = rows.filter((p) => matchesInsuranceDateRange(p.startDate, opts.from, opts.to));
+	rows = rows.filter((p) => matchesInsuranceDateRange(p, opts.from, opts.to));
 	const sortBy = opts.sortBy ?? 'provider';
 	const sortDir = opts.sortDir ?? 'asc';
 	rows = rows.slice().sort((a, b) => compareRows(a, b, sortBy, sortDir));
@@ -155,7 +164,7 @@ export function countInsurancePolicies(
 	const q = search?.trim().toLowerCase();
 	return listInsurancePolicies(userId).filter(
 		(p) =>
-			matchesInsuranceDateRange(p.startDate, from, to) &&
+			matchesInsuranceDateRange(p, from, to) &&
 			(!q ||
 				p.provider.toLowerCase().includes(q) ||
 				(p.policyNumber?.toLowerCase().includes(q) ?? false) ||
@@ -221,20 +230,27 @@ export function deleteInsurancePolicy(id: number, userId: number): bigint {
 export function attachInsurancePolicyToTrip(userId: number, policyId: number, tripId: number) {
 	const existing = getInsurancePolicyById(policyId, userId);
 	if (!existing) throw error(404, 'Not found');
+	const previousTripId = existing.tripId;
 	kit
 		.updateTable(insurancePolicies)
 		.set({ trip_id: toBigInt(tripId) })
 		.where(eq(insurancePolicies.id, toBigInt(policyId)))
 		.executeSync();
+	publishTripChanged(tripId);
+	if (previousTripId != null && previousTripId !== tripId) publishTripChanged(previousTripId);
 }
 
 export function detachInsurancePolicyFromTrip(userId: number, policyId: number) {
+	const existing = getInsurancePolicyById(policyId, userId);
+	if (!existing) throw error(404, 'Not found');
+	const previousTripId = existing.tripId;
 	const rows = kit
 		.updateTable(insurancePolicies)
 		.set({ trip_id: null })
 		.where(and(eq(insurancePolicies.id, toBigInt(policyId)), eq(insurancePolicies.user_id, toBigInt(userId))))
 		.executeSync();
 	if (rows.length === 0) throw error(404, 'Not found');
+	if (previousTripId != null) publishTripChanged(previousTripId);
 }
 
 // ============================================================================

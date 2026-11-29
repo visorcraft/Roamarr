@@ -37,6 +37,30 @@
 
 	const { formatDate } = useDateFormat();
 
+	function localIsoDate(date: Date) {
+		const month = String(date.getMonth() + 1).padStart(2, '0');
+		const day = String(date.getDate()).padStart(2, '0');
+		return `${date.getFullYear()}-${month}-${day}`;
+	}
+
+	function formatEndDateCell(endDate: unknown) {
+		if (typeof endDate !== 'string' || !endDate) {
+			return html('<span style="color: var(--theme-readable-faint)">—</span>');
+		}
+		const end = endDate.slice(0, 10);
+		const today = new Date();
+		const todayIso = localIsoDate(today);
+		const soonIso = localIsoDate(new Date(today.getFullYear(), today.getMonth(), today.getDate() + 30));
+		const dateHtml = `<span style="color: var(--theme-readable-muted)">${escapeHtml(formatDate(endDate))}</span>`;
+		if (end < todayIso) {
+			return html(`${dateHtml}<span class="badge badge-red badge-compact ml-1.5">Expired</span>`);
+		}
+		if (end <= soonIso) {
+			return html(`${dateHtml}<span class="badge badge-amber badge-compact ml-1.5">Expiring soon</span>`);
+		}
+		return html(dateHtml);
+	}
+
 	const columns = [
 		{
 			id: 'provider',
@@ -94,12 +118,9 @@
 		{
 			id: 'endDate',
 			name: 'End',
-			width: '112px',
+			width: '220px',
 			sort: true,
-			formatter: (_cell: unknown, row: Record<string, unknown>) =>
-				row.endDate
-					? html(`<span style="color: var(--theme-readable-muted)">${escapeHtml(formatDate(String(row.endDate)))}</span>`)
-					: html('<span style="color: var(--theme-readable-faint)">—</span>')
+			formatter: (_cell: unknown, row: Record<string, unknown>) => formatEndDateCell(row.endDate)
 		}
 	];
 

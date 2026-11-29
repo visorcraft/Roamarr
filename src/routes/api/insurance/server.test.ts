@@ -78,27 +78,49 @@ test('rejects unauthenticated requests', async () => {
 	await expect(GET(makeEvent('/api/insurance', null))).rejects.toMatchObject({ status: 401 });
 });
 
-test('filters by date range on start date', async () => {
+test('filters by coverage-period overlap', async () => {
 	const user = makeUser(ctx.kit);
-	makeInsurancePolicy(ctx.kit, user.id, { provider: 'A', startDate: '2024-12-15' });
-	makeInsurancePolicy(ctx.kit, user.id, { provider: 'B', startDate: '2025-06-01' });
-	makeInsurancePolicy(ctx.kit, user.id, { provider: 'C', startDate: '2025-10-01' });
-	makeInsurancePolicy(ctx.kit, user.id, { provider: 'NoStart' });
+	makeInsurancePolicy(ctx.kit, user.id, {
+		provider: 'Annual',
+		startDate: '2026-01-01',
+		endDate: '2026-12-31'
+	});
+	makeInsurancePolicy(ctx.kit, user.id, {
+		provider: 'Open',
+		startDate: '2026-06-01',
+		endDate: null
+	});
+	makeInsurancePolicy(ctx.kit, user.id, { provider: 'Undated', startDate: null, endDate: null });
+	makeInsurancePolicy(ctx.kit, user.id, {
+		provider: 'Ended',
+		startDate: '2026-01-01',
+		endDate: '2026-05-01'
+	});
+	makeInsurancePolicy(ctx.kit, user.id, {
+		provider: 'Future',
+		startDate: '2026-07-01',
+		endDate: '2026-07-31'
+	});
 
-	const resFrom = await GET(makeEvent('/api/insurance?from=2025-01-01', user));
-	const bodyFrom = await resFrom.json();
-	expect(bodyFrom.total).toBe(2);
-	expect(bodyFrom.rows.map((r: any) => r.provider).sort()).toEqual(['B', 'C']);
+	const june = await GET(makeEvent('/api/insurance?from=2026-06-01&to=2026-06-30', user));
+	const juneBody = await june.json();
+	expect(juneBody.rows.map((r: { provider: string }) => r.provider).sort()).toEqual(['Annual', 'Open']);
+	expect(juneBody.total).toBe(2);
 
-	const resTo = await GET(makeEvent('/api/insurance?to=2025-01-01', user));
-	const bodyTo = await resTo.json();
-	expect(bodyTo.total).toBe(1);
-	expect(bodyTo.rows[0].provider).toBe('A');
+	const fromMid = await GET(makeEvent('/api/insurance?from=2026-06-15', user));
+	const fromMidProviders = (await fromMid.json()).rows.map((r: { provider: string }) => r.provider);
+	expect(fromMidProviders).toContain('Open');
+	expect(fromMidProviders).toContain('Annual');
+	expect(fromMidProviders).not.toContain('Undated');
+	expect(fromMidProviders).not.toContain('Ended');
 
-	const resRange = await GET(makeEvent('/api/insurance?from=2025-06-01&to=2025-06-30', user));
-	const bodyRange = await resRange.json();
-	expect(bodyRange.total).toBe(1);
-	expect(bodyRange.rows[0].provider).toBe('B');
+	const toMay = await GET(makeEvent('/api/insurance?to=2026-05-31', user));
+	const toMayProviders = (await toMay.json()).rows.map((r: { provider: string }) => r.provider);
+	expect(toMayProviders).not.toContain('Open');
+	expect(toMayProviders).not.toContain('Undated');
+	expect(toMayProviders).not.toContain('Future');
+	expect(toMayProviders).toContain('Ended');
+	expect(toMayProviders).toContain('Annual');
 });
 
 test('rate limits repeated requests', async () => {

@@ -47,6 +47,16 @@
 	const selectedTemplate = $derived(
 		data.templates.find((t) => String(t.id) === selectedTemplateId)
 	);
+	const prefilledBenefitType = $derived(selectedTemplate?.benefitType ?? '');
+	const prefilledCoverageAmount = $derived(
+		selectedTemplate
+			? selectedTemplate.coverageAmount != null
+				? (selectedTemplate.coverageAmount / 100).toFixed(2)
+				: ''
+			: ''
+	);
+	const prefilledCurrency = $derived(selectedTemplate?.currency ?? data.user?.defaultCurrency ?? 'USD');
+	const prefilledNotes = $derived(selectedTemplate ? (selectedTemplate.description ?? '') : '');
 
 	const centsToMajorInput = (cents: number | null | undefined) => {
 		if (cents == null) return '';
@@ -226,7 +236,7 @@
 	<form
 		method="POST"
 		action="?/addBenefit"
-		class="mt-6 grid gap-3 sm:grid-cols-[1fr_1fr_1fr_1fr_auto] sm:items-end"
+		class="mt-6 grid gap-3 sm:grid-cols-4 sm:items-end"
 		use:enhance={() => {
 			benefitSubmitting = true;
 			return async ({ update, result }) => {
@@ -253,7 +263,7 @@
 				<option value={String(t.id)}>{t.name} ({benefitTypes.find((bt) => bt.key === t.benefitType)?.label ?? t.benefitType})</option>
 			{/each}
 		</SelectField>
-		<SelectField name="benefitType" label={m.card_benefit_type_label()} value={(addBenefitValues?.benefitType as string | undefined) ?? ''} required disabled={benefitSubmitting || !!selectedTemplate} errors={form?.errors ?? {}}>
+		<SelectField name="benefitType" label={m.card_benefit_type_label()} value={(addBenefitValues?.benefitType as string | undefined) ?? prefilledBenefitType} required disabled={benefitSubmitting} errors={form?.errors ?? {}}>
 			{#each benefitTypes as bt (bt.key)}
 				<option value={bt.key}>{bt.label}</option>
 			{/each}
@@ -265,28 +275,31 @@
 			step="0.01"
 			min="0"
 			inputmode="decimal"
-			value={(addBenefitValues?.coverageAmount as string | number | undefined) ?? ''}
+			value={(addBenefitValues?.coverageAmount as string | number | undefined) ?? prefilledCoverageAmount}
 			placeholder={m.card_benefit_coverage_placeholder()}
-			disabled={benefitSubmitting || !!selectedTemplate}
+			disabled={benefitSubmitting}
 			errors={form?.errors ?? {}}
 		/>
 		<TextField
 			name="currency"
 			label={m.card_benefit_currency_label()}
-			value={(addBenefitValues?.currency as string | undefined) ?? data.user?.defaultCurrency ?? 'USD'}
+			value={(addBenefitValues?.currency as string | undefined) ?? prefilledCurrency}
 			placeholder={m.card_benefit_currency_placeholder()}
-			disabled={benefitSubmitting || !!selectedTemplate}
+			disabled={benefitSubmitting}
 			errors={form?.errors ?? {}}
 		/>
 		<TextField
 			name="notes"
 			label={m.card_benefit_notes_label()}
-			value={(addBenefitValues?.notes as string | undefined) ?? ''}
+			class="sm:col-span-full"
+			value={(addBenefitValues?.notes as string | undefined) ?? prefilledNotes}
 			placeholder={m.card_benefit_notes_placeholder()}
 			disabled={benefitSubmitting}
 			errors={form?.errors ?? {}}
 		/>
-		<button class="btn btn-primary justify-self-end" disabled={benefitSubmitting}>{m.card_benefit_action_add()}</button>
+		<div class="flex justify-end sm:col-span-full">
+			<button class="btn btn-primary" disabled={benefitSubmitting}>{m.card_benefit_action_add()}</button>
+		</div>
 	</form>
 	{#if selectedTemplate}
 		<p class="mt-2 text-xs text-muted">{m.card_benefit_template_using({ name: selectedTemplate.name })}</p>

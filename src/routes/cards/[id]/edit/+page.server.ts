@@ -109,21 +109,41 @@ export const actions: Actions = {
 			templateId = templateResult.value;
 		}
 
+		let template: ReturnType<typeof getBenefitTemplate> | null = null;
+		if (templateId != null) {
+			template = getBenefitTemplate(templateId);
+			if (!template) return fail(404, { error: 'Template not found' });
+		}
+
+		const v = new Validator();
+		const notes = v.optionalString(f.get('notes'), 'notes', { max: 2000 });
+		const postedBenefitType = String(f.get('benefitType') ?? '').trim();
+		const coverageRaw = f.get('coverageAmount');
 		let benefitType: string | undefined;
 		let coverageAmount: number | null = null;
 		let currencyValue: string | undefined;
-		const notes = String(f.get('notes') || '').trim() || undefined;
 
-		if (templateId != null) {
-			const template = getBenefitTemplate(templateId);
-			if (!template) return fail(404, { error: 'Template not found' });
+		// Template id alone (no posted benefit type) copies the template. A posted
+		// benefit type is an editable override of that template.
+		if (template && !postedBenefitType) {
+			if (!v.ok()) {
+				return fail(400, {
+					error: v.failMessage(),
+					errors: v.errors,
+					values: {
+						benefitType: template.benefitType,
+						coverageAmount:
+							template.coverageAmount != null ? (template.coverageAmount / 100).toFixed(2) : '',
+						currency: template.currency,
+						notes: String(f.get('notes') || '').trim()
+					}
+				});
+			}
 			benefitType = template.benefitType;
 			coverageAmount = template.coverageAmount ?? null;
 			currencyValue = template.currency;
 		} else {
-			const v = new Validator();
 			benefitType = v.enumValue(f.get('benefitType'), allowedBenefitTypes, 'benefitType');
-			const coverageRaw = f.get('coverageAmount');
 			coverageAmount = parseCoverageAmount(coverageRaw, v);
 			const currencyResult = currency(f.get('currency'), 'currency');
 			if (!currencyResult.ok) {
@@ -139,17 +159,18 @@ export const actions: Actions = {
 						benefitType,
 						coverageAmount: String(coverageRaw ?? ''),
 						currency: String(f.get('currency') || ''),
-						notes
+						notes: String(f.get('notes') || '').trim()
 					}
 				});
 			}
 		}
 
+		const storedNotes = template && !postedBenefitType ? notes ?? template.description ?? undefined : notes;
 		const benefit = createCardBenefit(u.id, cardId, {
 			benefitType: benefitType!,
 			coverageAmount: coverageAmount ?? undefined,
 			currency: currencyValue,
-			notes
+			notes: storedNotes
 		});
 		logAudit(u.id, 'card_benefit_create', 'card_benefit', benefit.id);
 		throw redirect(303, `/cards/${cardId}/edit`);
@@ -179,7 +200,7 @@ export const actions: Actions = {
 		} else {
 			currencyValue = currencyResult.value;
 		}
-		const notes = v.optionalString(f.get('notes'), 'notes');
+		const notes = v.optionalString(f.get('notes'), 'notes', { max: 2000 });
 		if (!v.ok()) {
 			return fail(400, {
 				error: v.failMessage(),

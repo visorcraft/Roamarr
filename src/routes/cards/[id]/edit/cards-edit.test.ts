@@ -187,6 +187,86 @@ test.each([['500.50', 50050n], ['19.99', 1999n], ['0', 0n], ['', null], ['  ', n
 	expect(rows[0].coverage_amount).toBe(cents);
 });
 
+test('addBenefit stores posted overrides when a template is also submitted', async () => {
+	const user = makeUser(ctx.kit);
+	const card = createCard(user.id, { nickname: 'Sapphire', network: 'visa' });
+	const template = listBenefitTemplates().find((t) => t.benefitType === 'trip_delay')!;
+
+	const f = new FormData();
+	f.set('templateId', String(template.id));
+	f.set('benefitType', 'baggage_delay');
+	f.set('coverageAmount', '42.50');
+	f.set('currency', 'GBP');
+	f.set('notes', 'override note');
+
+	await expect(actions.addBenefit(event(user, { id: String(card.id) }, f))).rejects.toEqual(
+		expect.objectContaining({ status: 303 })
+	);
+
+	const rows = ctx.kit.selectFrom(cardBenefits).executeSync();
+	expect(rows).toHaveLength(1);
+	expect(rows[0].benefit_type).toBe('baggage_delay');
+	expect(Number(rows[0].coverage_amount)).toBe(4250);
+	expect(rows[0].currency).toBe('GBP');
+	expect(rows[0].notes).toBe('override note');
+	expect(rows[0].benefit_type).not.toBe(template.benefitType);
+});
+
+test('addBenefit copies template defaults when benefitType is omitted', async () => {
+	const user = makeUser(ctx.kit);
+	const card = createCard(user.id, { nickname: 'Sapphire', network: 'visa' });
+	const template = listBenefitTemplates().find((t) => t.benefitType === 'trip_cancellation')!;
+
+	const f = new FormData();
+	f.set('templateId', String(template.id));
+
+	await expect(actions.addBenefit(event(user, { id: String(card.id) }, f))).rejects.toEqual(
+		expect.objectContaining({ status: 303 })
+	);
+
+	const rows = ctx.kit.selectFrom(cardBenefits).executeSync();
+	expect(rows).toHaveLength(1);
+	expect(rows[0].benefit_type).toBe(template.benefitType);
+	expect(Number(rows[0].coverage_amount)).toBe(template.coverageAmount);
+	expect(rows[0].currency).toBe(template.currency);
+	expect(rows[0].notes).toBe(template.description);
+});
+
+test('addBenefit and updateBenefit reject notes longer than 2000 characters', async () => {
+	const user = makeUser(ctx.kit);
+	const card = createCard(user.id, { nickname: 'Freedom', network: 'mc' });
+	const tooLong = 'n'.repeat(2001);
+
+	const addForm = new FormData();
+	addForm.set('benefitType', 'other');
+	addForm.set('coverageAmount', '10');
+	addForm.set('currency', 'USD');
+	addForm.set('notes', tooLong);
+	const addResult = (await actions.addBenefit(event(user, { id: String(card.id) }, addForm))) as {
+		status: number;
+		data: { errors: Record<string, string> };
+	};
+	expect(addResult.status).toBe(400);
+	expect(addResult.data.errors.notes).toBe('notes must be at most 2000 characters');
+	expect(ctx.kit.selectFrom(cardBenefits).executeSync()).toHaveLength(0);
+
+	const benefit = createCardBenefit(user.id, card.id, { benefitType: 'trip_delay', coverageAmount: 100, notes: 'keep' });
+	const updateForm = new FormData();
+	updateForm.set('id', String(benefit.id));
+	updateForm.set('benefitType', 'trip_delay');
+	updateForm.set('coverageAmount', '1');
+	updateForm.set('currency', 'USD');
+	updateForm.set('notes', tooLong);
+	const updateResult = (await actions.updateBenefit(event(user, { id: String(card.id) }, updateForm))) as {
+		status: number;
+		data: { errors: Record<string, string> };
+	};
+	expect(updateResult.status).toBe(400);
+	expect(updateResult.data.errors.notes).toBe('notes must be at most 2000 characters');
+	const row = ctx.kit.selectFrom(cardBenefits).where(kitEq(cardBenefits.id, BigInt(benefit.id))).executeSync()[0];
+	expect(row!.notes).toBe('keep');
+});
+
 test('addBenefit action uses template currency', async () => {
 	const user = makeUser(ctx.kit);
 	const card = createCard(user.id, { nickname: 'Sapphire', network: 'visa' });

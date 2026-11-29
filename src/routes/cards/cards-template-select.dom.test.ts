@@ -24,7 +24,14 @@ function buildData() {
 	return {
 		card: { id: 1, nickname: 'Sapphire Reserve', network: 'visa', last4: '1234', notes: null },
 		benefits: [],
-		templates: [{ id: 3, name: 'Airport Lounge', benefitType: 'trip_delay' }],
+		templates: [{
+			id: 3,
+			name: 'Airport Lounge',
+			benefitType: 'trip_delay',
+			coverageAmount: 50000,
+			currency: 'EUR',
+			description: 'Lounge access after a delay'
+		}],
 		user: { defaultCurrency: 'USD' }
 	} as any;
 }
@@ -40,7 +47,7 @@ describe('cards/[id]/edit template select (client)', () => {
 		document.body.innerHTML = '';
 	});
 
-	it('keeps the chosen template selected, shows the hint, and locks benefitType', async () => {
+	it('keeps the chosen template selected, shows the hint, and prefills editable fields', async () => {
 		const app = mount(EditCardPage, {
 			target: document.body,
 			props: { data: buildData(), form: undefined } as any
@@ -50,15 +57,39 @@ describe('cards/[id]/edit template select (client)', () => {
 
 		const select = document.querySelector('select#templateId') as HTMLSelectElement;
 		expect(select).toBeTruthy();
+		const addForm = document.querySelector('form[action="?/addBenefit"]') as HTMLFormElement;
 
 		select.value = '3';
 		select.dispatchEvent(new Event('change', { bubbles: true }));
 		await tick();
+		flushSync();
 
 		expect(select.value).toBe('3');
 		expect(document.body.textContent).toContain('Using Airport Lounge');
-		const benefitType = document.querySelector('select#benefitType') as HTMLSelectElement;
-		expect(benefitType).toBeTruthy();
-		expect(benefitType.disabled).toBe(true);
+		const benefitType = addForm.querySelector('select#benefitType') as HTMLSelectElement;
+		const coverage = addForm.querySelector('input[name="coverageAmount"]') as HTMLInputElement;
+		const currency = addForm.querySelector('input[name="currency"]') as HTMLInputElement;
+		const notes = addForm.querySelector('input[name="notes"]') as HTMLInputElement;
+		expect(benefitType.value).toBe('trip_delay');
+		expect(coverage.value).toBe('500.00');
+		expect(currency.value).toBe('EUR');
+		expect(notes.value).toBe('Lounge access after a delay');
+		expect(benefitType.disabled).toBe(false);
+		expect(coverage.disabled).toBe(false);
+		expect(currency.disabled).toBe(false);
+		expect(notes.disabled).toBe(false);
+
+		select.value = '';
+		select.dispatchEvent(new Event('change', { bubbles: true }));
+		await tick();
+		flushSync();
+
+		expect(select.value).toBe('');
+		expect(document.body.textContent).not.toContain('Using Airport Lounge');
+		expect(benefitType.value).toBe('');
+		expect(coverage.value).toBe('');
+		expect(currency.value).toBe('USD');
+		expect(notes.value).toBe('');
+		expect(benefitType.disabled).toBe(false);
 	});
 });

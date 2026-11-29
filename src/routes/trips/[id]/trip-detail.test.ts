@@ -30,6 +30,7 @@ import { attachmentPath } from '$lib/server/attachments/attachmentStorage';
 import { load, actions } from './+page.server';
 import { _deleteTrip } from './edit/+page.server';
 import { addComment } from '$lib/server/tripComments';
+import { subscribeUser, currentTripRev, type LiveEvent } from '$lib/server/eventBus';
 import { listAuditLogs } from '$lib/server/audit';
 import {
 	trips,
@@ -200,6 +201,42 @@ test('detachPolicy action unlinks a policy from the trip', async () => {
 
 	const row = kit.selectFrom(insurancePolicies).where(eq(insurancePolicies.id, BigInt(pol.id))).executeSync()[0];
 	expect(row?.trip_id).toBeNull();
+});
+
+test('attachPolicy and detachPolicy publish trip-changed for the old and new trips', async () => {
+	const u = makeUser(kit, { email: 'pol-live@x.c', passwordHash: 'x', displayName: 'U' });
+	const tripA = makeTrip(kit, u.id, { name: 'A' });
+	const tripB = makeTrip(kit, u.id, { name: 'B' });
+	const pol = makeInsurancePolicy(kit, u.id, { provider: 'P', tripId: tripA.id });
+	const seen: LiveEvent[] = [];
+	const unsub = subscribeUser(u.id, (e) => seen.push(e))!;
+	try {
+		const revA = currentTripRev(tripA.id);
+		const revB = currentTripRev(tripB.id);
+		const move = new Request('http://localhost/trips/' + tripB.id, {
+			method: 'POST',
+			body: new URLSearchParams({ policyId: String(pol.id) })
+		});
+		await expect(actions.attachPolicy({ ...event(u, tripB.id), request: move })).rejects.toMatchObject({
+			status: 303
+		});
+		expect(currentTripRev(tripB.id)).toBe(revB + 1);
+		expect(currentTripRev(tripA.id)).toBe(revA + 1);
+		expect(seen.filter((e) => e.type === 'trip').map((e) => e.id)).toEqual([tripB.id, tripA.id]);
+
+		seen.length = 0;
+		const detach = new Request('http://localhost/trips/' + tripB.id, {
+			method: 'POST',
+			body: new URLSearchParams({ policyId: String(pol.id) })
+		});
+		await expect(actions.detachPolicy({ ...event(u, tripB.id), request: detach })).rejects.toMatchObject({
+			status: 303
+		});
+		expect(seen.filter((e) => e.type === 'trip').map((e) => e.id)).toEqual([tripB.id]);
+		expect(currentTripRev(tripA.id)).toBe(revA + 1);
+	} finally {
+		unsub();
+	}
 });
 
 test('addComment action creates a comment on the trip', async () => {

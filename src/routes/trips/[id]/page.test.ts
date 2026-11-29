@@ -48,7 +48,7 @@ test('prep checklist toggle exposes its packed state and has a touch-sized targe
 
 test('expense deletion is confirmed in the shared dialog and named per row', () => {
 	expect(source).toContain("import ConfirmButton from '$lib/components/ConfirmButton.svelte';");
-	const form = /<form method="POST" action="\?\/deleteExpense">([\s\S]*?)<\/form>/.exec(source)?.[1] ?? '';
+	const form = /<form method="POST" action="\?\/deleteExpense"[^>]*>([\s\S]*?)<\/form>/.exec(source)?.[1] ?? '';
 	expect(form, 'expected the deleteExpense form').not.toBe('');
 	expect(form).toContain('<input type="hidden" name="expenseId" value={e.id} />');
 	expect(form).toMatch(
@@ -58,4 +58,28 @@ test('expense deletion is confirmed in the shared dialog and named per row', () 
 	// The one-tap delete control and native confirm() must not come back.
 	expect(source).not.toContain('aria-label="Delete expense"');
 	expect(source).not.toMatch(/\b(?:window\.)?confirm\(/);
+});
+
+test('documents gallery keeps the documents tab after a photo action', () => {
+	const start = source.indexOf("{:else if activeTab === 'documents'}");
+	expect(start).toBeGreaterThan(-1);
+	const documents = source.slice(start);
+	expect(documents).toContain('hiddenFields={{ redirectTo: `/trips/${trip.id}?tab=documents#documents` }}');
+	expect(documents).toContain('name="redirectTo" value={`/trips/${trip.id}?tab=documents#documents`}');
+});
+
+test('prep tab exposes packing progress, bulk actions, item delete, and templates', () => {
+	const start = source.indexOf("{:else if activeTab === 'prep'}");
+	const end = source.indexOf("{:else if activeTab === 'money'}", start);
+	const prep = source.slice(start, end);
+	expect(prep).toContain('action="?/deleteChecklistItem"');
+	expect(prep).toContain('action="?/setAllChecklistItems"');
+	expect(prep).toContain('name="packed" value="true"');
+	expect(prep).toContain('name="packed" value="false"');
+	expect(prep).toContain('action="?/applyChecklistTemplate"');
+	expect(prep).toContain('action="?/saveChecklistTemplate"');
+	expect(prep).toContain('name="fromTripId" value={trip.id}');
+	expect(prep).toContain('action="?/deleteChecklistTemplate"');
+	expect(prep).toContain('progress-track');
+	expect(prep).toContain('progress-fill');
 });

@@ -1,5 +1,6 @@
-import { error, fail, redirect, type RequestEvent } from '@sveltejs/kit';
+import { fail, redirect, type RequestEvent } from '@sveltejs/kit';
 import { withTripAction } from '../actions';
+import { requireEditableTrip } from '../ownership';
 import { Validator } from '../validation';
 import { BUDGET_CATEGORIES } from '../tripBudgets';
 import { addTripExpense, deleteTripExpense } from './repository';
@@ -77,14 +78,17 @@ export async function addExpense(event: RequestEvent) {
 		splitAmong
 	});
 
-	throw redirect(303, `/trips/${tripId}`);
+	throw redirect(303, `/trips/${tripId}?tab=money#money`);
 }
 
 export async function deleteExpense(event: RequestEvent) {
 	const { user: u, tripId, formData: f } = await withTripAction(event);
+	requireEditableTrip(u.id, tripId);
 	const expenseId = Number(f.get('expenseId'));
-	if (!Number.isFinite(expenseId) || expenseId <= 0) throw error(400, 'Invalid expense');
+	if (!Number.isFinite(expenseId) || expenseId <= 0) {
+		return fail(400, { error: 'Invalid expense', errors: { expenseId: 'Invalid expense' } });
+	}
 
 	deleteTripExpense(u.id, expenseId);
-	throw redirect(303, `/trips/${tripId}`);
+	throw redirect(303, `/trips/${tripId}?tab=money#money`);
 }

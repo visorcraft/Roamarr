@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { applyAction, enhance, type SubmitFunction } from '$app/forms';
+	import { invalidateAll } from '$app/navigation';
 	import { m } from '$lib/paraglide/messages';
 	import ConfirmButton from './ConfirmButton.svelte';
 	import TextField from './TextField.svelte';
@@ -29,6 +31,31 @@
 	} = $props();
 
 	let editingId = $state<number | null>(null);
+
+	const mailHoldAction: SubmitFunction = () => {
+		return async ({ result }) => {
+			if (result.type === 'redirect' || result.type === 'success') {
+				editingId = null;
+				await applyAction({ type: 'success', status: 200, location: '' });
+				await invalidateAll();
+				return;
+			}
+			await applyAction(result);
+		};
+	};
+
+	const addMailHoldFormAction: SubmitFunction = ({ formElement }) => {
+		return async ({ result }) => {
+			if (result.type === 'redirect' || result.type === 'success') {
+				editingId = null;
+				formElement.reset();
+				await applyAction({ type: 'success', status: 200, location: '' });
+				await invalidateAll();
+				return;
+			}
+			await applyAction(result);
+		};
+	};
 
 	const statuses = ['requested', 'active', 'ended', 'cancelled'] as const;
 
@@ -91,19 +118,19 @@
 					<div class="flex flex-wrap gap-2">
 						<button type="button" class="btn" aria-expanded={editingId === hold.id} onclick={() => (editingId = editingId === hold.id ? null : hold.id)}>{m.mail_holds_action_edit()}</button>
 						{#if hold.status !== 'cancelled'}
-							<form method="POST" action="?/addNextMailHold">
+							<form method="POST" action="?/addNextMailHold" use:enhance={mailHoldAction}>
 								<input type="hidden" name="holdId" value={hold.id} />
 								<button class="btn" type="submit">{m.mail_holds_action_next_30()}</button>
 							</form>
 						{/if}
-						<form method="POST" action="?/deleteMailHold">
+						<form method="POST" action="?/deleteMailHold" use:enhance={mailHoldAction}>
 							<input type="hidden" name="holdId" value={hold.id} />
 							<ConfirmButton type="submit" class="btn" message={m.mail_holds_delete_confirm()}>{m.mail_holds_action_delete()}</ConfirmButton>
 						</form>
 					</div>
 				</div>
 				{#if editingId === hold.id}
-					<form method="POST" action="?/updateMailHold" class="trip-modern-form-grid">
+					<form method="POST" action="?/updateMailHold" class="trip-modern-form-grid" use:enhance={mailHoldAction}>
 						<input type="hidden" name="holdId" value={hold.id} />
 						<TextField id={`mail-carrier-${hold.id}`} name="carrier" label={m.mail_holds_carrier_label()} value={hold.carrier} maxlength={40} required />
 						<TextField id={`mail-start-${hold.id}`} name="startDate" type="date" label={m.mail_holds_start_label()} value={hold.startDate} required />
@@ -122,7 +149,7 @@
 			{/each}
 		</div>
 	{/if}
-	<form method="POST" action="?/addMailHold" class="trip-modern-form-grid">
+	<form method="POST" action="?/addMailHold" class="trip-modern-form-grid" use:enhance={addMailHoldFormAction}>
 		<TextField id="mail-carrier-new" name="carrier" label={m.mail_holds_carrier_label()} value="USPS" maxlength={40} required />
 		<TextField id="mail-start-new" name="startDate" type="date" label={m.mail_holds_start_label()} required />
 		<TextField id="mail-end-new" name="endDate" type="date" label={m.mail_holds_end_label()} required />

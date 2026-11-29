@@ -1,4 +1,4 @@
-import { error, redirect, type RequestEvent } from '@sveltejs/kit';
+import { error, fail, isHttpError, redirect, type RequestEvent } from '@sveltejs/kit';
 import { requireUser } from '$lib/server/auth';
 import {
 	getOrCreateChecklist as repoGetOrCreateChecklist,
@@ -139,31 +139,53 @@ export function renameItem(userId: number, itemId: number, text: string) {
 export async function addChecklistItem({ locals, params, request }: RequestEvent) {
 	const u = requireUser(locals);
 	const tripId = parseTripId(params);
+	requireEditableTrip(u.id, tripId);
 	const f = await request.formData();
-	const text = String(f.get('text') || '');
+	const validator = new Validator();
+	const itemText = validator.requiredString(f.get('text'), 'text', { max: ITEM_TEXT_MAX });
 	const assignedRaw = f.get('assignedToCompanionId');
-	const assignedToCompanionId =
-		assignedRaw && Number.isFinite(Number(assignedRaw)) ? Number(assignedRaw) : null;
-	addItem(u.id, tripId, text, assignedToCompanionId);
-	throw redirect(303, `/trips/${tripId}`);
+	let assignedToCompanionId: number | null = null;
+	if (assignedRaw != null && String(assignedRaw).trim() !== '') {
+		assignedToCompanionId = validator.positiveId(assignedRaw, 'assignedToCompanionId') ?? null;
+	}
+	if (!validator.ok()) return fail(400, { error: validator.failMessage(), errors: validator.errors });
+	if (assignedToCompanionId != null) {
+		try {
+			requireCompanionOnTrip(assignedToCompanionId, tripId);
+		} catch (err) {
+			if (isHttpError(err) && err.status === 400) {
+				const message = 'Companion is not on this trip';
+				return fail(400, { error: message, errors: { assignedToCompanionId: message } });
+			}
+			throw err;
+		}
+	}
+	addItem(u.id, tripId, itemText!, assignedToCompanionId);
+	throw redirect(303, `/trips/${tripId}?tab=prep#prep`);
 }
 
 export async function toggleChecklistItem({ locals, params, request }: RequestEvent) {
 	const u = requireUser(locals);
 	const tripId = parseTripId(params);
+	requireEditableTrip(u.id, tripId);
 	const itemId = Number((await request.formData()).get('itemId'));
-	if (!Number.isFinite(itemId) || itemId <= 0) throw error(400, 'Invalid item');
+	if (!Number.isFinite(itemId) || itemId <= 0) {
+		return fail(400, { error: 'Invalid item', errors: { itemId: 'Invalid item' } });
+	}
 	toggleItem(u.id, tripId, itemId);
-	throw redirect(303, `/trips/${tripId}`);
+	throw redirect(303, `/trips/${tripId}?tab=prep#prep`);
 }
 
 export async function deleteChecklistItem({ locals, params, request }: RequestEvent) {
 	const u = requireUser(locals);
 	const tripId = parseTripId(params);
+	requireEditableTrip(u.id, tripId);
 	const itemId = Number((await request.formData()).get('itemId'));
-	if (!Number.isFinite(itemId) || itemId <= 0) throw error(400, 'Invalid item');
+	if (!Number.isFinite(itemId) || itemId <= 0) {
+		return fail(400, { error: 'Invalid item', errors: { itemId: 'Invalid item' } });
+	}
 	deleteItem(u.id, tripId, itemId);
-	throw redirect(303, `/trips/${tripId}`);
+	throw redirect(303, `/trips/${tripId}?tab=prep#prep`);
 }
 
 export async function setAllChecklistItems({ locals, params, request }: RequestEvent) {
@@ -171,5 +193,5 @@ export async function setAllChecklistItems({ locals, params, request }: RequestE
 	const tripId = parseTripId(params);
 	const packed = String((await request.formData()).get('packed')).trim() === 'true';
 	setAllItemsPacked(u.id, tripId, packed);
-	throw redirect(303, `/trips/${tripId}`);
+	throw redirect(303, `/trips/${tripId}?tab=prep#prep`);
 }

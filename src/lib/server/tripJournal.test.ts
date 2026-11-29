@@ -204,7 +204,7 @@ test('addJournalEntry action validates and redirects', async () => {
 		title: 'Action title',
 		body: 'Action body'
 	});
-	await expect(addJournalEntry(event)).rejects.toMatchObject({ status: 303, location: `/trips/${t.id}` });
+	await expect(addJournalEntry(event)).rejects.toMatchObject({ status: 303, location: `/trips/${t.id}?tab=notes#notes` });
 	expect(listJournalEntries(t.id).map((e) => e.title)).toContain('Action title');
 });
 
@@ -237,7 +237,7 @@ test('updateJournalEntry action saves edited notes', async () => {
 		title: 'After',
 		body: 'New body'
 	});
-	await expect(updateJournalEntry(event)).rejects.toMatchObject({ status: 303, location: `/trips/${t.id}` });
+	await expect(updateJournalEntry(event)).rejects.toMatchObject({ status: 303, location: `/trips/${t.id}?tab=notes#notes` });
 	expect(listJournalEntries(t.id)[0]).toMatchObject({ entryDate: '2026-06-21', title: 'After', body: 'New body' });
 });
 
@@ -251,7 +251,7 @@ test('deleteJournalEntry action deletes and redirects', async () => {
 		body: 'Body'
 	});
 	const event = makeEvent(u, { id: String(t.id) }, { entryId: String(entry.id) });
-	await expect(deleteJournalEntry(event)).rejects.toMatchObject({ status: 303, location: `/trips/${t.id}` });
+	await expect(deleteJournalEntry(event)).rejects.toMatchObject({ status: 303, location: `/trips/${t.id}?tab=notes#notes` });
 	expect(listJournalEntries(t.id)).toHaveLength(0);
 });
 

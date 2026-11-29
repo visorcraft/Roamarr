@@ -82,7 +82,7 @@ export async function addJournalEntry(event: RequestEvent) {
 		title: title!,
 		body: body!
 	});
-	throw redirect(303, `/trips/${tripId}`);
+	throw redirect(303, `/trips/${tripId}?tab=notes#notes`);
 }
 
 export async function updateJournalEntry(event: RequestEvent) {
@@ -99,7 +99,7 @@ export async function updateJournalEntry(event: RequestEvent) {
 		title: title!,
 		body: body!
 	});
-	throw redirect(303, `/trips/${tripId}`);
+	throw redirect(303, `/trips/${tripId}?tab=notes#notes`);
 }
 
 export async function deleteJournalEntry(event: RequestEvent) {
@@ -107,5 +107,5 @@ export async function deleteJournalEntry(event: RequestEvent) {
 	const entryIdResult = positiveIdFromForm(formData.get('entryId'), 'entryId');
 	if (!entryIdResult.ok) return fail(400, { error: entryIdResult.error });
 	removeJournalEntry(user.id, entryIdResult.value);
-	throw redirect(303, `/trips/${tripId}`);
+	throw redirect(303, `/trips/${tripId}?tab=notes#notes`);
 }

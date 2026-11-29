@@ -1,4 +1,4 @@
-import { error, redirect, type RequestEvent } from '@sveltejs/kit';
+import { error, fail, redirect, type RequestEvent } from '@sveltejs/kit';
 import type { SegmentStatus } from './db/mongrelSchema';
 import * as tripsRepo from './repositories/tripsRepo';
 import { requireOwnedTrip, requireEditableTrip } from './ownership';
@@ -163,24 +163,35 @@ export async function detachPolicy(event: RequestEvent) {
 
 export async function addCommentAction(event: RequestEvent) {
 	const { user, tripId, formData } = await withTripAction(event);
-	addComment(user.id, tripId, String(formData.get('body') || ''));
-	throw redirect(303, `/trips/${tripId}`);
+	requireEditableTrip(user.id, tripId);
+	const body = String(formData.get('body') || '').trim();
+	if (!body) return fail(400, { error: 'Comment is required', errors: { body: 'Comment is required' } });
+	addComment(user.id, tripId, body);
+	throw redirect(303, `/trips/${tripId}?tab=notes#notes`);
 }
 
 export async function updateCommentAction(event: RequestEvent) {
 	const { user, tripId, formData } = await withTripAction(event);
+	requireEditableTrip(user.id, tripId);
 	const commentIdResult = positiveIdFromForm(formData.get('commentId'), 'commentId');
-	if (!commentIdResult.ok) throw error(400, commentIdResult.error);
-	updateComment(user.id, tripId, commentIdResult.value, String(formData.get('body') || ''));
-	throw redirect(303, `/trips/${tripId}`);
+	if (!commentIdResult.ok) {
+		return fail(400, { error: commentIdResult.error, errors: { commentId: commentIdResult.error } });
+	}
+	const body = String(formData.get('body') || '').trim();
+	if (!body) return fail(400, { error: 'Comment is required', errors: { body: 'Comment is required' } });
+	updateComment(user.id, tripId, commentIdResult.value, body);
+	throw redirect(303, `/trips/${tripId}?tab=notes#notes`);
 }
 
 export async function deleteCommentAction(event: RequestEvent) {
 	const { user, tripId, formData } = await withTripAction(event);
+	requireEditableTrip(user.id, tripId);
 	const commentIdResult = positiveIdFromForm(formData.get('commentId'), 'commentId');
-	if (!commentIdResult.ok) throw error(400, commentIdResult.error);
+	if (!commentIdResult.ok) {
+		return fail(400, { error: commentIdResult.error, errors: { commentId: commentIdResult.error } });
+	}
 	deleteComment(user.id, tripId, commentIdResult.value);
-	throw redirect(303, `/trips/${tripId}`);
+	throw redirect(303, `/trips/${tripId}?tab=notes#notes`);
 }
 
 export async function shareItineraryWithContactAction(event: RequestEvent) {
@@ -199,12 +210,17 @@ export async function shareItineraryWithContactAction(event: RequestEvent) {
 
 export async function addAttachmentAction(event: RequestEvent) {
 	const { user, tripId, formData } = await withTripAction(event);
+	requireEditableTrip(user.id, tripId);
 	const expenseIdResult = positiveIdFromForm(formData.get('expenseId'), 'expenseId');
-	if (!expenseIdResult.ok) throw error(400, expenseIdResult.error);
+	if (!expenseIdResult.ok) {
+		return fail(400, { error: expenseIdResult.error, errors: { expenseId: expenseIdResult.error } });
+	}
 	const file = formData.get('file');
-	if (!(file instanceof File)) throw error(400, 'File is required');
+	if (!(file instanceof File) || file.size === 0) {
+		return fail(400, { error: 'File is required', errors: { file: 'File is required' } });
+	}
 	await addAttachment(user.id, expenseIdResult.value, file);
-	throw redirect(303, `/trips/${tripId}`);
+	throw redirect(303, `/trips/${tripId}?tab=money#money`);
 }
 
 export async function uploadTripPosterAction(event: RequestEvent) {

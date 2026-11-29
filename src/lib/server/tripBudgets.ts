@@ -173,14 +173,16 @@ export async function setBudgetAction(event: RequestEvent) {
 	}
 
 	setTripBudget(u.id, tripId, category as BudgetCategory, amount!);
-	throw redirect(303, `/trips/${tripId}`);
+	throw redirect(303, `/trips/${tripId}?tab=money#money`);
 }
 
 export async function deleteBudgetAction(event: RequestEvent) {
 	const { user: u, tripId, formData: f } = await withTripAction(event);
-	const category = String(f.get('category') || '');
-	if (!category) throw error(400, 'Category is required');
+	requireEditableTrip(u.id, tripId);
+	const v = new Validator();
+	const category = v.enumValue(f.get('category'), BUDGET_CATEGORIES, 'category');
+	if (!v.ok() || !category) return fail(400, { error: v.failMessage(), errors: v.errors });
 
-	deleteTripBudget(u.id, tripId, category as BudgetCategory);
-	throw redirect(303, `/trips/${tripId}`);
+	deleteTripBudget(u.id, tripId, category);
+	throw redirect(303, `/trips/${tripId}?tab=money#money`);
 }

@@ -33,6 +33,16 @@ import { listDayNotesForTrip } from './tripDayNotes';
 import { emptyMailHoldCoverage, coverMailHolds } from './mailHoldCoverage';
 import { companionViewerProjection } from './sharing';
 
+export const TRIP_TAB_IDS = ['itinerary', 'prep', 'money', 'people', 'notes', 'documents'] as const;
+export type TripTab = (typeof TRIP_TAB_IDS)[number];
+
+function resolveInitialTab(raw: string | null, visible: Record<TripTab, boolean>): TripTab {
+	if (raw && (TRIP_TAB_IDS as readonly string[]).includes(raw) && visible[raw as TripTab]) {
+		return raw as TripTab;
+	}
+	return 'itinerary';
+}
+
 function computeTripStats(
 	segmentsList: Array<{ startAt: string | null; paymentStatus?: string | null }>,
 	expenseSummary: ReturnType<typeof summarizeTripExpenses>,
@@ -118,6 +128,37 @@ export async function buildTripDetail(
 					(r.refType === 'mail_hold' && mailHoldIds.has(r.refId))
 		  )
 		: [];
+	const comments = view.editor ? listComments(view.trip.id) : [];
+	const packingTemplates = view.editor ? listTemplates(u.id) : [];
+	const prepItemCount =
+		checklist.items.length +
+		homeTasks.length +
+		medications.length +
+		entryRequirements.length +
+		importantItems.length +
+		mailHolds.length;
+	const budgetedCategoryCount = budgets.filter((b) => b.amount != null).length;
+	const peopleItemCount = companions.length + polls.length;
+	const notesItemCount = journalEntries.length + comments.length;
+	const documentsBaseCount = documentLinks.length + tripDocuments.length + gallery.length;
+	function initialTabFor(extra: {
+		watches?: number;
+		policies?: number;
+		availablePolicies?: number;
+		emergencyContacts?: number;
+	}): TripTab {
+		const moneyItemCount = expenses.length + budgetedCategoryCount + (extra.watches ?? 0);
+		const documentsItemCount = documentsBaseCount + (extra.policies ?? 0);
+		return resolveInitialTab(url.searchParams.get('tab'), {
+			itinerary: true,
+			prep: view.editor || prepItemCount > 0,
+			money: view.editor || moneyItemCount > 0 || budgets.some((b) => b.amount != null),
+			people: view.editor || peopleItemCount > 0 || (view.owner && (extra.emergencyContacts ?? 0) > 0),
+			notes: view.editor || notesItemCount > 0,
+			documents:
+				view.editor || documentsItemCount > 0 || (view.owner && (extra.availablePolicies ?? 0) > 0)
+		});
+	}
 	const stats = computeTripStats(
 		view.editor ? view.segments : (view.trip as { segments: Array<{ startAt: string | null; paymentStatus?: string | null }> }).segments,
 		expenseSummary,
@@ -166,8 +207,6 @@ export async function buildTripDetail(
 		const allPolicies = listInsurancePolicies(u.id);
 		const policies = allPolicies.filter((p) => p.tripId === view.trip.id);
 		const availablePolicies = allPolicies.filter((p) => p.tripId !== view.trip.id);
-		const comments = listComments(view.trip.id);
-		const packingTemplates = listTemplates(u.id);
 		const tripTemplates = listTripTemplates(u.id);
 		const emergencyContacts = listEmergencyContacts(u.id);
 		const mapEnabled = getMapSettings().mapsEnabled;
@@ -197,6 +236,12 @@ export async function buildTripDetail(
 			publicShareUrl,
 			comments,
 			packingTemplates,
+			initialTab: initialTabFor({
+				watches: watches.length,
+				policies: policies.length,
+				availablePolicies: availablePolicies.length,
+				emergencyContacts: emergencyContacts.length
+			}),
 			tripTemplates,
 			emergencyContacts,
 			homeTasks,
@@ -230,7 +275,9 @@ export async function buildTripDetail(
 		polls,
 		attendeesBySegment,
 		cards: userCards,
-		comments: view.editor ? listComments(view.trip.id) : [],
+		comments,
+		packingTemplates,
+		initialTab: initialTabFor({}),
 		homeTasks,
 		mailHolds,
 		mailHoldCoverage,

@@ -113,7 +113,7 @@ test('addChecklistItem action parses form and redirects', async () => {
 			params: { id: String(t.id) },
 			request: formRequest({ text: 'Tickets', assignedToCompanionId: String(c.id) })
 		} as unknown as Parameters<typeof addChecklistItem>[0])
-	).rejects.toMatchObject({ status: 303, location: `/trips/${t.id}` });
+	).rejects.toMatchObject({ status: 303, location: `/trips/${t.id}?tab=prep#prep` });
 
 	const checklist = loadChecklist(t.id);
 	expect(checklist.items.map((i) => i.text)).toContain('Tickets');
@@ -131,7 +131,7 @@ test('toggleChecklistItem action toggles and redirects', async () => {
 			params: { id: String(t.id) },
 			request: formRequest({ itemId: String(item.id) })
 		} as unknown as Parameters<typeof toggleChecklistItem>[0])
-	).rejects.toMatchObject({ status: 303, location: `/trips/${t.id}` });
+	).rejects.toMatchObject({ status: 303, location: `/trips/${t.id}?tab=prep#prep` });
 
 	const loaded = loadChecklist(t.id).items[0];
 	expect(loaded.packed).toBe(true);
@@ -149,8 +149,34 @@ test('deleteChecklistItem action deletes and redirects', async () => {
 			params: { id: String(t.id) },
 			request: formRequest({ itemId: String(item.id) })
 		} as unknown as Parameters<typeof deleteChecklistItem>[0])
-	).rejects.toMatchObject({ status: 303, location: `/trips/${t.id}` });
+	).rejects.toMatchObject({ status: 303, location: `/trips/${t.id}?tab=prep#prep` });
 
+	expect(loadChecklist(t.id).items).toHaveLength(0);
+});
+
+test('addChecklistItem returns inline failures for blank text and a companion from another trip', async () => {
+	const kit = getKit();
+	const u = makeSyncedUser(kit, { email: 'o11@x.c' });
+	const t = makeSyncedTrip(kit, { ownerId: u.id, name: 'T' });
+	const other = makeSyncedTrip(kit, { ownerId: u.id, name: 'Other' });
+	const companion = makeSyncedCompanion(kit, { tripId: other.id, name: 'Elsewhere', category: 'adult' });
+
+	const blank = await addChecklistItem({
+		locals: makeLocals(u),
+		params: { id: String(t.id) },
+		request: formRequest({ text: '   ' })
+	} as unknown as Parameters<typeof addChecklistItem>[0]);
+	expect(blank).toMatchObject({ status: 400, data: { errors: { text: expect.any(String) } } });
+
+	const crossTrip = await addChecklistItem({
+		locals: makeLocals(u),
+		params: { id: String(t.id) },
+		request: formRequest({ text: 'Tickets', assignedToCompanionId: String(companion.id) })
+	} as unknown as Parameters<typeof addChecklistItem>[0]);
+	expect(crossTrip).toMatchObject({
+		status: 400,
+		data: { errors: { assignedToCompanionId: 'Companion is not on this trip' } }
+	});
 	expect(loadChecklist(t.id).items).toHaveLength(0);
 });
 

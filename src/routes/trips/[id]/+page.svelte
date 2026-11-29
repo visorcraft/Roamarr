@@ -83,7 +83,8 @@
 
 	let globeOpen = $state(false);
 	let editingId = $state<number | null>(null);
-	let activeTab = $state<TripTab>('itinerary');
+	let activeTabOverride = $state<TripTab | null>(null);
+	let selectedPackingTemplateId = $state('');
 	let selectedTypes = $state<Set<SegmentType>>(new Set());
 	let segmentQuery = $state('');
 	let draggingSegmentId = $state<number | null>(null);
@@ -142,14 +143,23 @@
 	}
 
 	function selectTripTab(tab: TripTab) {
-		activeTab = tab;
+		activeTabOverride = tab;
 		if (typeof window === 'undefined') return;
-		replaceState(`${window.location.pathname}${window.location.search}#${tab}`, {});
+		const url = new URL(window.location.href);
+		if (tab === 'itinerary') url.searchParams.delete('tab');
+		else url.searchParams.set('tab', tab);
+		url.hash = tab;
+		replaceState(`${url.pathname}${url.search}${url.hash}`, {});
 	}
 
 	onMount(() => {
 		const hashTab = window.location.hash.slice(1);
-		if (isTripTab(hashTab)) activeTab = hashTab;
+		if (isTripTab(hashTab)) activeTabOverride = hashTab;
+		const onHashChange = () => {
+			const next = window.location.hash.slice(1);
+			if (isTripTab(next)) activeTabOverride = next;
+		};
+		window.addEventListener('hashchange', onHashChange);
 
 		// Live sync: another user/tab (or MCP client) mutating this trip pushes a
 		// `trip` event over /api/events; coalesce bursts and refetch cheaply.
@@ -164,6 +174,7 @@
 		return () => {
 			refresh.cancel();
 			unsubscribe();
+			window.removeEventListener('hashchange', onHashChange);
 		};
 	});
 
@@ -203,6 +214,18 @@
 	const companionNameMap = $derived(new Map((data.companions ?? []).map((c) => [c.id, c.name])));
 	const trip = $derived(data.trip);
 	const isEditor = $derived(data.editor === true);
+	const serverTab = $derived<TripTab>(isTripTab(data.initialTab) ? data.initialTab : 'itinerary');
+	const activeTab = $derived<TripTab>(activeTabOverride ?? serverTab);
+	const checklistPacked = $derived(data.stats?.checklistPacked ?? 0);
+	const checklistTotal = $derived(data.stats?.checklistTotal ?? 0);
+	const activePackingTemplateId = $derived.by(() => {
+		const templates = data.packingTemplates ?? [];
+		if (templates.some((tpl) => String(tpl.id) === selectedPackingTemplateId)) return selectedPackingTemplateId;
+		return templates[0] ? String(templates[0].id) : '';
+	});
+	const selectedPackingTemplate = $derived(
+		(data.packingTemplates ?? []).find((tpl) => String(tpl.id) === activePackingTemplateId) ?? null
+	);
 	const ownerTrip = $derived(data.owner === true ? (trip as Trip) : undefined);
 	const posterUrl = $derived(trip.posterAttachmentId ? `/trips/${trip.id}/poster?v=${trip.posterAttachmentId}` : null);
 	const baseCurrency = $derived(ownerTrip?.baseCurrency ?? (trip as Trip).baseCurrency ?? 'USD');
@@ -339,6 +362,35 @@
 	const refreshTripAction: SubmitFunction = () => {
 		return async ({ result }) => {
 			if (result.type === 'redirect' || result.type === 'success') {
+				await applyAction({ type: 'success', status: 200, location: '' });
+				await invalidateAll();
+				await tick();
+				return;
+			}
+			await applyAction(result);
+		};
+	};
+
+	const refreshAndResetTripAction: SubmitFunction = ({ formElement }) => {
+		return async ({ result }) => {
+			if (result.type === 'redirect' || result.type === 'success') {
+				formElement.reset();
+				await applyAction({ type: 'success', status: 200, location: '' });
+				await invalidateAll();
+				await tick();
+				return;
+			}
+			await applyAction(result);
+		};
+	};
+
+	const addCompanionAction: SubmitFunction = ({ formElement }) => {
+		return async ({ result }) => {
+			if (result.type === 'redirect' || result.type === 'success') {
+				formElement.reset();
+				inviteTraveler = false;
+				inviteEmail = '';
+				await applyAction({ type: 'success', status: 200, location: '' });
 				await invalidateAll();
 				await tick();
 				return;
@@ -378,6 +430,22 @@
 			if (result.type === 'redirect' || result.type === 'success') {
 				editingJournalEntryId = null;
 				editingCommentId = null;
+				await applyAction({ type: 'success', status: 200, location: '' });
+				await invalidateAll();
+				await tick();
+				return;
+			}
+			await applyAction(result);
+		};
+	};
+
+	const notesCreateAction: SubmitFunction = ({ formElement }) => {
+		return async ({ result }) => {
+			if (result.type === 'redirect' || result.type === 'success') {
+				editingJournalEntryId = null;
+				editingCommentId = null;
+				formElement.reset();
+				await applyAction({ type: 'success', status: 200, location: '' });
 				await invalidateAll();
 				await tick();
 				return;
@@ -560,7 +628,7 @@
 	const maxCategorySpend = $derived(Math.max(...categorySpending.map((c) => c.amount), 1));
 
 	$effect(() => {
-		if (!tripTabs.some((tab) => tab.id === activeTab)) activeTab = 'itinerary';
+		if (!tripTabs.some((tab) => tab.id === activeTab)) activeTabOverride = 'itinerary';
 	});
 
 	$effect(() => {
@@ -819,7 +887,7 @@
 	{#if data.nextCity && data.tileConfig}<GlobeModal bind:open={globeOpen} lat={data.nextCity.lat} lng={data.nextCity.lng} cityName={data.nextCity.cityName} />{/if}
 
 	<div class="trip-modern-workspace">
-		<div class="trip-modern-tabs-wrap"><nav class="trip-modern-tabs" aria-label="Trip sections">{#each tripTabs as tab (tab.id)}<button id={`trip-tab-${tab.id}`} type="button" aria-current={activeTab === tab.id ? 'page' : undefined} class="trip-modern-tab {activeTab === tab.id ? 'trip-modern-tab-active' : ''}" onclick={() => selectTripTab(tab.id)}><Icon name={tab.icon} class="h-4 w-4" /><span>{tab.label}</span>{#if tab.count != null && tab.count > 0}<span class="trip-modern-tab-count">{tab.count}</span>{/if}</button>{/each}</nav></div>
+		<div class="trip-modern-tabs-wrap"><nav class="trip-modern-tabs" aria-label="Trip sections">{#each tripTabs as tab (tab.id)}<a id={`trip-tab-${tab.id}`} href={tab.id === 'itinerary' ? `/trips/${trip.id}` : `/trips/${trip.id}?tab=${tab.id}#${tab.id}`} aria-current={activeTab === tab.id ? 'page' : undefined} class="trip-modern-tab no-underline {activeTab === tab.id ? 'trip-modern-tab-active' : ''}" onclick={(event) => { if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return; event.preventDefault(); selectTripTab(tab.id); }}><Icon name={tab.icon} class="h-4 w-4" /><span>{tab.label}</span>{#if tab.count != null && tab.count > 0}<span class="trip-modern-tab-count">{tab.count}</span>{/if}</a>{/each}</nav></div>
 
 		{#if activeTab === 'itinerary'}
 			<div class="trip-modern-toolbar">
@@ -920,7 +988,7 @@
 						<div class="trip-modern-selected-summary {segmentTypeClass(selectedSegment.type)}"><span class="trip-modern-selected-node" aria-hidden="true"><SegmentIcon type={selectedSegment.type} /></span><div class="min-w-0 flex-1"><h3 class="trip-modern-selected-name">{selectedSegment.title}</h3><div class="mt-2 flex flex-wrap gap-1.5">{#if selectedSegment.status}<span class="badge badge-compact {segmentStatusClass(selectedSegment.status)}">{segmentStatusLabel(selectedSegment.status)}</span>{/if}{#if selectedSegment.paymentStatus}<span class="badge badge-compact badge-green">{paymentStatusLabel(selectedSegment.paymentStatus)}</span>{/if}</div>{#if selectedPlaceLines.place}<p class="trip-modern-selected-place">{selectedPlaceLines.place}</p>{/if}{#if selectedPlaceLines.address}<p class="trip-modern-selected-address">{selectedPlaceLines.address}</p>{/if}</div></div>
 						<nav class="trip-modern-detail-tabs" aria-label="Selected segment sections">{#each SEGMENT_PANEL_TABS as tab (tab.id)}<button type="button" class="trip-modern-detail-tab {segmentPanelTab === tab.id ? 'trip-modern-detail-tab-active' : ''}" aria-current={segmentPanelTab === tab.id ? 'true' : undefined} onclick={() => (segmentPanelTab = tab.id)}>{tab.label}{#if tab.id === 'travelers' && (selectedAttendees.length || selectedFreeTextTravelers.length)} ({selectedAttendees.length || selectedFreeTextTravelers.length}){/if}{#if tab.id === 'files' && selectedSegmentDocuments.length} ({selectedSegmentDocuments.length}){/if}{#if tab.id === 'reminders' && selectedSegmentReminders.length} ({selectedSegmentReminders.length}){/if}</button>{/each}</nav>
 
-						{#if segmentPanelTab === 'details'}<div class="trip-modern-detail-list">{#each selectedDetailRows as row (row.label)}<div class="trip-modern-detail-row"><Icon name={row.icon} class="trip-modern-detail-icon h-4 w-4" /><span class="trip-modern-detail-label">{row.label}</span><span class="trip-modern-detail-value">{row.value}</span></div>{/each}</div>{:else if segmentPanelTab === 'travelers'}<div class="trip-modern-detail-list">{#if selectedAttendees.length}{#each selectedAttendees as a (a.id)}<div class="trip-modern-list-row"><span>{a.name}</span><span class="badge badge-compact {a.status === 'going' ? 'badge-green' : a.status === 'maybe' ? 'badge-amber' : 'badge-slate'} capitalize">{a.status.replace('_', ' ')}</span></div>{/each}{:else if selectedFreeTextTravelers.length}{#each selectedFreeTextTravelers as name (name)}<div class="trip-modern-list-row"><span>{name}</span><span class="badge badge-compact badge-slate">listed</span></div>{/each}<p class="trip-modern-panel-muted text-sm mt-2">From booking details (not linked as trip people).</p>{:else}<p class="trip-modern-empty">No travelers assigned to this segment.</p>{/if}</div>{:else if segmentPanelTab === 'notes'}<div class="trip-modern-detail-list">{#if selectedNotesRows.length}{#each selectedNotesRows as row (row.label)}{@const stacked = notesRowStacked(row)}<div class="trip-modern-list-row trip-modern-kv-row {stacked ? 'trip-modern-kv-row-stacked' : ''}"><span class="trip-modern-kv-label">{row.label}</span>{#if row.label === 'Notes'}<span class="trip-modern-kv-value"><MarkdownText text={row.value} /></span>{:else}<span class="trip-modern-kv-value">{row.value}</span>{/if}</div>{/each}{:else}<p class="trip-modern-empty">No extra notes for this segment.</p>{/if}</div>{:else if segmentPanelTab === 'files'}<div class="trip-modern-detail-list"><TripDocumentsTable tripId={trip.id} documents={selectedSegmentDocuments} canEdit={isEditor} pageSize={5} showScope={false} compact={true} emptyMessage="No files attached to this segment." />{#if isEditor && selectedSegment.id}<form method="POST" action="?/uploadTripDocument" enctype="multipart/form-data" class="trip-modern-reminder-card mt-3"><input type="hidden" name="segmentId" value={selectedSegment.id} /><label class="label" for="segment-doc-file">Upload PDF or image</label><input id="segment-doc-file" type="file" name="file" accept="image/jpeg,image/png,image/webp,application/pdf" class="input text-sm" required /><input name="label" class="input text-sm" placeholder="Label (optional)" /><button class="btn btn-primary btn-sm"><Icon name="upload" class="h-4 w-4" />Upload file</button></form>{/if}</div>{:else}<div class="trip-modern-detail-list">{#if reminderFeedback}<p class="notice notice-success">{reminderFeedback}</p>{/if}{#if selectedSegmentReminders.length}<div class="trip-modern-list">{#each selectedSegmentReminders as r (r.id)}<div class="trip-modern-list-row"><div><strong>{reminderKindLabel(r.kind)}</strong><p class="trip-modern-panel-muted text-sm">{formatDateTime(r.fireAt)}</p></div><span class="badge badge-compact {r.status === 'pending' ? 'badge-green' : r.status === 'sending' ? 'badge-amber' : 'badge-slate'} capitalize">{r.status}</span></div>{/each}</div>{:else}<p class="trip-modern-empty">No reminders for this segment yet.</p>{/if}{#if isEditor && selectedSegment.id}<form method="POST" action="?/segmentReminder" class="trip-modern-reminder-card" use:enhance={keepReminderTabAfterSubmit}><input type="hidden" name="segmentId" value={selectedSegment.id} /><label class="label" for="selected-reminder-offset">Remind me before this segment</label><select id="selected-reminder-offset" name="offsetMinutes" class="input text-sm">{#each REMINDER_OFFSETS.filter((o) => o.minutes <= 1440) as offset}<option value={offset.minutes}>{offset.label}</option>{/each}</select><button class="btn btn-primary btn-sm"><Icon name="notification" class="h-4 w-4" />Save reminder</button></form>{/if}</div>{/if}
+						{#if segmentPanelTab === 'details'}<div class="trip-modern-detail-list">{#each selectedDetailRows as row (row.label)}<div class="trip-modern-detail-row"><Icon name={row.icon} class="trip-modern-detail-icon h-4 w-4" /><span class="trip-modern-detail-label">{row.label}</span><span class="trip-modern-detail-value">{row.value}</span></div>{/each}</div>{:else if segmentPanelTab === 'travelers'}<div class="trip-modern-detail-list">{#if selectedAttendees.length}{#each selectedAttendees as a (a.id)}<div class="trip-modern-list-row"><span>{a.name}</span><span class="badge badge-compact {a.status === 'going' ? 'badge-green' : a.status === 'maybe' ? 'badge-amber' : 'badge-slate'} capitalize">{a.status.replace('_', ' ')}</span></div>{/each}{:else if selectedFreeTextTravelers.length}{#each selectedFreeTextTravelers as name (name)}<div class="trip-modern-list-row"><span>{name}</span><span class="badge badge-compact badge-slate">listed</span></div>{/each}<p class="trip-modern-panel-muted text-sm mt-2">From booking details (not linked as trip people).</p>{:else}<p class="trip-modern-empty">No travelers assigned to this segment.</p>{/if}</div>{:else if segmentPanelTab === 'notes'}<div class="trip-modern-detail-list">{#if selectedNotesRows.length}{#each selectedNotesRows as row (row.label)}{@const stacked = notesRowStacked(row)}<div class="trip-modern-list-row trip-modern-kv-row {stacked ? 'trip-modern-kv-row-stacked' : ''}"><span class="trip-modern-kv-label">{row.label}</span>{#if row.label === 'Notes'}<span class="trip-modern-kv-value"><MarkdownText text={row.value} /></span>{:else}<span class="trip-modern-kv-value">{row.value}</span>{/if}</div>{/each}{:else}<p class="trip-modern-empty">No extra notes for this segment.</p>{/if}</div>{:else if segmentPanelTab === 'files'}<div class="trip-modern-detail-list"><TripDocumentsTable tripId={trip.id} documents={selectedSegmentDocuments} canEdit={isEditor} pageSize={5} showScope={false} compact={true} emptyMessage="No files attached to this segment." />{#if isEditor && selectedSegment.id}<form method="POST" action="?/uploadTripDocument" enctype="multipart/form-data" class="trip-modern-reminder-card mt-3" use:enhance={refreshAndResetTripAction}><input type="hidden" name="segmentId" value={selectedSegment.id} /><label class="label" for="segment-doc-file">Upload PDF or image</label><input id="segment-doc-file" type="file" name="file" accept="image/jpeg,image/png,image/webp,application/pdf" class="input text-sm" required /><input name="label" class="input text-sm" placeholder="Label (optional)" /><button class="btn btn-primary btn-sm"><Icon name="upload" class="h-4 w-4" />Upload file</button></form>{/if}</div>{:else}<div class="trip-modern-detail-list">{#if reminderFeedback}<p class="notice notice-success">{reminderFeedback}</p>{/if}{#if selectedSegmentReminders.length}<div class="trip-modern-list">{#each selectedSegmentReminders as r (r.id)}<div class="trip-modern-list-row"><div><strong>{reminderKindLabel(r.kind)}</strong><p class="trip-modern-panel-muted text-sm">{formatDateTime(r.fireAt)}</p></div><span class="badge badge-compact {r.status === 'pending' ? 'badge-green' : r.status === 'sending' ? 'badge-amber' : 'badge-slate'} capitalize">{r.status}</span></div>{/each}</div>{:else}<p class="trip-modern-empty">No reminders for this segment yet.</p>{/if}{#if isEditor && selectedSegment.id}<form method="POST" action="?/segmentReminder" class="trip-modern-reminder-card" use:enhance={keepReminderTabAfterSubmit}><input type="hidden" name="segmentId" value={selectedSegment.id} /><label class="label" for="selected-reminder-offset">Remind me before this segment</label><select id="selected-reminder-offset" name="offsetMinutes" class="input text-sm">{#each REMINDER_OFFSETS.filter((o) => o.minutes <= 1440) as offset}<option value={offset.minutes}>{offset.label}</option>{/each}</select><button class="btn btn-primary btn-sm"><Icon name="notification" class="h-4 w-4" />Save reminder</button></form>{/if}</div>{/if}
 
 						{#if isEditor && selectedSegment.id}<div class="trip-modern-selected-actions"><button type="button" class="btn btn-primary" onclick={() => { editingId = selectedSegment.id ?? null; focusedSegmentId = null; }}><Icon name="edit" class="h-4 w-4" />Edit</button><form method="POST" action="?/duplicateSegment" use:enhance={refreshTripAction}><input type="hidden" name="segmentId" value={selectedSegment.id} /><button class="btn btn-secondary"><Icon name="duplicate" class="h-4 w-4" />Duplicate</button></form>{#if selectedSegment.type === 'poi'}<form method="POST" action="?/saveSegmentToPlace" use:enhance={refreshTripAction}><input type="hidden" name="segmentId" value={selectedSegment.id} /><button class="btn btn-secondary"><Icon name="location" class="h-4 w-4" />Save to places</button></form>{/if}<button type="button" class="btn btn-danger" onclick={() => requestDeleteSegment(selectedSegment)}><Icon name="close" class="h-4 w-4" />Delete</button><button type="button" class="btn btn-secondary" onclick={() => (segmentPanelTab = 'reminders')}><Icon name="notification" class="h-4 w-4" />Add reminder</button></div>{/if}
 						{#if selectedSegment.createdAt || selectedSegment.updatedAt}<p class="trip-modern-selected-footer">{#if selectedSegment.createdAt}<span>Created by {selectedCreatorName()} on {formatCreatedDate(selectedSegment.createdAt)}</span>{/if}{#if selectedSegment.createdAt && selectedSegment.updatedAt}<span> · </span>{/if}{#if selectedSegment.updatedAt}<span>Updated {formatUpdatedDate(selectedSegment.updatedAt)}</span>{/if}</p>{/if}
@@ -928,7 +996,7 @@
 				</aside>
 			</div>
 		{:else if activeTab === 'prep'}
-			<section class="trip-modern-panel"><div class="trip-modern-panel-head"><h2 class="trip-modern-panel-title">Prep</h2><span class="badge badge-slate badge-compact">{prepItemCount} item{prepItemCount === 1 ? '' : 's'}</span></div>{#if data.checklist?.items?.length}<div class="trip-modern-list">{#each data.checklist.items as item (item.id)}<div class="trip-modern-list-row"><form method="POST" action="?/toggleChecklistItem" class="flex min-w-0 items-center gap-3"><input type="hidden" name="itemId" value={item.id} /><button class="check-toggle min-h-11" type="submit" aria-pressed={item.packed}><span class="check-marker {item.packed ? 'check-marker-active' : ''}" aria-hidden="true"><Icon name="check" class="h-3.5 w-3.5" /></span><span class="check-label {item.packed ? 'check-label-done' : ''}">{item.text}</span></button></form>{#if item.assignedToName}<span class="badge badge-slate badge-compact">{item.assignedToName}</span>{/if}</div>{/each}</div>{:else}<p class="trip-modern-empty">No prep items yet.</p>{/if}{#if isEditor}<form method="POST" action="?/addChecklistItem" class="trip-modern-form-inline"><input name="text" class="input flex-1 text-sm" placeholder="Add checklist item" aria-label="Checklist item" required /><select name="assignedToCompanionId" class="input w-auto text-sm" aria-label="Assigned to"><option value="">Unassigned</option>{#each data.companions ?? [] as c (c.id)}<option value={c.id}>{c.name}</option>{/each}</select><button class="btn btn-primary btn-sm">Add item</button></form>{/if}</section>
+			<section class="trip-modern-panel"><div class="trip-modern-panel-head"><h2 class="trip-modern-panel-title">Prep</h2><span class="badge badge-slate badge-compact">{prepItemCount} item{prepItemCount === 1 ? '' : 's'}</span></div>{#if checklistTotal > 0}<p class="text-sm">{checklistPacked} / {checklistTotal} packed</p><div class="progress-track"><div class="progress-fill" style="width: {Math.round((checklistPacked / checklistTotal) * 100)}%;"></div></div>{/if}{#if data.checklist?.items?.length}<div class="trip-modern-list">{#each data.checklist.items as item (item.id)}<div class="trip-modern-list-row"><form method="POST" action="?/toggleChecklistItem" class="flex min-w-0 items-center gap-3" use:enhance={refreshTripAction}><input type="hidden" name="itemId" value={item.id} /><button class="check-toggle min-h-11" type="submit" aria-pressed={item.packed}><span class="check-marker {item.packed ? 'check-marker-active' : ''}" aria-hidden="true"><Icon name="check" class="h-3.5 w-3.5" /></span><span class="check-label {item.packed ? 'check-label-done' : ''}">{item.text}</span></button></form>{#if item.assignedToName}<span class="badge badge-slate badge-compact">{item.assignedToName}</span>{/if}{#if isEditor}<form method="POST" action="?/deleteChecklistItem" use:enhance={refreshTripAction}><input type="hidden" name="itemId" value={item.id} /><button type="submit" class="icon-button icon-button-sm" aria-label={`Delete ${item.text}`} title="Delete item"><Icon name="close" class="h-3.5 w-3.5" /></button></form>{/if}</div>{/each}</div>{:else}<p class="trip-modern-empty">No prep items yet.</p>{/if}{#if isEditor && (data.checklist?.items?.length ?? 0) > 0}<div class="trip-modern-form-inline"><form method="POST" action="?/setAllChecklistItems" use:enhance={refreshTripAction}><input type="hidden" name="packed" value="true" /><button type="submit" class="btn btn-secondary btn-sm" disabled={checklistPacked === checklistTotal}>Pack all</button></form><form method="POST" action="?/setAllChecklistItems" use:enhance={refreshTripAction}><input type="hidden" name="packed" value="false" /><button type="submit" class="btn btn-secondary btn-sm" disabled={checklistPacked === 0}>Unpack all</button></form></div>{/if}{#if isEditor}<form method="POST" action="?/addChecklistItem" class="trip-modern-form-inline" use:enhance={refreshAndResetTripAction}><input name="text" class="input flex-1 text-sm" placeholder="Add checklist item" aria-label="Checklist item" required /><select name="assignedToCompanionId" class="input w-auto text-sm" aria-label="Assigned to"><option value="">Unassigned</option>{#each data.companions ?? [] as c (c.id)}<option value={c.id}>{c.name}</option>{/each}</select><button class="btn btn-primary btn-sm">Add item</button></form>{#if (data.packingTemplates?.length ?? 0) > 0}<form method="POST" action="?/applyChecklistTemplate" class="trip-modern-form-inline" use:enhance={refreshTripAction}><select name="templateId" aria-label="Packing template" class="input flex-1 text-sm" value={activePackingTemplateId} onchange={(e) => (selectedPackingTemplateId = e.currentTarget.value)}>{#each data.packingTemplates as tpl (tpl.id)}<option value={String(tpl.id)}>{tpl.name} ({tpl.items.length})</option>{/each}</select><button type="submit" class="btn btn-secondary btn-sm">Apply template</button></form><form method="POST" action="?/deleteChecklistTemplate" use:enhance={refreshTripAction}><input type="hidden" name="templateId" value={activePackingTemplateId} /><ConfirmButton type="submit" class="btn btn-danger btn-sm" aria-label={`Delete template ${selectedPackingTemplate?.name ?? ''}`} message={`Delete packing template “${selectedPackingTemplate?.name ?? 'this template'}”? This cannot be undone.`}>Delete template</ConfirmButton></form>{/if}<form method="POST" action="?/saveChecklistTemplate" class="trip-modern-form-inline" use:enhance={refreshAndResetTripAction}><input type="hidden" name="fromTripId" value={trip.id} /><input name="name" class="input flex-1 text-sm" placeholder="Save checklist as template…" aria-label="Template name" required /><button type="submit" class="btn btn-secondary btn-sm" disabled={!(data.checklist?.items?.length)}>Save as template</button></form>{/if}</section>
 			{#if isEditor && data.mailHoldCoverage}
 				<MailHoldsPanel holds={data.mailHolds ?? []} coverage={data.mailHoldCoverage} />
 			{/if}
@@ -945,7 +1013,7 @@
 								{#if budget.amount != null}
 									<p class="trip-modern-panel-muted text-sm">{formatCents(budget.remaining ?? 0, budget.currency)} remaining</p>
 								{:else if isEditor}
-									<form method="POST" action="?/setBudget" class="flex flex-wrap items-center gap-2">
+									<form method="POST" action="?/setBudget" class="flex flex-wrap items-center gap-2" use:enhance={refreshTripAction}>
 										<input type="hidden" name="category" value={budget.category} />
 										<input name="amount" type="number" min="0.01" step="0.01" inputmode="decimal" class="input input-compact w-28" placeholder="Amount" required />
 										<span class="badge badge-slate badge-compact font-mono">{budget.currency}</span>
@@ -961,20 +1029,20 @@
 						{#each data.expenses as e (e.id)}
 							<li class="trip-modern-list-row">
 								<div><strong>{e.description}</strong><p class="trip-modern-panel-muted text-sm capitalize">{e.category} · paid by {settlementName(e.paidBy)}</p>{#if e.attachments?.length}<div class="mt-1 flex flex-wrap gap-2">{#each e.attachments as a (a.id)}<a href="/trips/{trip.id}/expenses/{e.id}/attachments/{a.id}" target="_blank" class="link text-xs">{a.filename}</a>{/each}</div>{/if}</div>
-								<div class="flex items-center gap-2"><span class="font-mono">{e.currency} {(e.amount / 100).toFixed(2)}</span>{#if isEditor}<form method="POST" action="?/deleteExpense"><input type="hidden" name="expenseId" value={e.id} /><ConfirmButton type="submit" class="icon-button icon-button-sm" aria-label={`Delete expense ${e.description}`} message={`Delete expense ${e.description}? This cannot be undone.`}><Icon name="close" class="h-3.5 w-3.5" /></ConfirmButton></form>{/if}</div>
+								<div class="flex items-center gap-2"><span class="font-mono">{e.currency} {(e.amount / 100).toFixed(2)}</span>{#if isEditor}<form method="POST" action="?/deleteExpense" use:enhance={refreshTripAction}><input type="hidden" name="expenseId" value={e.id} /><ConfirmButton type="submit" class="icon-button icon-button-sm" aria-label={`Delete expense ${e.description}`} message={`Delete expense ${e.description}? This cannot be undone.`}><Icon name="close" class="h-3.5 w-3.5" /></ConfirmButton></form>{/if}</div>
 							</li>
 						{/each}
 					</ul>
 				{:else}<p class="trip-modern-empty mt-5">No expenses recorded yet.</p>{/if}
 				{#if isEditor}
-					<form method="POST" action="?/addExpense" class="trip-modern-form-grid mt-5 sm:grid-cols-2">
+					<form method="POST" action="?/addExpense" class="trip-modern-form-grid mt-5 sm:grid-cols-2" use:enhance={refreshAndResetTripAction}>
 						<input name="description" class="input text-sm" placeholder="Description" required />
 						<input name="amount" type="number" min="0.01" step="0.01" inputmode="decimal" class="input text-sm" placeholder="Amount" required />
 						<input name="currency" class="input text-sm" value={data.user?.defaultCurrency ?? baseCurrency} placeholder="USD" required />
 						<select name="category" class="input text-sm"><option value="lodging">Lodging</option><option value="transport">Transport</option><option value="food">Food</option><option value="activities">Activities</option><option value="other" selected>Other</option></select>
 						<button class="btn btn-primary btn-sm sm:col-span-2">Add expense</button>
 					</form>
-					{#if data.expenses?.length}<form method="POST" action="?/addAttachment" enctype="multipart/form-data" class="trip-modern-form-inline"><input type="hidden" name="expenseId" value={data.expenses[0].id} /><input type="file" name="file" accept="image/*,application/pdf" class="input text-sm" required /><button class="btn btn-primary btn-sm">Upload</button></form>{/if}
+					{#if data.expenses?.length}<form method="POST" action="?/addAttachment" enctype="multipart/form-data" class="trip-modern-form-inline" use:enhance={refreshAndResetTripAction}><input type="hidden" name="expenseId" value={data.expenses[0].id} /><input type="file" name="file" accept="image/*,application/pdf" class="input text-sm" required /><button class="btn btn-primary btn-sm">Upload</button></form>{/if}
 				{/if}
 			</section>
 		{:else if activeTab === 'people'}
@@ -996,7 +1064,7 @@
 					<p class="trip-modern-empty">No people yet.</p>
 				{/if}
 				{#if isEditor}
-					<form method="POST" action="?/addCompanion" class="trip-modern-person-form" use:enhance>
+					<form method="POST" action="?/addCompanion" class="trip-modern-person-form" use:enhance={addCompanionAction}>
 						{#if data.owner === true}
 							<div class="field"><Autocomplete name="selectedUserId" textName="name" id="companion-name" label="Name" value="" valueId={null} placeholder="Type a name or choose a user" required fetchSuggestions={fetchRoamarrUsers} onselect={(user) => (inviteEmail = user?.secondary ?? '')} /></div>
 						{:else}
@@ -1046,7 +1114,7 @@
 											</p>
 										{/if}
 									</div>
-									<form method="POST" action="?/shareItineraryWithContact">
+									<form method="POST" action="?/shareItineraryWithContact" use:enhance={refreshTripAction}>
 										<input type="hidden" name="contactId" value={contact.id} />
 										<button
 											type="submit"
@@ -1116,7 +1184,7 @@
 						{/each}
 					</div>
 				{:else if !data.journalEntries?.length}<p class="trip-modern-empty">No notes yet.</p>{/if}
-				{#if isEditor}<form method="POST" action="?/addJournalEntry" class="trip-modern-form-grid"><input name="title" class="input text-sm" placeholder="Title" required /><input name="entryDate" type="date" class="input text-sm" required /><textarea name="body" rows="3" class="input text-sm" placeholder="Write about your day..." required></textarea><p class="field-help">Markdown supported</p><button class="btn btn-primary btn-sm justify-self-end">Add journal entry</button></form><form method="POST" action="?/addComment" class="trip-modern-form-grid"><textarea name="body" rows="3" class="input text-sm" placeholder="Write a note…" required></textarea><p class="field-help">Markdown supported</p><button class="btn btn-primary btn-sm justify-self-end">Post note</button></form>{/if}
+				{#if isEditor}<form method="POST" action="?/addJournalEntry" class="trip-modern-form-grid" use:enhance={notesCreateAction}><input name="title" class="input text-sm" placeholder="Title" required /><input name="entryDate" type="date" class="input text-sm" required /><textarea name="body" rows="3" class="input text-sm" placeholder="Write about your day..." required></textarea><p class="field-help">Markdown supported</p><button class="btn btn-primary btn-sm justify-self-end">Add journal entry</button></form><form method="POST" action="?/addComment" class="trip-modern-form-grid" use:enhance={notesCreateAction}><textarea name="body" rows="3" class="input text-sm" placeholder="Write a note…" required></textarea><p class="field-help">Markdown supported</p><button class="btn btn-primary btn-sm justify-self-end">Post note</button></form>{/if}
 			</section>
 		{:else if activeTab === 'documents'}
 			<section class="trip-modern-panel">
@@ -1131,7 +1199,8 @@
 					emptyMessage="No files uploaded yet. Attach PDFs or images (QR codes, vouchers, booking confirmations)."
 				/>
 				{#if isEditor}
-					<form method="POST" action="?/uploadTripDocument" enctype="multipart/form-data" class="trip-modern-form-grid mt-4">
+					<form method="POST" action="?/uploadTripDocument" enctype="multipart/form-data" class="trip-modern-form-grid mt-4" use:enhance={refreshAndResetTripAction}>
+						<input type="hidden" name="redirectTo" value={`/trips/${trip.id}?tab=documents#documents`} />
 						<input name="label" class="input text-sm" placeholder="Label (optional)" />
 						<select name="segmentId" class="input text-sm">
 							<option value="">Whole trip</option>
@@ -1154,6 +1223,7 @@
 					removeAction="?/removeGalleryImage"
 					moveAction="?/moveGalleryImage"
 					captionAction="?/setGalleryCaption"
+					hiddenFields={{ redirectTo: `/trips/${trip.id}?tab=documents#documents` }}
 					emptyMessage="No photos yet. Upload trip photos below."
 				/>
 			</section>
@@ -1180,7 +1250,7 @@
 					<p class="trip-modern-empty">No external links yet.</p>
 				{/if}
 				{#if isEditor}
-					<form method="POST" action="?/addDocumentLink" class="trip-modern-form-grid">
+					<form method="POST" action="?/addDocumentLink" class="trip-modern-form-grid" use:enhance={refreshAndResetTripAction}>
 						<input name="label" class="input text-sm" placeholder="Label" required />
 						<input name="url" type="url" class="input text-sm" placeholder="https://…" required />
 						<input name="notes" class="input text-sm" placeholder="Notes (optional)" />

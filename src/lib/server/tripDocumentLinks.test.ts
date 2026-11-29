@@ -159,7 +159,7 @@ test('addDocumentLink action creates a link and redirects', async () => {
 	);
 	await expect(addDocumentLink(event)).rejects.toMatchObject({
 		status: 303,
-		location: `/trips/${t.id}`
+		location: `/trips/${t.id}?tab=documents#documents`
 	});
 
 	const rows = listDocumentLinks(t.id);
@@ -191,7 +191,7 @@ test('deleteDocumentLink action removes a link and redirects', async () => {
 	const event = makeFormEvent(u, { id: String(t.id) }, { linkId: String(link.id) });
 	await expect(deleteDocumentLink(event)).rejects.toMatchObject({
 		status: 303,
-		location: `/trips/${t.id}`
+		location: `/trips/${t.id}?tab=documents#documents`
 	});
 
 	expect(

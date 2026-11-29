@@ -12,9 +12,10 @@ const fetchMock = vi.hoisted(() => vi.fn());
 vi.stubGlobal('fetch', fetchMock);
 
 import { buildTripDetail } from './tripDetail';
+import { saveTemplate } from './packingTemplates';
 import { weatherCache } from './db/mongrelSchema';
 import { checkRateLimit, resetRateLimit } from './rateLimit';
-import { makeUser, makeTrip } from '../../../tests/helpers';
+import { makeUser, makeTrip, makeShare } from '../../../tests/helpers';
 
 describe('buildTripDetail', () => {
 	beforeEach(() => {
@@ -74,5 +75,53 @@ describe('buildTripDetail', () => {
 		expect(detail.trip.id).toBe(t.id);
 		expect(detail.weather).toBeNull();
 		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	test('loads the current editor packing templates and hides them from read-only viewers', async () => {
+		const owner = makeUser(ctx.kit);
+		const editor = makeUser(ctx.kit);
+		const reader = makeUser(ctx.kit);
+		const trip = makeTrip(ctx.kit, owner.id, { name: 'Shared' });
+		makeShare(ctx.kit, { tripId: trip.id, sharedWithUserId: editor.id, permission: 'edit' });
+		makeShare(ctx.kit, { tripId: trip.id, sharedWithUserId: reader.id, permission: 'read' });
+		saveTemplate(owner.id, 'Owner kit', [{ label: 'Owner sock' }]);
+		saveTemplate(editor.id, 'Editor kit', [{ label: 'Editor sock' }]);
+
+		const editorDetail = await buildTripDetail(editor, trip.id, new URL(`http://example.com/trips/${trip.id}`));
+		expect(editorDetail.packingTemplates.map((template) => template.name)).toEqual(['Editor kit']);
+
+		const readerDetail = await buildTripDetail(
+			reader,
+			trip.id,
+			new URL(`http://example.com/trips/${trip.id}?tab=prep`)
+		);
+		expect(readerDetail.packingTemplates).toEqual([]);
+		expect(readerDetail.initialTab).toBe('itinerary');
+	});
+
+	test('returns a visible tab from the query and falls back to itinerary', async () => {
+		const owner = makeUser(ctx.kit);
+		const reader = makeUser(ctx.kit);
+		const trip = makeTrip(ctx.kit, owner.id, { name: 'Tabs' });
+		makeShare(ctx.kit, { tripId: trip.id, sharedWithUserId: reader.id, permission: 'read' });
+
+		for (const tab of ['prep', 'money', 'people', 'notes', 'documents'] as const) {
+			const detail = await buildTripDetail(
+				owner,
+				trip.id,
+				new URL(`http://example.com/trips/${trip.id}?tab=${tab}`)
+			);
+			expect(detail.initialTab).toBe(tab);
+		}
+
+		const unknown = await buildTripDetail(owner, trip.id, new URL(`http://example.com/trips/${trip.id}?tab=nope`));
+		expect(unknown.initialTab).toBe('itinerary');
+
+		const hidden = await buildTripDetail(
+			reader,
+			trip.id,
+			new URL(`http://example.com/trips/${trip.id}?tab=documents`)
+		);
+		expect(hidden.initialTab).toBe('itinerary');
 	});
 });

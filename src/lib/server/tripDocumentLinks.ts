@@ -107,7 +107,7 @@ export async function addDocumentLink(event: RequestEvent) {
 		return fail(400, { error: validated.message, errors: validated.errors });
 	}
 	createDocumentLink(user.id, tripId, validated);
-	throw redirect(303, `/trips/${tripId}`);
+	throw redirect(303, `/trips/${tripId}?tab=documents#documents`);
 }
 
 export async function deleteDocumentLink(event: RequestEvent) {
@@ -116,5 +116,5 @@ export async function deleteDocumentLink(event: RequestEvent) {
 	if (!linkIdResult.ok) return fail(400, { error: linkIdResult.error });
 
 	removeDocumentLink(user.id, tripId, linkIdResult.value);
-	throw redirect(303, `/trips/${tripId}`);
+	throw redirect(303, `/trips/${tripId}?tab=documents#documents`);
 }

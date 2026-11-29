@@ -25,7 +25,7 @@ import {
 } from '$lib/server/gallery';
 import { createPoll, votePoll, deletePoll } from '$lib/server/tripPolls';
 import { setBudgetAction, deleteBudgetAction } from '$lib/server/tripBudgets';
-import { saveChecklistTemplate, applyChecklistTemplate } from '$lib/server/packingTemplates';
+import { saveChecklistTemplate, applyChecklistTemplate, deleteChecklistTemplate } from '$lib/server/packingTemplates';
 import {
 	addHomeTaskAction,
 	toggleHomeTaskAction,
@@ -124,6 +124,7 @@ export const actions: Actions = {
 	deletePoll,
 	saveChecklistTemplate,
 	applyChecklistTemplate,
+	deleteChecklistTemplate,
 	setBudget: setBudgetAction,
 	deleteBudget: deleteBudgetAction,
 	shareItineraryWithContact: shareItineraryWithContactAction,

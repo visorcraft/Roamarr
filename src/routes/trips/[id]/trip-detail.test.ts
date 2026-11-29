@@ -207,7 +207,7 @@ test('addComment action creates a comment on the trip', async () => {
 	});
 	await expect(actions.addComment({ ...event(u, t.id), request })).rejects.toMatchObject({
 		status: 303,
-		location: `/trips/${t.id}`
+		location: `/trips/${t.id}?tab=notes#notes`
 	});
 
 	const rows = kit.selectFrom(tripComments).where(eq(tripComments.trip_id, BigInt(t.id))).executeSync();
@@ -226,7 +226,7 @@ test('deleteComment action removes the users own comment', async () => {
 	});
 	await expect(actions.deleteComment({ ...event(u, t.id), request })).rejects.toMatchObject({
 		status: 303,
-		location: `/trips/${t.id}`
+		location: `/trips/${t.id}?tab=notes#notes`
 	});
 
 	expect(kit.selectFrom(tripComments).where(eq(tripComments.id, BigInt(c.id))).executeSync()[0]).toBeUndefined();
@@ -242,9 +242,33 @@ test('updateComment action saves the users edited note', async () => {
 	});
 	await expect(actions.updateComment({ ...event(u, t.id), request })).rejects.toMatchObject({
 		status: 303,
-		location: `/trips/${t.id}`
+		location: `/trips/${t.id}?tab=notes#notes`
 	});
 	expect(kit.selectFrom(tripComments).where(eq(tripComments.id, BigInt(c.id))).executeSync()[0]?.body).toBe('After');
+});
+
+test('addComment and updateComment return inline failures for a blank body', async () => {
+	const u = makeUser(kit, { email: 'blank-note@x.c', passwordHash: 'x', displayName: 'U' });
+	const t = makeTrip(kit, u.id, { name: 'T' });
+	const existing = addComment(u.id, t.id, 'Keep me');
+
+	const blank = new FormData();
+	blank.set('body', '   ');
+	const created = await actions.addComment(formEvent(u, t.id, blank));
+	expect(created).toMatchObject({
+		status: 400,
+		data: { error: 'Comment is required', errors: { body: 'Comment is required' } }
+	});
+
+	const form = new FormData();
+	form.set('commentId', String(existing.id));
+	form.set('body', '  ');
+	const updated = await actions.updateComment(formEvent(u, t.id, form));
+	expect(updated).toMatchObject({
+		status: 400,
+		data: { error: 'Comment is required', errors: { body: 'Comment is required' } }
+	});
+	expect(kit.selectFrom(tripComments).where(eq(tripComments.id, BigInt(existing.id))).executeSync()[0]?.body).toBe('Keep me');
 });
 
 test.each(['revoked collaborator', 'different trip'])('comment actions return 404 for a %s', async (scenario) => {
@@ -276,7 +300,7 @@ test('deleteComment action allows and audits owner moderation', async () => {
 
 	await expect(actions.deleteComment(formEvent(owner, trip.id, form))).rejects.toMatchObject({
 		status: 303,
-		location: `/trips/${trip.id}`
+		location: `/trips/${trip.id}?tab=notes#notes`
 	});
 	expect(tripsRepo.getCommentById(comment.id)).toBeNull();
 	expect(listAuditLogs({ userId: owner.id, action: 'trip_comment_moderate_delete' }).logs).toMatchObject([
@@ -617,7 +641,7 @@ test('addAttachment action uploads a receipt and redirects', async () => {
 	f.set('file', new File([Buffer.concat([pngMagic, Buffer.from('hello')])], 'receipt.png', { type: 'image/png' }));
 	await expect(actions.addAttachment(formEvent(u, t.id, f))).rejects.toMatchObject({
 		status: 303,
-		location: `/trips/${t.id}`
+		location: `/trips/${t.id}?tab=money#money`
 	});
 
 	expect(kit.selectFrom(tripExpenseAttachments).where(eq(tripExpenseAttachments.expense_id, BigInt(e.id))).executeSync()).toHaveLength(1);

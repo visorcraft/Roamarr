@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { applyAction, enhance, type SubmitFunction } from '$app/forms';
+	import { invalidateAll } from '$app/navigation';
 	import { m } from '$lib/paraglide/messages';
 	import Icon from '$lib/components/Icon.svelte';
 	import ConfirmButton from '$lib/components/ConfirmButton.svelte';
@@ -33,6 +35,8 @@
 	} = $props();
 
 	let lightboxIndex = $state<number | null>(null);
+	let uploading = $state(false);
+	let swipeStart: { x: number; y: number } | null = null;
 	const lightboxImage = $derived(lightboxIndex != null ? images[lightboxIndex] : null);
 	let rootEl = $state<HTMLElement | null>(null);
 	let lightboxEl = $state<HTMLElement | null>(null);
@@ -56,6 +60,50 @@
 		if (lightboxIndex == null || images.length === 0) return;
 		lightboxIndex = (lightboxIndex + delta + images.length) % images.length;
 	}
+
+	function onLightboxTouchStart(event: TouchEvent) {
+		const touch = event.touches.length === 1 ? event.touches[0] : null;
+		swipeStart = touch ? { x: touch.clientX, y: touch.clientY } : null;
+	}
+
+	function onLightboxTouchEnd(event: TouchEvent) {
+		const start = swipeStart;
+		swipeStart = null;
+		if (!start || images.length <= 1) return;
+		const touch = event.changedTouches[0];
+		if (!touch) return;
+		const dx = touch.clientX - start.x;
+		const dy = touch.clientY - start.y;
+		if (Math.abs(dx) >= 40 && Math.abs(dx) > Math.abs(dy)) stepLightbox(dx < 0 ? 1 : -1);
+	}
+
+	const galleryMutation: SubmitFunction = () => {
+		return async ({ result }) => {
+			if (result.type === 'redirect' || result.type === 'success') {
+				await applyAction({ type: 'success', status: 200, location: '' });
+				await invalidateAll();
+				return;
+			}
+			await applyAction(result);
+		};
+	};
+
+	const galleryUpload: SubmitFunction = () => {
+		uploading = true;
+		return async ({ result, formElement }) => {
+			try {
+				if (result.type === 'redirect' || result.type === 'success') {
+					formElement.reset();
+					await applyAction({ type: 'success', status: 200, location: '' });
+					await invalidateAll();
+				} else {
+					await applyAction(result);
+				}
+			} finally {
+				uploading = false;
+			}
+		};
+	};
 
 	function onLightboxKeydown(event: KeyboardEvent) {
 		if (lightboxIndex == null) return;
@@ -81,6 +129,15 @@
 	$effect(() => {
 		lightboxEl?.focus();
 	});
+
+	$effect(() => {
+		if (typeof document === 'undefined' || lightboxImage == null) return;
+		const prevOverflow = document.body.style.overflow;
+		document.body.style.overflow = 'hidden';
+		return () => {
+			document.body.style.overflow = prevOverflow;
+		};
+	});
 </script>
 
 <svelte:window onkeydown={onLightboxKeydown} />
@@ -105,7 +162,7 @@
 					{#if canEdit}
 						<div class="gallery-controls">
 							{#if moveAction}
-								<form method="POST" action={moveAction}>
+								<form method="POST" action={moveAction} use:enhance={galleryMutation}>
 									{#each Object.entries(hiddenFields) as [name, value] (name)}
 										<input type="hidden" {name} {value} />
 									{/each}
@@ -121,7 +178,7 @@
 										<Icon name="back" class="h-3.5 w-3.5" />
 									</button>
 								</form>
-								<form method="POST" action={moveAction}>
+								<form method="POST" action={moveAction} use:enhance={galleryMutation}>
 									{#each Object.entries(hiddenFields) as [name, value] (name)}
 										<input type="hidden" {name} {value} />
 									{/each}
@@ -139,7 +196,7 @@
 								</form>
 							{/if}
 							{#if removeAction}
-								<form method="POST" action={removeAction}>
+								<form method="POST" action={removeAction} use:enhance={galleryMutation}>
 									{#each Object.entries(hiddenFields) as [name, value] (name)}
 										<input type="hidden" {name} {value} />
 									{/each}
@@ -148,7 +205,7 @@
 										class="btn btn-ghost btn-sm"
 										title={m.gallery_delete_photo()}
 										message={m.gallery_delete_photo_confirm({ name: image.caption || image.filename })}
-										confirmLabel="Delete"
+										confirmLabel={m.gallery_delete_photo()}
 									>
 										<Icon name="close" class="h-3.5 w-3.5" />
 									</ConfirmButton>
@@ -156,7 +213,7 @@
 							{/if}
 						</div>
 						{#if captionAction}
-							<form method="POST" action={captionAction} class="gallery-caption-form">
+							<form method="POST" action={captionAction} class="gallery-caption-form" use:enhance={galleryMutation}>
 								{#each Object.entries(hiddenFields) as [name, value] (name)}
 									<input type="hidden" {name} {value} />
 								{/each}
@@ -182,11 +239,11 @@
 	{/if}
 
 	{#if canEdit && uploadAction}
-		<form method="POST" action={uploadAction} enctype="multipart/form-data" class="mt-3">
+		<form method="POST" action={uploadAction} enctype="multipart/form-data" class="mt-3" use:enhance={galleryUpload}>
 			{#each Object.entries(hiddenFields) as [name, value] (name)}
 				<input type="hidden" {name} {value} />
 			{/each}
-			<label class="btn btn-secondary btn-sm cursor-pointer">
+			<label class="btn btn-secondary btn-sm {uploading ? 'cursor-wait opacity-60 pointer-events-none' : 'cursor-pointer'}" aria-busy={uploading}>
 				<Icon name="upload" class="h-4 w-4" />{m.gallery_add_photos()}
 				<input
 					type="file"
@@ -194,7 +251,11 @@
 					accept="image/jpeg,image/png,image/webp"
 					multiple
 					class="sr-only"
-					onchange={(e) => e.currentTarget.form?.requestSubmit()}
+					disabled={uploading}
+					onchange={(e) => {
+						const input = e.currentTarget;
+						if (input.files?.length && !uploading) input.form?.requestSubmit();
+					}}
 				/>
 			</label>
 			<p class="field-help mt-1">{m.gallery_upload_help()}</p>
@@ -210,6 +271,8 @@
 		tabindex="-1"
 		bind:this={lightboxEl}
 		aria-label={lightboxImage.caption || lightboxImage.filename}
+		ontouchstart={onLightboxTouchStart}
+		ontouchend={onLightboxTouchEnd}
 	>
 		<button type="button" class="gallery-lightbox-backdrop" tabindex="-1" onclick={closeLightbox} aria-label={m.gallery_close_viewer()}></button>
 		<figure class="gallery-lightbox-figure">
@@ -239,6 +302,7 @@
 		<button type="button" class="gallery-lightbox-close" onclick={closeLightbox} aria-label={m.gallery_close_viewer()}>
 			<Icon name="close" class="h-6 w-6" />
 		</button>
+		<p class="gallery-lightbox-counter" aria-hidden="true">{(lightboxIndex ?? 0) + 1} / {images.length}</p>
 		<p class="sr-only" role="status" aria-live="polite">{lightboxImage.caption || lightboxImage.filename}</p>
 	</div>
 {/if}
@@ -351,15 +415,43 @@
 		width: 2.5rem;
 		height: 2.5rem;
 		border-radius: 9999px;
-		border: none;
+		border: 1px solid rgb(255 255 255 / 0.35);
 		background: rgb(0 0 0 / 0.55);
 		color: #fff;
 		cursor: pointer;
 	}
 
-	.gallery-lightbox-nav:hover,
+	.gallery-lightbox-nav:disabled {
+		opacity: 0.35;
+		cursor: default;
+		pointer-events: none;
+	}
+
+	.gallery-lightbox-nav:not(:disabled):hover,
 	.gallery-lightbox-close:hover {
 		background: rgb(0 0 0 / 0.8);
+	}
+
+	.gallery-lightbox-counter {
+		position: absolute;
+		z-index: 2;
+		top: 1rem;
+		left: 1rem;
+		margin: 0;
+		padding: 0.25rem 0.65rem;
+		border-radius: 9999px;
+		border: 1px solid rgb(255 255 255 / 0.35);
+		background: rgb(0 0 0 / 0.55);
+		color: #fff;
+		font-size: 0.875rem;
+	}
+
+	@media (forced-colors: active) {
+		.gallery-lightbox-nav,
+		.gallery-lightbox-close,
+		.gallery-lightbox-counter {
+			border: 1px solid ButtonText;
+		}
 	}
 
 	.gallery-lightbox-prev {

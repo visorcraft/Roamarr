@@ -46,7 +46,7 @@ export function mailHoldCoverageForTrip(
 	return coverMailHolds(startDate, endDate, holds);
 }
 
-export function parseMailHold(input: MailHoldInput, base?: MailHold): {
+type ParsedMailHold = {
 	carrier: string;
 	startDate: string;
 	endDate: string;
@@ -54,7 +54,12 @@ export function parseMailHold(input: MailHoldInput, base?: MailHold): {
 	addressLabel: string | null;
 	notes: string | null;
 	status: MailHold['status'];
-} {
+};
+
+function validateMailHold(
+	input: MailHoldInput,
+	base?: MailHold
+): { ok: true; value: ParsedMailHold } | { ok: false; error: string; errors: Record<string, string> } {
 	const v = new Validator();
 	const carrierRaw = input.carrier === undefined ? base?.carrier ?? 'USPS' : input.carrier;
 	const carrier = v.requiredString(carrierRaw && String(carrierRaw).trim() ? carrierRaw : 'USPS', 'carrier', { max: 40 }) ?? 'USPS';
@@ -74,16 +79,27 @@ export function parseMailHold(input: MailHoldInput, base?: MailHold): {
 	const statusRaw = input.status === undefined || input.status === '' ? base?.status ?? 'requested' : input.status;
 	const status = v.enumValue(statusRaw, MAIL_HOLD_STATUSES, 'status') ?? base?.status ?? 'requested';
 	if (startDate && endDate && endDate < startDate) v.errors.endDate = 'endDate must be on or after startDate';
-	if (!v.ok()) throw error(400, Object.values(v.errors)[0] ?? v.failMessage());
+	if (!v.ok()) {
+		return { ok: false, error: Object.values(v.errors)[0] ?? v.failMessage(), errors: { ...v.errors } };
+	}
 	return {
-		carrier,
-		startDate: startDate!,
-		endDate: endDate!,
-		confirmationNumber: confirmationNumber ?? null,
-		addressLabel: addressLabel ?? null,
-		notes: notes ?? null,
-		status
+		ok: true,
+		value: {
+			carrier,
+			startDate: startDate!,
+			endDate: endDate!,
+			confirmationNumber: confirmationNumber ?? null,
+			addressLabel: addressLabel ?? null,
+			notes: notes ?? null,
+			status
+		}
 	};
+}
+
+export function parseMailHold(input: MailHoldInput, base?: MailHold): ParsedMailHold {
+	const validated = validateMailHold(input, base);
+	if (!validated.ok) throw error(400, validated.error);
+	return validated.value;
 }
 
 function syncReminder(hold: MailHold) {
@@ -164,33 +180,43 @@ function flashWarning(event: RequestEvent, warning: string | null) {
 
 export async function addMailHoldAction(event: RequestEvent) {
 	const { user, tripId, formData } = await withTripAction(event);
+	requireEditableTrip(user.id, tripId);
+	const validated = validateMailHold(inputFromForm(formData));
+	if (!validated.ok) return fail(400, { error: validated.error, errors: validated.errors });
 	const result = addMailHold(user.id, tripId, inputFromForm(formData));
 	flashWarning(event, result.warning);
-	throw redirect(303, `/trips/${tripId}#prep`);
+	throw redirect(303, `/trips/${tripId}?tab=prep#prep`);
 }
 
 export async function updateMailHoldAction(event: RequestEvent) {
 	const { user, tripId, formData } = await withTripAction(event);
+	requireEditableTrip(user.id, tripId);
 	const holdIdResult = positiveIdFromForm(formData.get('holdId'), 'holdId');
 	if (!holdIdResult.ok) return fail(400, { error: holdIdResult.error });
+	const existing = getMailHoldById(holdIdResult.value);
+	if (!existing || existing.tripId !== tripId) throw error(404, 'Mail hold not found');
+	const validated = validateMailHold(inputFromForm(formData), existing);
+	if (!validated.ok) return fail(400, { error: validated.error, errors: validated.errors });
 	const result = updateMailHold(user.id, tripId, holdIdResult.value, inputFromForm(formData));
 	flashWarning(event, result.warning);
-	throw redirect(303, `/trips/${tripId}#prep`);
+	throw redirect(303, `/trips/${tripId}?tab=prep#prep`);
 }
 
 export async function deleteMailHoldAction(event: RequestEvent) {
 	const { user, tripId, formData } = await withTripAction(event);
+	requireEditableTrip(user.id, tripId);
 	const holdIdResult = positiveIdFromForm(formData.get('holdId'), 'holdId');
 	if (!holdIdResult.ok) return fail(400, { error: holdIdResult.error });
 	deleteMailHold(user.id, tripId, holdIdResult.value);
-	throw redirect(303, `/trips/${tripId}#prep`);
+	throw redirect(303, `/trips/${tripId}?tab=prep#prep`);
 }
 
 export async function addNextMailHoldAction(event: RequestEvent) {
 	const { user, tripId, formData } = await withTripAction(event);
+	requireEditableTrip(user.id, tripId);
 	const holdIdResult = positiveIdFromForm(formData.get('holdId'), 'holdId');
 	if (!holdIdResult.ok) return fail(400, { error: holdIdResult.error });
 	const result = addNextMailHold(user.id, tripId, holdIdResult.value);
 	flashWarning(event, result.warning);
-	throw redirect(303, `/trips/${tripId}#prep`);
+	throw redirect(303, `/trips/${tripId}?tab=prep#prep`);
 }

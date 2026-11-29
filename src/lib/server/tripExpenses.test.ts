@@ -76,7 +76,7 @@ test('addExpense action stores category', async () => {
 				splitAmong: []
 			})
 		)
-	).rejects.toMatchObject({ status: 303, location: `/trips/${t.id}` });
+	).rejects.toMatchObject({ status: 303, location: `/trips/${t.id}?tab=money#money` });
 
 	const rows = kit.selectFrom(tripExpenses).where(eq(tripExpenses.trip_id, BigInt(t.id))).executeSync();
 	expect(rows).toHaveLength(1);
@@ -222,7 +222,7 @@ test('addExpense action creates an expense and redirects', async () => {
 				splitAmong: [String(a.id)]
 			})
 		)
-	).rejects.toMatchObject({ status: 303, location: `/trips/${t.id}` });
+	).rejects.toMatchObject({ status: 303, location: `/trips/${t.id}?tab=money#money` });
 
 	const rows = kit.selectFrom(tripExpenses).where(eq(tripExpenses.trip_id, BigInt(t.id))).executeSync();
 	expect(rows).toHaveLength(1);
@@ -247,7 +247,7 @@ test('deleteExpense action removes an expense and redirects', async () => {
 
 	await expect(deleteExpense(event(u, t.id, { expenseId: String(e.id) }))).rejects.toMatchObject({
 		status: 303,
-		location: `/trips/${t.id}`
+		location: `/trips/${t.id}?tab=money#money`
 	});
 	expect(kit.selectFrom(tripExpenses).where(eq(tripExpenses.id, BigInt(e.id))).executeSync()[0]).toBeUndefined();
 });
@@ -365,7 +365,7 @@ test('addExpense action accepts owner split participant and redirects', async ()
 				splitAmong: ['owner', String(a.id)]
 			})
 		)
-	).rejects.toMatchObject({ status: 303, location: `/trips/${t.id}` });
+	).rejects.toMatchObject({ status: 303, location: `/trips/${t.id}?tab=money#money` });
 
 	const rows = kit.selectFrom(tripExpenses).where(eq(tripExpenses.trip_id, BigInt(t.id))).executeSync();
 	expect(rows).toHaveLength(1);
@@ -452,7 +452,7 @@ test('addExpense action accepts an exchange rate and stores base amount', async 
 				exchangeRate: '1.27'
 			})
 		)
-	).rejects.toMatchObject({ status: 303, location: `/trips/${t.id}` });
+	).rejects.toMatchObject({ status: 303, location: `/trips/${t.id}?tab=money#money` });
 
 	const row = kit.selectFrom(tripExpenses).where(eq(tripExpenses.trip_id, BigInt(t.id))).executeSync()[0]!;
 	expect(row.currency).toBe('GBP');

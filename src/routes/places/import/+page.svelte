@@ -21,6 +21,8 @@
 	const preview = $derived((form?.preview ?? null) as PreviewRow[] | null);
 	let skipDuplicates = $state(true);
 	let included = $state<Set<number>>(new Set());
+	let rowsInput = $state<HTMLInputElement>();
+	const allIncluded = $derived(!!preview?.length && included.size === preview.length);
 
 	$effect(() => {
 		if (preview) {
@@ -42,13 +44,9 @@
 		// The effect above re-derives `included` from the new flag.
 	}
 
-	const selectedRows = $derived(
-		preview ? preview.filter((r) => included.has(r.index)) : []
-	);
-
 	function rowsJson(): string {
 		return JSON.stringify(
-			selectedRows.map((r) => ({
+			(preview ?? []).filter((r) => included.has(r.index)).map((r) => ({
 				name: r.name,
 				lat: r.lat,
 				lng: r.lng,
@@ -58,6 +56,10 @@
 				categoryGuess: r.categoryGuess ?? null
 			}))
 		);
+	}
+
+	function submitRows() {
+		if (rowsInput) rowsInput.value = rowsJson();
 	}
 
 	const duplicateCount = $derived(preview ? preview.filter((r) => r.duplicate).length : 0);
@@ -139,7 +141,19 @@
 			<table class="table">
 				<thead>
 					<tr>
-						<th>Include</th>
+						<th>
+							<input
+								type="checkbox"
+								aria-label="Select all places"
+								checked={allIncluded}
+								indeterminate={included.size > 0 && !allIncluded}
+								disabled={preview.length === 0}
+								onchange={(event) => {
+									included = new Set(event.currentTarget.checked ? preview.map((row) => row.index) : []);
+								}}
+							/>
+							Include
+						</th>
 						<th>Name</th>
 						<th>Coordinates</th>
 						<th>Notes</th>
@@ -172,7 +186,8 @@
 							</td>
 							<td class="text-sm">
 								{#if row.duplicate}
-									<span class="badge badge-compact badge-amber" title={row.duplicateReason ?? ''}>Duplicate</span>
+									<span class="badge badge-compact badge-amber">Duplicate</span>
+									{#if row.duplicateReason}<span class="block opacity-75">{row.duplicateReason}</span>{/if}
 								{/if}
 								{#each row.warnings as w}
 									<span class="block opacity-75">{w}</span>
@@ -184,8 +199,8 @@
 			</table>
 		</div>
 
-		<form method="POST" action="?/confirm" class="mt-4 flex flex-wrap items-end gap-3">
-			<input type="hidden" name="rows" value={rowsJson()} />
+		<form method="POST" action="?/confirm" onsubmit={submitRows} class="mt-4 flex flex-wrap items-end gap-3">
+			<input type="hidden" name="rows" bind:this={rowsInput} value="" />
 			<input type="hidden" name="skipDuplicates" value={skipDuplicates ? 'true' : 'false'} />
 			<div class="field">
 				<label class="label" for="categoryId">Assign category</label>
@@ -204,8 +219,8 @@
 				/>
 				Skip duplicates
 			</label>
-			<button type="submit" class="btn btn-primary" disabled={selectedRows.length === 0}>
-				Import {selectedRows.length} place{selectedRows.length === 1 ? '' : 's'}
+			<button type="submit" class="btn btn-primary" disabled={included.size === 0}>
+				Import {included.size} place{included.size === 1 ? '' : 's'}
 			</button>
 			<a href="/places/import" class="btn btn-ghost">Start over</a>
 		</form>

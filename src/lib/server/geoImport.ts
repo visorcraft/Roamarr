@@ -20,6 +20,10 @@ export const GEO_IMPORT_MAX_ROWS = 10_000;
 const KMZ_MAX_ENTRIES = 100;
 /** Coords within this distance of an existing place count as duplicates. */
 const DUPLICATE_RADIUS_M = 50;
+const EARTH_RADIUS_M = 6_371_000;
+const RAD = Math.PI / 180;
+const GRID_DEG = 0.001;
+const LNG_CELLS = 360_000;
 
 export interface GeoImportCandidate {
 	name: string;
@@ -222,18 +226,36 @@ function parseTakeoutCsv(text: string): GeoImportParseResult {
 // KML (minimal tag scanner — no XML dependency on the server)
 // ============================================================================
 
+const XML_ENTITIES: Record<string, string> = {
+	lt: '<',
+	gt: '>',
+	quot: '"',
+	apos: "'",
+	amp: '&'
+};
+
 function decodeXmlEntities(s: string): string {
-	return s
-		.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
-		.replace(/&lt;/g, '<')
-		.replace(/&gt;/g, '>')
-		.replace(/&quot;/g, '"')
-		.replace(/&#39;|&apos;/g, "'")
-		.replace(/&amp;/g, '&');
+	return s.replace(
+		/<!\[CDATA\[([\s\S]*?)\]\]>|&(lt|gt|quot|apos|amp|#\d+|#x[\da-fA-F]+);/g,
+		(match, literal: string | undefined, entity: string | undefined) => {
+			if (literal !== undefined) return literal;
+			if (!entity?.startsWith('#')) return XML_ENTITIES[entity!]!;
+			const code = Number(entity.replace(/^#x/, '0x').replace(/^#/, ''));
+			const valid =
+				code === 9 || code === 10 || code === 13 ||
+				(code >= 0x20 && code <= 0xd7ff) ||
+				(code >= 0xe000 && code <= 0xfffd) ||
+				(code >= 0x10000 && code <= 0x10ffff);
+			return valid ? String.fromCodePoint(code) : match;
+		}
+	);
 }
 
 function tagText(block: string, tag: string): string | null {
-	const re = new RegExp(`<(?:\\w+:)?${tag}[^>]*>([\\s\\S]*?)</(?:\\w+:)?${tag}>`, 'i');
+	const re = new RegExp(
+		`<(?:\\w+:)?${tag}(?:\\s[^>]*)?>((?:<!\\[CDATA\\[[\\s\\S]*?\\]\\]>|[^<]|<(?!!\\[CDATA\\[|/(?:\\w+:)?${tag}\\s*>))*)</(?:\\w+:)?${tag}\\s*>`,
+		'i'
+	);
 	const m = block.match(re);
 	if (!m) return null;
 	const text = decodeXmlEntities(m[1]!).trim();
@@ -241,13 +263,45 @@ function tagText(block: string, tag: string): string | null {
 }
 
 function parseKml(text: string): GeoImportCandidate[] {
-	const candidates: GeoImportCandidate[] = [];
-	const placemarkRe = /<(?:\w+:)?Placemark\b[^>]*>([\s\S]*?)<\/(?:\w+:)?Placemark>/gi;
-	let pm: RegExpExecArray | null;
-	while ((pm = placemarkRe.exec(text))) {
-		const block = pm[1]!;
-		const name = tagText(block, 'name');
-		if (!name) continue;
+	type Folder = { depth: number; name: string | null; parent: Folder | undefined };
+	const folders: Folder[] = [];
+	const folderStack: Folder[] = [];
+	const candidates: { candidate: GeoImportCandidate; folder: Folder | undefined }[] = [];
+	const tags = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<(\/?)(?:\w+:)?([\w.-]+)(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>/g;
+	let depth = 0;
+	let placemarkStart: number | undefined;
+	let folderNameStart: number | undefined;
+	for (const token of text.matchAll(tags)) {
+		const [markup, closing, tag] = token;
+		if (!tag || markup.endsWith('/>')) continue;
+		const name = tag.toLowerCase();
+		const end = token.index + markup.length;
+		if (closing) depth--;
+		else depth++;
+
+		if (placemarkStart === undefined) {
+			const folder = folderStack.at(-1);
+			if (name === 'folder') {
+				if (closing) folderStack.pop();
+				else {
+					const next = { depth, name: null, parent: folder };
+					folders.push(next);
+					folderStack.push(next);
+				}
+			} else if (name === 'name' && folder) {
+				if (!closing && depth === folder.depth + 1) folderNameStart = end;
+				if (closing && depth === folder.depth && folderNameStart !== undefined) {
+					folder.name ??= decodeXmlEntities(text.slice(folderNameStart, token.index)).trim() || null;
+					folderNameStart = undefined;
+				}
+			} else if (name === 'placemark' && !closing) placemarkStart = end;
+			continue;
+		}
+		if (name !== 'placemark' || !closing) continue;
+		const block = text.slice(placemarkStart, token.index);
+		placemarkStart = undefined;
+		const placeName = tagText(block, 'name');
+		if (!placeName) continue;
 		const description = tagText(block, 'description');
 		const address = tagText(block, 'address');
 		const coordText = tagText(block, 'coordinates');
@@ -264,9 +318,13 @@ function parseKml(text: string): GeoImportCandidate[] {
 				lng = plng;
 			}
 		}
-		candidates.push({ name, lat, lng, address, description, sourceUrl: null });
+		candidates.push({
+			candidate: { name: placeName, lat, lng, address, description, sourceUrl: null },
+			folder: folderStack.at(-1)
+		});
 	}
-	return candidates;
+	for (const folder of folders) folder.name ??= folder.parent?.name ?? null;
+	return candidates.map(({ candidate, folder }) => ({ ...candidate, categoryGuess: folder?.name ?? null }));
 }
 
 async function readEntryBounded(
@@ -330,7 +388,7 @@ async function parseKmlOrKmz(
 function parseGeoJson(text: string): GeoImportParseResult {
 	let parsed: unknown;
 	try {
-		parsed = JSON.parse(text);
+		parsed = JSON.parse(text.replace(/^\uFEFF/, ''));
 	} catch {
 		throw error(400, 'Invalid GeoJSON: not valid JSON');
 	}
@@ -444,7 +502,7 @@ export async function parseGeoImport(fileName: string, buffer: Buffer): Promise<
 	if (buffer.length === 0) {
 		throw error(400, 'The file is empty');
 	}
-	const text = buffer.toString('utf8');
+	const text = buffer.toString('utf8').replace(/^\uFEFF/, '');
 	const format = detectFormat(fileName, text, buffer);
 	const result =
 		format === 'kml' || format === 'kmz'
@@ -460,31 +518,93 @@ export async function parseGeoImport(fileName: string, buffer: Buffer): Promise<
 	return result;
 }
 
-function haversineM(lat1: number, lng1: number, lat2: number, lng2: number): number {
-	const rad = Math.PI / 180;
-	const dLat = (lat2 - lat1) * rad;
-	const dLng = (lng2 - lng1) * rad;
+export function haversineM(lat1: number, lng1: number, lat2: number, lng2: number): number {
+	const dLat = (lat2 - lat1) * RAD;
+	const dLng = (lng2 - lng1) * RAD;
 	const a =
 		Math.sin(dLat / 2) ** 2 +
-		Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLng / 2) ** 2;
-	return 2 * 6371000 * Math.asin(Math.sqrt(a));
+		Math.cos(lat1 * RAD) * Math.cos(lat2 * RAD) * Math.sin(dLng / 2) ** 2;
+	return 2 * EARTH_RADIUS_M * Math.asin(Math.min(1, Math.sqrt(Math.max(0, a))));
 }
 
 function normalizeName(name: string): string {
 	return name.trim().toLowerCase();
 }
 
-function coordsClose(
-	a: { lat: number | null; lng: number | null },
-	b: { lat: number | null; lng: number | null }
-): boolean {
-	if (a.lat == null || a.lng == null || b.lat == null || b.lng == null) return false;
-	return haversineM(a.lat, a.lng, b.lat, b.lng) <= DUPLICATE_RADIUS_M;
+type Coordinates = { lat: number | null; lng: number | null };
+type GridEntry<T> = { value: T; lat: number; lng: number; index: number };
+type SpatialGrid<T> = Map<number, Map<number, GridEntry<T>[]>>;
+
+function hasCoordinates(point: Coordinates): point is { lat: number; lng: number } {
+	const { lat, lng } = point;
+	return lat != null && lng != null && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+}
+
+function wrapLngCell(cell: number): number {
+	return ((cell % LNG_CELLS) + LNG_CELLS) % LNG_CELLS;
+}
+
+function addToGrid<T extends Coordinates>(grid: SpatialGrid<T>, value: T, index: number) {
+	if (!hasCoordinates(value)) return;
+	const { lat, lng } = value;
+	const latCell = Math.floor(lat / GRID_DEG);
+	const lngCell = wrapLngCell(Math.floor(lng / GRID_DEG));
+	let cells = grid.get(latCell);
+	if (!cells) grid.set(latCell, (cells = new Map()));
+	let entries = cells.get(lngCell);
+	if (!entries) cells.set(lngCell, (entries = []));
+	entries.push({ value, lat, lng, index });
+}
+
+function firstNearby<T>(grid: SpatialGrid<T>, point: Coordinates): GridEntry<T> | undefined {
+	if (!hasCoordinates(point)) return;
+	const { lat, lng } = point;
+	const latCell = Math.floor(lat / GRID_DEG);
+	const lngCell = wrapLngCell(Math.floor(lng / GRID_DEG));
+	const angularRadius = DUPLICATE_RADIUS_M / EARTH_RADIUS_M;
+	const polarDistance = (90 - Math.abs(lat)) * RAD;
+	// A radius that reaches a pole can include every longitude.
+	const lngSpan = polarDistance <= angularRadius
+		? LNG_CELLS / 2
+		: Math.ceil(Math.asin(Math.sin(angularRadius) / Math.sin(polarDistance)) / (RAD * GRID_DEG));
+	let first: GridEntry<T> | undefined;
+	function check(entries: GridEntry<T>[] | undefined) {
+		for (const entry of entries ?? []) {
+			if (first && entry.index >= first.index) break;
+			if (haversineM(lat, lng, entry.lat, entry.lng) <= DUPLICATE_RADIUS_M) {
+				first = entry;
+				break;
+			}
+		}
+	}
+	for (let cell = latCell - 1; cell <= latCell + 1; cell++) {
+		const cells = grid.get(cell);
+		if (!cells) continue;
+		if (cells.size < 2 * lngSpan + 1) {
+			for (const [candidateCell, entries] of cells) {
+				const delta = Math.abs(candidateCell - lngCell);
+				if (Math.min(delta, LNG_CELLS - delta) <= lngSpan) check(entries);
+			}
+		} else {
+			for (let offset = -lngSpan; offset <= lngSpan; offset++) {
+				check(cells.get(wrapLngCell(lngCell + offset)));
+			}
+		}
+	}
+	return first;
 }
 
 /** Flag candidates that duplicate an existing place or an earlier candidate in the same batch. */
 export function previewGeoImport(userId: number, candidates: GeoImportCandidate[]): GeoImportRow[] {
-	const existing = listPlaces(userId);
+	const existingByName = new Map<string, Place>();
+	const existingGrid: SpatialGrid<Place> = new Map();
+	listPlaces(userId).forEach((place, index) => {
+		const name = normalizeName(place.name);
+		if (!existingByName.has(name)) existingByName.set(name, place);
+		addToGrid(existingGrid, place, index);
+	});
+	const seenByName = new Map<string, GeoImportRow>();
+	const seenGrid: SpatialGrid<GeoImportRow> = new Map();
 	const rows: GeoImportRow[] = candidates.map((c, index) => ({
 		...c,
 		index,
@@ -494,42 +614,31 @@ export function previewGeoImport(userId: number, candidates: GeoImportCandidate[
 	}));
 
 	for (const row of rows) {
-		const match = existing.find(
-			(p: Place) => normalizeName(p.name) === normalizeName(row.name) || coordsClose(row, p)
-		);
+		const name = normalizeName(row.name);
+		const match = existingByName.get(name);
 		if (match) {
 			row.duplicate = true;
-			row.duplicateReason =
-				normalizeName(match.name) === normalizeName(row.name)
-					? `Matches existing place "${match.name}"`
-					: `Within ${DUPLICATE_RADIUS_M} m of existing place "${match.name}"`;
+			row.duplicateReason = `Matches existing place "${match.name}"`;
 			continue;
 		}
-		const earlier = rows.find(
-			(r) =>
-				r.index < row.index &&
-				!r.duplicate &&
-				(normalizeName(r.name) === normalizeName(row.name) || coordsClose(r, row))
-		);
+		const nearby = firstNearby(existingGrid, row);
+		if (nearby) {
+			row.duplicate = true;
+			row.duplicateReason = `Within ${DUPLICATE_RADIUS_M} m of existing place "${nearby.value.name}"`;
+			continue;
+		}
+		const byName = seenByName.get(name);
+		const byDistance = firstNearby(seenGrid, row)?.value;
+		const earlier = byDistance && (!byName || byDistance.index < byName.index) ? byDistance : byName;
 		if (earlier) {
 			row.duplicate = true;
 			row.duplicateReason = `Duplicates row ${earlier.index + 1} ("${earlier.name}") in this import`;
+		} else {
+			seenByName.set(name, row);
+			addToGrid(seenGrid, row, row.index);
 		}
 	}
 	return rows;
-}
-
-function resolveCategoryId(
-	userId: number,
-	opts: { categoryId?: number | null },
-	categoryGuess: string | null | undefined
-): number | null {
-	if (opts.categoryId != null) return opts.categoryId;
-	if (!categoryGuess) return null;
-	const match = listPlaceCategories(userId).find(
-		(c) => normalizeName(c.name) === normalizeName(categoryGuess)
-	);
-	return match?.id ?? null;
 }
 
 /**
@@ -548,6 +657,13 @@ export function executeGeoImport(
 	}
 	const skipDuplicates = opts.skipDuplicates ?? true;
 	const rows = previewGeoImport(userId, candidates);
+	const categoriesByName = new Map<string, number>();
+	if (opts.categoryId == null) {
+		for (const category of listPlaceCategories(userId)) {
+			const name = normalizeName(category.name);
+			if (!categoriesByName.has(name)) categoriesByName.set(name, category.id);
+		}
+	}
 	const result: GeoImportResult = { created: 0, skippedDuplicates: 0, errors: [], createdIds: [] };
 
 	for (const row of rows) {
@@ -558,7 +674,9 @@ export function executeGeoImport(
 		try {
 			const place = createPlace(userId, {
 				name: row.name,
-				categoryId: resolveCategoryId(userId, opts, row.categoryGuess),
+				categoryId: opts.categoryId ?? (row.categoryGuess
+					? categoriesByName.get(normalizeName(row.categoryGuess)) ?? null
+					: null),
 				address: row.address ?? null,
 				lat: row.lat,
 				lng: row.lng,

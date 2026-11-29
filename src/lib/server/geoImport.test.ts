@@ -1,5 +1,6 @@
 import { test, expect, vi, beforeEach } from 'vitest';
 import { deflateRawSync, crc32 } from 'node:zlib';
+import { render } from 'svelte/server';
 
 const ctx = vi.hoisted(() => ({ kit: null as never }));
 vi.mock('$lib/server/db', async () => {
@@ -14,10 +15,15 @@ import {
 	previewGeoImport,
 	executeGeoImport,
 	coordsFromMapsUrl,
+	haversineM,
 	GEO_IMPORT_MAX_ROWS,
 	GEO_IMPORT_MAX_BYTES
 } from '$lib/server/geoImport';
 import { createPlace, listPlaces, createPlaceCategory } from '$lib/server/places';
+import * as placesModule from '$lib/server/places';
+import { resetRateLimit } from '$lib/server/rateLimit';
+import { actions } from '../../routes/places/import/+page.server';
+import ImportPage from '../../routes/places/import/+page.svelte';
 import { places, placeCategories, placeLinks, auditLogs, users } from '$lib/server/db/mongrelSchema';
 import type { KitDatabase } from '@visorcraft/mongreldb-kit';
 import { makeUser } from '../../../tests/helpers';
@@ -181,6 +187,51 @@ test('parses KML placemarks with CDATA and lng,lat[,alt] coordinates', async () 
 	expect(result.candidates[1]).toMatchObject({ name: 'Mount Fuji', lat: 35.3606, lng: 138.7274 });
 });
 
+test('assigns the nearest named KML folder, including when the folder name follows a placemark', async () => {
+	const kml = `<kml><Document><name>Trip</name>
+		<Placemark><name>Arrival</name></Placemark>
+		<Folder><name>Coffee &amp; Tea</name>
+			<Placemark><name>Cafe</name></Placemark>
+			<Folder><Placemark><name>Museum</name></Placemark><name>Culture</name></Folder>
+			<Folder><Document><name>Ignored</name><Placemark><name>Bakery</name></Placemark></Document></Folder>
+		</Folder>
+		<Folder><name>Parks</name><Placemark><name>Garden</name></Placemark></Folder>
+		<Placemark><name>Departure</name></Placemark>
+	</Document></kml>`;
+	const { candidates } = await parseGeoImport('places.kml', Buffer.from(kml));
+	expect(candidates.map(({ name, categoryGuess }) => [name, categoryGuess])).toEqual([
+		['Arrival', null],
+		['Cafe', 'Coffee & Tea'],
+		['Museum', 'Culture'],
+		['Bakery', 'Coffee & Tea'],
+		['Garden', 'Parks'],
+		['Departure', null]
+	]);
+
+	const category = createPlaceCategory(userId, { name: 'Coffee & Tea', color: '#6f4e37' });
+	const lookup = vi.spyOn(placesModule, 'listPlaceCategories');
+	try {
+		expect(executeGeoImport(userId, candidates).created).toBe(6);
+		expect(lookup).toHaveBeenCalledExactlyOnceWith(userId);
+		const assigned = listPlaces(userId).filter((place) => place.categoryId === category.id);
+		expect(assigned.map((place) => place.name).sort()).toEqual(['Bakery', 'Cafe']);
+	} finally {
+		lookup.mockRestore();
+	}
+});
+
+test('decodes KML XML entities once and preserves CDATA and invalid references literally', async () => {
+	const kml = `<kml><Placemark>
+		<name>L&#x27;Espa&#233;ce &#8217; &amp; &apos; &quot; &lt; &gt; &amp;lt; &#39; &#xE9;</name>
+		<description><![CDATA[&amp; &#39; </description> </Placemark>]]> &#xD800; &#1114112; &#0;</description>
+	</Placemark></kml>`;
+	const { candidates } = await parseGeoImport('entities.kml', Buffer.from(kml));
+	expect(candidates[0]).toMatchObject({
+		name: `L'Espaéce ’ & ' " < > &lt; ' é`,
+		description: '&amp; &#39; </description> </Placemark> &#xD800; &#1114112; &#0;'
+	});
+});
+
 test('parses KMZ archives (zipped KML)', async () => {
 	const kmz = buildZip('doc.kml', KML);
 	const result = await parseGeoImport('places.kmz', kmz);
@@ -207,7 +258,7 @@ test('rejects KML without named placemarks', async () => {
 // GeoJSON
 // ============================================================================
 
-test('parses a GeoJSON FeatureCollection of points', async () => {
+test.each(['places.geojson', 'places'])('parses BOM-prefixed GeoJSON from %s', async (fileName) => {
 	const geojson = JSON.stringify({
 		type: 'FeatureCollection',
 		features: [
@@ -233,7 +284,7 @@ test('parses a GeoJSON FeatureCollection of points', async () => {
 			}
 		]
 	});
-	const result = await parseGeoImport('places.geojson', Buffer.from(geojson));
+	const result = await parseGeoImport(fileName, Buffer.from(`\uFEFF${geojson}`));
 	expect(result.format).toBe('geojson');
 	expect(result.candidates).toHaveLength(2);
 	expect(result.candidates[0]).toMatchObject({
@@ -323,6 +374,77 @@ test('preview does not match places owned by other users', () => {
 	createPlace(otherId, { name: 'Their Place', lat: 48.8583, lng: 2.2945 });
 	const rows = previewGeoImport(userId, [{ name: 'Their Place', lat: 48.8583, lng: 2.2945 }]);
 	expect(rows[0]!.duplicate).toBe(false);
+});
+
+test('preview prioritizes existing names and chooses the earliest accepted batch match', () => {
+	createPlace(userId, { name: 'A close place', lat: 0, lng: 0 });
+	createPlace(userId, { name: 'B exact place' });
+	createPlace(userId, { name: 'b exact place' });
+	const firstExact = listPlaces(userId).find((place) => place.name.toLowerCase() === 'b exact place')!;
+	const rows = previewGeoImport(userId, [
+		{ name: 'B EXACT PLACE', lat: 0, lng: 0 },
+		{ name: 'Early coordinates', lat: 1, lng: 1 },
+		{ name: 'Shared name', lat: 2, lng: 2 },
+		{ name: 'Shared name', lat: 1, lng: 1 },
+		{ name: 'Early coordinates', lat: 2, lng: 2 },
+		{ name: 'Rejected name', lat: 1, lng: 1 },
+		{ name: 'Rejected name', lat: 3, lng: 3 }
+	]);
+	expect(rows.map((row) => row.duplicateReason)).toEqual([
+		`Matches existing place "${firstExact.name}"`,
+		null,
+		null,
+		'Duplicates row 2 ("Early coordinates") in this import',
+		'Duplicates row 2 ("Early coordinates") in this import',
+		'Duplicates row 2 ("Early coordinates") in this import',
+		null
+	]);
+});
+
+test('haversine distance stays finite for antipodal coordinates', () => {
+	expect(haversineM(37.3, 0, -37.3, 180)).toBeCloseTo(Math.PI * 6_371_000, 0);
+});
+
+test('preview finds nearby places across widened longitude cells, the antimeridian, and the pole', () => {
+	createPlace(userId, { name: 'Reykjavik', lat: 64.15, lng: -21.99999 });
+	createPlace(userId, { name: 'Date Line', lat: 0, lng: 179.9998 });
+	const rows = previewGeoImport(userId, [
+		{ name: 'Iceland', lat: 64.15, lng: -22.00101 },
+		{ name: 'Across Date Line', lat: 0, lng: -179.9998 },
+		{ name: 'Polar point', lat: 89.9999, lng: 0 },
+		{ name: 'Across the pole', lat: 89.9999, lng: 180 },
+		{ name: 'Outside radius', lat: 64.15, lng: -22.0012 }
+	]);
+	expect(rows.map((row) => row.duplicateReason)).toEqual([
+		'Within 50 m of existing place "Reykjavik"',
+		'Within 50 m of existing place "Date Line"',
+		null,
+		'Duplicates row 3 ("Polar point") in this import',
+		null
+	]);
+});
+
+test('previews 5,000 candidates against 5,000 existing places in under one second', () => {
+	const base = createPlace(userId, { name: 'Base place', lat: 0, lng: 0 });
+	const existing = Array.from({ length: 5_000 }, (_, i) => ({
+		...base, id: i + 1, name: `Existing ${i}`, lng: i * 0.002
+	}));
+	const candidates = existing.map(({ lng }, i) => ({
+		name: `Candidate ${i}`,
+		lat: i % 2,
+		lng
+	}));
+	const lookup = vi.spyOn(placesModule, 'listPlaces').mockReturnValue(existing);
+	try {
+		const start = performance.now();
+		const rows = previewGeoImport(userId, candidates);
+		expect(performance.now() - start).toBeLessThan(1_000);
+		expect(rows.map((row) => row.duplicateReason)).toEqual(
+			existing.map((place, i) => i % 2 ? null : `Within 50 m of existing place "${place.name}"`)
+		);
+	} finally {
+		lookup.mockRestore();
+	}
 });
 
 // ============================================================================
@@ -415,4 +537,54 @@ test('parseGeoImport preserves embedded newlines inside quoted Takeout CSV notes
 test('parseGeoImport rejects KMZ archives whose KML entry exceeds GEO_IMPORT_MAX_BYTES without loading unbounded memory', async () => {
 	const kmz = buildZip('doc.kml', ' '.repeat(GEO_IMPORT_MAX_BYTES + 1024));
 	await expect(parseGeoImport('bomb.kmz', kmz)).rejects.toMatchObject({ status: 400 });
+});
+
+test('preview and confirm consume the same places import rate limit', async () => {
+	const ip = '192.0.2.19';
+	resetRateLimit(ip, 'places:import');
+	const event = () => ({
+		request: new Request('http://localhost/places/import', { method: 'POST', body: new FormData() }),
+		locals: { user: { id: userId } },
+		getClientAddress: () => ip
+	}) as Parameters<typeof actions.confirm>[0];
+
+	try {
+		for (let i = 0; i < 9; i++) {
+			await expect(actions.preview!(event())).resolves.toMatchObject({ status: 400 });
+		}
+		await expect(actions.confirm!(event())).resolves.toMatchObject({ status: 400 });
+		const response = {
+			status: 429,
+			data: { error: 'Too many attempts. Try again later.', retryAfter: expect.any(Number) }
+		};
+		await expect(actions.confirm!(event())).resolves.toMatchObject(response);
+		await expect(actions.preview!(event())).resolves.toMatchObject(response);
+	} finally {
+		resetRateLimit(ip, 'places:import');
+	}
+});
+
+test('preview SSR renders selection and duplicate details with an empty confirm payload', () => {
+	const { body } = render(ImportPage, {
+		props: {
+			data: { categories: [] } as unknown as Parameters<typeof ImportPage>[1]['data'],
+			form: {
+				sourceName: 'Test file',
+				format: 'kml',
+				parseWarnings: [],
+				preview: [{
+					index: 0,
+					name: 'Duplicate place',
+					lat: null,
+					lng: null,
+					duplicate: true,
+					duplicateReason: 'Within 50 m of an existing place',
+					warnings: []
+				}]
+			}
+		}
+	});
+	expect(body).toMatch(/<th>\s*<input\b[^>]*type="checkbox"[^>]*aria-label="Select all places"/);
+	expect(body).toMatch(/<span[^>]*>Within 50 m of an existing place<\/span>/);
+	expect(body).toMatch(/<input\b[^>]*type="hidden"[^>]*name="rows"[^>]*value=""/);
 });

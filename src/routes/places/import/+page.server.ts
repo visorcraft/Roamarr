@@ -107,8 +107,12 @@ export const actions: Actions = {
 		}
 	},
 
-	confirm: async ({ request, locals }) => {
+	confirm: async ({ request, locals, getClientAddress }) => {
 		const u = requireUser(locals);
+		const limit = checkRateLimit(getClientAddress(), 'places:import', IMPORT_RATE_LIMIT);
+		if (!limit.allowed) {
+			return fail(429, { error: 'Too many attempts. Try again later.', retryAfter: limit.retryAfter });
+		}
 		const f = await request.formData();
 		const v = new Validator();
 		const rows = parseRowsJson(v, f.get('rows'));

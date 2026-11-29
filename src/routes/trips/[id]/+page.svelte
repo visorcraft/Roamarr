@@ -896,17 +896,24 @@
 		<div class="trip-hero-content relative px-4 py-8 sm:px-6 lg:px-10 lg:py-10">
 			<a href="/trips" class="back-link"><Icon name="back" class="h-4 w-4" />Back to trips</a>
 			<div class="flex flex-col gap-6 sm:flex-row sm:items-end">
-				<form method="POST" action="?/uploadTripPoster" enctype="multipart/form-data" class="trip-poster-form">
-					<button type="button" class="trip-poster {posterUrl ? 'trip-poster--image' : ''} grid place-items-center" onclick={choosePoster} disabled={!isEditor} aria-label={isEditor ? (posterUrl ? 'Replace trip poster image' : 'Upload trip poster image') : 'Trip poster'}>
-						{#if posterUrl}
-							<img src={posterUrl} alt="" class="trip-poster-img" />
-							{#if isEditor}<span class="trip-poster-upload-chip"><Icon name="upload" class="h-3.5 w-3.5" />Replace</span>{/if}
-						{:else}
-							<div class="text-center"><Icon name={isEditor ? 'upload' : 'location'} class="trip-poster-icon mx-auto h-8 w-8" /><p class="trip-poster-initials mt-2 font-display text-2xl font-bold">{isEditor ? 'Upload' : posterInitials(trip.name, trip.destinationCityName)}</p></div>
-						{/if}
-					</button>
-					{#if isEditor}<input bind:this={posterFileInput} type="file" name="file" accept="image/jpeg,image/png,image/webp" class="sr-only" onchange={submitPoster} />{/if}
-				</form>
+				<div class="flex flex-col items-start gap-2">
+					<form method="POST" action="?/uploadTripPoster" enctype="multipart/form-data" class="trip-poster-form">
+						<button type="button" class="trip-poster {posterUrl ? 'trip-poster--image' : ''} grid place-items-center" onclick={choosePoster} disabled={!isEditor} aria-label={isEditor ? (posterUrl ? 'Replace trip poster image' : 'Upload trip poster image') : 'Trip poster'}>
+							{#if posterUrl}
+								<img src={posterUrl} alt="" class="trip-poster-img" />
+								{#if isEditor}<span class="trip-poster-upload-chip"><Icon name="upload" class="h-3.5 w-3.5" />Replace</span>{/if}
+							{:else}
+								<div class="text-center"><Icon name={isEditor ? 'upload' : 'location'} class="trip-poster-icon mx-auto h-8 w-8" /><p class="trip-poster-initials mt-2 font-display text-2xl font-bold">{isEditor ? 'Upload' : posterInitials(trip.name, trip.destinationCityName)}</p></div>
+							{/if}
+						</button>
+						{#if isEditor}<input bind:this={posterFileInput} type="file" name="file" accept="image/jpeg,image/png,image/webp" class="sr-only" onchange={submitPoster} />{/if}
+					</form>
+					{#if isEditor && posterUrl}
+						<form method="POST" action="?/removeTripPoster" use:enhance={refreshTripAction}>
+							<ConfirmButton type="submit" class="btn btn-danger btn-sm" aria-label="Remove trip poster image" message="Remove this trip's poster image?">Remove poster</ConfirmButton>
+						</form>
+					{/if}
+				</div>
 				<div class="min-w-0 flex-1">
 					<div class="flex flex-wrap items-center gap-2">
 						{#if !isEditor}<span class="badge badge-brand badge-compact">Shared view</span>{/if}

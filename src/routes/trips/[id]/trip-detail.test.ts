@@ -48,7 +48,8 @@ import {
 	tripDocuments,
 	galleryImages,
 	attachments,
-	tripDocumentLinks
+	tripDocumentLinks,
+	tripShares
 } from '$lib/server/db/mongrelSchema';
 import * as usersRepo from '$lib/server/repositories/usersRepo';
 import * as tripsRepo from '$lib/server/repositories/tripsRepo';
@@ -60,6 +61,13 @@ import { addHomeTask } from '$lib/server/tripHomeTasks';
 import { upsertAttendee } from '$lib/server/segmentAttendees';
 import { tripDayNotes } from '$lib/server/db/mongrelSchema';
 import { eq } from '@visorcraft/mongreldb-kit';
+import * as attachmentService from '$lib/server/attachments/attachmentService';
+import { addGalleryImages } from '$lib/server/gallery';
+import { createPlace } from '$lib/server/places';
+import { removeTripPoster } from '$lib/server/tripPoster';
+import { GET as getTripPoster } from './poster/+server';
+import { GET as getTripGalleryImage } from './gallery/[imageId]/+server';
+import { GET as getPlaceGalleryImage } from '../../places/[id]/gallery/[imageId]/+server';
 
 function event(user: { id: number }, tripId: number) {
 	return {
@@ -1204,5 +1212,274 @@ test('mergeTrips keeps an inherited poster and removes an untransferred donor po
 		await vi.waitFor(() => {
 			expect(existsSync(dropped.filePath)).toBe(false);
 		});
+	});
+});
+
+const IMAGE_CACHE = 'private, max-age=0, must-revalidate';
+
+function posterFile() {
+	return galleryPng('poster.png');
+}
+
+async function uploadedPoster(ownerId: number, tripId: number, dir: string) {
+	const form = new FormData();
+	form.set('file', posterFile());
+	await expect(actions.uploadTripPoster(formEvent({ id: ownerId }, tripId, form))).rejects.toMatchObject({
+		status: 303,
+		location: `/trips/${tripId}`
+	});
+	const tripRow = kit.selectFrom(trips).where(eq(trips.id, BigInt(tripId))).executeSync()[0]!;
+	const attachmentId = Number(tripRow.poster_attachment_id);
+	const stored = kit.selectFrom(attachments).where(eq(attachments.id, BigInt(attachmentId))).executeSync()[0]!;
+	const filePath = attachmentPath(stored.storage_key, dir);
+	expect(existsSync(filePath)).toBe(true);
+	return { attachmentId, filePath };
+}
+
+function imageRequest(
+	user: { id: number },
+	params: Record<string, string>,
+	pathname: string,
+	ifNoneMatch?: string
+) {
+	const headers = new Headers();
+	if (ifNoneMatch) headers.set('if-none-match', ifNoneMatch);
+	return {
+		locals: { user },
+		params,
+		request: new Request(`http://localhost${pathname}`, { headers })
+	} as any;
+}
+
+test('owner and editor can remove an uploaded trip poster', async () => {
+	await withAttachmentsDir(async (dir) => {
+		const owner = makeUser(kit);
+		const editor = makeUser(kit);
+		const trip = makeTrip(kit, owner.id, { name: 'Poster' });
+		makeShare(kit, { tripId: trip.id, sharedWithUserId: editor.id, permission: 'edit' });
+
+		const ownerPoster = await uploadedPoster(owner.id, trip.id, dir);
+		await expect(actions.removeTripPoster(formEvent(owner, trip.id, new FormData()))).rejects.toMatchObject({
+			status: 303,
+			location: `/trips/${trip.id}`
+		});
+		expect(kit.selectFrom(trips).where(eq(trips.id, BigInt(trip.id))).executeSync()[0]!.poster_attachment_id).toBeNull();
+		expect(kit.selectFrom(attachments).where(eq(attachments.id, BigInt(ownerPoster.attachmentId))).executeSync()).toHaveLength(0);
+		expect(existsSync(ownerPoster.filePath)).toBe(false);
+		expect(listAuditLogs({ userId: owner.id, action: 'update', entityType: 'trip' }).logs).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					entityId: trip.id,
+					meta: {
+						field: 'posterAttachmentId',
+						attachmentId: null,
+						removedAttachmentId: ownerPoster.attachmentId
+					}
+				})
+			])
+		);
+
+		const editorPoster = await uploadedPoster(owner.id, trip.id, dir);
+		await expect(removeTripPoster(editor.id, trip.id)).resolves.toEqual({
+			removed: true,
+			removedAttachmentId: editorPoster.attachmentId
+		});
+		expect(kit.selectFrom(trips).where(eq(trips.id, BigInt(trip.id))).executeSync()[0]!.poster_attachment_id).toBeNull();
+		expect(kit.selectFrom(attachments).where(eq(attachments.id, BigInt(editorPoster.attachmentId))).executeSync()).toHaveLength(0);
+		expect(existsSync(editorPoster.filePath)).toBe(false);
+		expect(listAuditLogs({ userId: editor.id, action: 'update', entityType: 'trip' }).logs).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					entityId: trip.id,
+					meta: {
+						field: 'posterAttachmentId',
+						attachmentId: null,
+						removedAttachmentId: editorPoster.attachmentId
+					}
+				})
+			])
+		);
+	});
+});
+
+test('removing a trip poster when none is set is a no-op', async () => {
+	const owner = makeUser(kit);
+	const trip = makeTrip(kit, owner.id, { name: 'Bare' });
+	await expect(removeTripPoster(owner.id, trip.id)).resolves.toEqual({ removed: false });
+	await expect(actions.removeTripPoster(formEvent(owner, trip.id, new FormData()))).rejects.toMatchObject({
+		status: 303,
+		location: `/trips/${trip.id}`
+	});
+	expect(kit.selectFrom(trips).where(eq(trips.id, BigInt(trip.id))).executeSync()[0]!.poster_attachment_id).toBeNull();
+	expect(listAuditLogs({ userId: owner.id, action: 'update', entityType: 'trip' }).logs).toHaveLength(0);
+});
+
+test('a viewer or non-member cannot remove a trip poster', async () => {
+	await withAttachmentsDir(async (dir) => {
+		const owner = makeUser(kit);
+		const viewer = makeUser(kit);
+		const stranger = makeUser(kit);
+		const trip = makeTrip(kit, owner.id, { name: 'Kept' });
+		makeShare(kit, { tripId: trip.id, sharedWithUserId: viewer.id, permission: 'read' });
+		const poster = await uploadedPoster(owner.id, trip.id, dir);
+
+		await expect(actions.removeTripPoster(formEvent(viewer, trip.id, new FormData()))).rejects.toMatchObject({
+			status: 404
+		});
+		await expect(removeTripPoster(stranger.id, trip.id)).rejects.toMatchObject({ status: 404 });
+
+		const row = kit.selectFrom(trips).where(eq(trips.id, BigInt(trip.id))).executeSync()[0]!;
+		expect(Number(row.poster_attachment_id)).toBe(poster.attachmentId);
+		expect(kit.selectFrom(attachments).where(eq(attachments.id, BigInt(poster.attachmentId))).executeSync()).toHaveLength(1);
+		expect(existsSync(poster.filePath)).toBe(true);
+	});
+});
+
+test('image GETs revalidate with an attachment ETag and never 304 without access', async () => {
+	await withAttachmentsDir(async () => {
+		const owner = makeUser(kit);
+		const viewer = makeUser(kit);
+		const stranger = makeUser(kit);
+		const trip = makeTrip(kit, owner.id, { name: 'Images' });
+		const otherTrip = makeTrip(kit, owner.id, { name: 'Other' });
+		const share = makeShare(kit, { tripId: trip.id, sharedWithUserId: viewer.id, permission: 'read' });
+		const poster = await uploadedPoster(owner.id, trip.id, process.env.ATTACHMENTS_PATH!);
+		const [tripImage] = await addGalleryImages(owner.id, 'trip', trip.id, [galleryPng('trip.png')]);
+		const place = createPlace(owner.id, { name: 'Cafe' });
+		const [placeImage] = await addGalleryImages(owner.id, 'place', place.id, [galleryPng('place.png')]);
+		const posterEtag = `"att-${poster.attachmentId}"`;
+		const tripEtag = `"att-${tripImage.attachmentId}"`;
+		const placeEtag = `"att-${placeImage.attachmentId}"`;
+
+		const posterOk = await getTripPoster(imageRequest(owner, { id: String(trip.id) }, `/trips/${trip.id}/poster`));
+		expect(posterOk.status).toBe(200);
+		expect(posterOk.headers.get('etag')).toBe(posterEtag);
+		expect(posterOk.headers.get('cache-control')).toBe(IMAGE_CACHE);
+		await posterOk.arrayBuffer();
+
+		const tripOk = await getTripGalleryImage(
+			imageRequest(owner, { id: String(trip.id), imageId: String(tripImage.id) }, `/trips/${trip.id}/gallery/${tripImage.id}`)
+		);
+		expect(tripOk.status).toBe(200);
+		expect(tripOk.headers.get('etag')).toBe(tripEtag);
+		expect(tripOk.headers.get('cache-control')).toBe(IMAGE_CACHE);
+		expect(tripOk.headers.get('content-disposition')).toBe('inline');
+		await tripOk.arrayBuffer();
+
+		const placeOk = await getPlaceGalleryImage(
+			imageRequest(
+				owner,
+				{ id: String(place.id), imageId: String(placeImage.id) },
+				`/places/${place.id}/gallery/${placeImage.id}`
+			)
+		);
+		expect(placeOk.status).toBe(200);
+		expect(placeOk.headers.get('etag')).toBe(placeEtag);
+		expect(placeOk.headers.get('cache-control')).toBe(IMAGE_CACHE);
+		expect(placeOk.headers.get('content-disposition')).toBe('inline');
+		await placeOk.arrayBuffer();
+
+		const spy = vi.spyOn(attachmentService, 'readAttachmentStream');
+		try {
+			const posterHit = await getTripPoster(
+				imageRequest(viewer, { id: String(trip.id) }, `/trips/${trip.id}/poster`, posterEtag)
+			);
+			expect(posterHit.status).toBe(304);
+			expect(await posterHit.text()).toBe('');
+			expect(posterHit.headers.get('etag')).toBe(posterEtag);
+			expect(posterHit.headers.get('cache-control')).toBe(IMAGE_CACHE);
+
+			const weakHit = await getTripPoster(
+				imageRequest(owner, { id: String(trip.id) }, `/trips/${trip.id}/poster`, `W/${posterEtag}, "att-0"`)
+			);
+			expect(weakHit.status).toBe(304);
+			expect(await weakHit.text()).toBe('');
+
+			const starHit = await getTripPoster(
+				imageRequest(owner, { id: String(trip.id) }, `/trips/${trip.id}/poster`, '*')
+			);
+			expect(starHit.status).toBe(304);
+
+			const tripHit = await getTripGalleryImage(
+				imageRequest(
+					viewer,
+					{ id: String(trip.id), imageId: String(tripImage.id) },
+					`/trips/${trip.id}/gallery/${tripImage.id}`,
+					tripEtag
+				)
+			);
+			expect(tripHit.status).toBe(304);
+			expect(await tripHit.text()).toBe('');
+			expect(tripHit.headers.get('etag')).toBe(tripEtag);
+			expect(tripHit.headers.get('cache-control')).toBe(IMAGE_CACHE);
+
+			const placeHit = await getPlaceGalleryImage(
+				imageRequest(
+					owner,
+					{ id: String(place.id), imageId: String(placeImage.id) },
+					`/places/${place.id}/gallery/${placeImage.id}`,
+					placeEtag
+				)
+			);
+			expect(placeHit.status).toBe(304);
+			expect(await placeHit.text()).toBe('');
+			expect(placeHit.headers.get('etag')).toBe(placeEtag);
+			expect(placeHit.headers.get('cache-control')).toBe(IMAGE_CACHE);
+
+			await expect(
+				getTripPoster(imageRequest(stranger, { id: String(trip.id) }, `/trips/${trip.id}/poster`, posterEtag))
+			).rejects.toMatchObject({ status: 404 });
+			await expect(
+				getTripPoster(imageRequest(stranger, { id: String(trip.id) }, `/trips/${trip.id}/poster`, '*'))
+			).rejects.toMatchObject({ status: 404 });
+			await expect(
+				getTripGalleryImage(
+					imageRequest(
+						stranger,
+						{ id: String(trip.id), imageId: String(tripImage.id) },
+						`/trips/${trip.id}/gallery/${tripImage.id}`,
+						tripEtag
+					)
+				)
+			).rejects.toMatchObject({ status: 404 });
+			await expect(
+				getTripGalleryImage(
+					imageRequest(
+						owner,
+						{ id: String(otherTrip.id), imageId: String(tripImage.id) },
+						`/trips/${otherTrip.id}/gallery/${tripImage.id}`,
+						tripEtag
+					)
+				)
+			).rejects.toMatchObject({ status: 404 });
+			await expect(
+				getPlaceGalleryImage(
+					imageRequest(
+						stranger,
+						{ id: String(place.id), imageId: String(placeImage.id) },
+						`/places/${place.id}/gallery/${placeImage.id}`,
+						placeEtag
+					)
+				)
+			).rejects.toMatchObject({ status: 404 });
+
+			kit.deleteFrom(tripShares).where(eq(tripShares.id, BigInt(share.id))).executeSync();
+			await expect(
+				getTripPoster(imageRequest(viewer, { id: String(trip.id) }, `/trips/${trip.id}/poster`, posterEtag))
+			).rejects.toMatchObject({ status: 404 });
+			await expect(
+				getTripGalleryImage(
+					imageRequest(
+						viewer,
+						{ id: String(trip.id), imageId: String(tripImage.id) },
+						`/trips/${trip.id}/gallery/${tripImage.id}`,
+						tripEtag
+					)
+				)
+			).rejects.toMatchObject({ status: 404 });
+			expect(spy).not.toHaveBeenCalled();
+		} finally {
+			spy.mockRestore();
+		}
 	});
 });

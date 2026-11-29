@@ -71,6 +71,7 @@ import {
 	addAttachmentAction,
 	deleteAttachmentAction,
 	uploadTripPosterAction,
+	removeTripPosterAction,
 	saveTripTemplateAction,
 	markVisitedPlacesAction
 } from '$lib/server/tripMetaActions';
@@ -136,6 +137,7 @@ export const actions: Actions = {
 	addAttachment: addAttachmentAction,
 	deleteAttachment: deleteAttachmentAction,
 	uploadTripPoster: uploadTripPosterAction,
+	removeTripPoster: removeTripPosterAction,
 	saveTripTemplate: saveTripTemplateAction,
 	markVisitedPlaces: markVisitedPlacesAction,
 	addHomeTask: addHomeTaskAction,

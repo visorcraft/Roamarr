@@ -15,7 +15,7 @@ import { addComment, updateComment, deleteComment } from './tripComments';
 import { shareItineraryWithContact } from './emergencyContacts';
 import { addAttachment, deleteAttachment } from './tripExpenseAttachments';
 import * as expensesRepo from './repositories/expensesRepo';
-import { uploadTripPoster } from './tripPoster';
+import { removeTripPoster, uploadTripPoster } from './tripPoster';
 import { saveTripTemplate } from './tripTemplates';
 import { autoMarkFromTrip } from './visitedPlaces';
 import { createPlace } from './places';
@@ -242,6 +242,12 @@ export async function uploadTripPosterAction(event: RequestEvent) {
 	const file = formData.get('file');
 	if (!(file instanceof File) || file.size === 0) throw error(400, 'Image is required');
 	await uploadTripPoster(user.id, tripId, file);
+	throw redirect(303, `/trips/${tripId}`);
+}
+
+export async function removeTripPosterAction(event: RequestEvent) {
+	const { user, tripId } = await withTripAction(event);
+	await removeTripPoster(user.id, tripId);
 	throw redirect(303, `/trips/${tripId}`);
 }
 

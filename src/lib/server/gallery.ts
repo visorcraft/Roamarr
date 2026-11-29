@@ -14,6 +14,7 @@ import { getAttachmentsByIds, type AttachmentRecord, getAttachmentById } from '.
 import { withTripAction } from './actions';
 import { safeTripRedirect } from './params';
 import { logAudit } from './audit';
+import { attachmentEtag } from './tripPoster';
 import { publishTripChanged } from './eventBus';
 import { positiveIdFromForm, Validator } from './validation';
 import type { Row, Insert } from '@visorcraft/mongreldb-kit';
@@ -142,6 +143,24 @@ export function listGallery(
 ): GalleryImage[] {
 	requireGalleryRead(userId, ownerType, ownerId);
 	return listGalleryImages(ownerType, ownerId);
+}
+
+/** Authorized image lookup that does not open the ciphertext stream. */
+export function authorizeGalleryImage(
+	userId: number,
+	imageId: number,
+	expectedOwner?: { ownerType: GalleryOwnerType; ownerId: number }
+): { image: GalleryImage; attachmentId: number; etag: string } {
+	const row = getGalleryImageRow(imageId);
+	if (!row) throw error(404, 'Not found');
+	const ownerType = row.owner_type as GalleryOwnerType;
+	const ownerId = Number(row.owner_id);
+	requireGalleryRead(userId, ownerType, ownerId);
+	if (expectedOwner && (ownerType !== expectedOwner.ownerType || ownerId !== expectedOwner.ownerId)) {
+		throw error(404, 'Not found');
+	}
+	const attachmentId = Number(row.attachment_id);
+	return { image: toGalleryImage(row), attachmentId, etag: attachmentEtag(attachmentId) };
 }
 
 /** Authorized image download (mirrors readTripDocument): returns the decrypted stream. */

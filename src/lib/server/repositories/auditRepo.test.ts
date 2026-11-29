@@ -10,17 +10,17 @@ vi.mock('$lib/server/db', async () => {
 import type { KitDatabase } from '@visorcraft/mongreldb-kit';
 import * as repo from './auditRepo';
 import * as usersRepo from './usersRepo';
-import { auditLogs } from '$lib/server/db/mongrelSchema';
+import { auditLogs, users } from '$lib/server/db/mongrelSchema';
 
 function kitDb(): KitDatabase {
 	return (ctx as { kit: KitDatabase }).kit;
 }
 
-function makeUser(email: string) {
+function makeUser(email: string, displayName = email) {
 	return usersRepo.createUser({
 		email,
 		password_hash: 'x',
-		display_name: email,
+		display_name: displayName,
 		calendar_token: null,
 		calendar_token_expires_at: null
 	});
@@ -44,6 +44,7 @@ function insertLog(userId: number, action: string, entityType: string, entityId:
 beforeEach(() => {
 	const kit = kitDb();
 	kit.deleteFrom(auditLogs).executeSync();
+	kit.deleteFrom(users).executeSync();
 });
 
 test('listAuditLogs without search returns sliced rows and full DB total', () => {
@@ -132,3 +133,51 @@ test('listAuditLogs search scans only the newest bounded window', () => {
 	expect(result.logs).toHaveLength(0);
 	expect(result.total).toBe(0);
 });
+
+test.each([
+	['=CMD()', "'=CMD()"],
+	['+1+1', "'+1+1"],
+	['-2+3', "'-2+3"],
+	['@SUM(A1)', "'@SUM(A1)"],
+	['\t=1', "'\t=1"],
+	["'=1", "''=1"],
+	['\r', '\r'],
+	['normal', 'normal']
+])('exportAuditLogsCsv safely quotes %j', (value, expected) => {
+	const user = makeUser(`${value}@x.c`, value);
+	const log = insertLog(Number(user.id), value, 'trip', 42, { value });
+
+	const [, row] = repo.exportAuditLogsCsv().split('\n');
+	const metaCell = JSON.stringify({ value }).replace(/"/g, '""');
+	expect(row).toBe(
+		`"${log.id}","${expected}","trip","42","${user.id}","${expected}@x.c","${expected}","${log.created_at}","${metaCell}"`
+	);
+});
+
+test('exportAuditLogsCsv honors search', () => {
+	const user = makeUser('audit-csv-search@x.c');
+	insertLog(Number(user.id), 'trip.create', 'trip', 1, { name: 'Alpha' });
+	insertLog(Number(user.id), 'trip.update', 'trip', 2, { name: 'Beta' });
+
+	const csv = repo.exportAuditLogsCsv({ search: ' BETA ' });
+	expect(csv).toContain('"trip.update"');
+	expect(csv).not.toContain('"trip.create"');
+});
+
+test.each(['{not-valid-json', '', 'null', '[]', '42', '"text"'])(
+	'audit log reads return empty metadata for %j',
+	(metaJson) => {
+		const user = makeUser('audit-corrupt@x.c');
+		const row = kitDb().insertInto(auditLogs).values({
+			user_id: user.id,
+			action: 'trip.create',
+			entity_type: 'trip',
+			entity_id: 1n,
+			meta_json: metaJson
+		}).executeSync();
+		const entry = { id: Number(row.id), meta: {} };
+
+		expect(repo.listAuditLogs().logs).toMatchObject([entry]);
+		expect(repo.getAuditLogById(entry.id)).toMatchObject(entry);
+	}
+);

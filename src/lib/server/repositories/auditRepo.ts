@@ -112,6 +112,18 @@ function hydrateUsers(userIds: number[]): Map<number, { id: number; email: strin
 	return map;
 }
 
+function parseAuditMeta(raw: unknown): AuditMeta {
+	if (typeof raw !== 'string' || !raw) return {};
+	try {
+		const parsed = JSON.parse(raw);
+		return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+			? (parsed as AuditMeta)
+			: {};
+	} catch {
+		return {};
+	}
+}
+
 function toAuditLogEntry(
 	r: Row<typeof kitAuditLogs>,
 	userMap: Map<number, { id: number; email: string; displayName: string }>
@@ -122,7 +134,7 @@ function toAuditLogEntry(
 		action: r.action,
 		entityType: r.entity_type,
 		entityId: idFromBigInt(r.entity_id),
-		meta: JSON.parse(r.meta_json as string) as AuditMeta,
+		meta: parseAuditMeta(r.meta_json),
 		createdAt: r.created_at,
 		user: userMap.get(userId) ?? { id: userId, email: '', displayName: '' }
 	};
@@ -194,8 +206,12 @@ export function listAuditLogs(filters: AuditFilters = {}): AuditListResult {
 	return { logs: logs.slice(offset, offset + limit), total };
 }
 
+const FORMULA_LEAD = /^'*[=+\-@\t]/;
+
 function csvCell(value: unknown) {
-	return `"${String(value).replace(/"/g, '""')}"`;
+	const raw = value == null ? '' : String(value);
+	const safe = FORMULA_LEAD.test(raw) ? `'${raw}` : raw;
+	return `"${safe.replace(/"/g, '""')}"`;
 }
 
 export function exportAuditLogsCsv(filters: AuditFilters = {}): string {

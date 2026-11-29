@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { html } from 'gridjs';
 	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import GridTable, { type FetchOpts, type GridFilter } from '$lib/components/GridTable.svelte';
 	import { buildTableQuery } from '$lib/tableParams';
 	import { useDateFormat } from '$lib/dateFormatContext.svelte';
@@ -14,6 +15,7 @@
 	let tableQuery = $state<Record<string, string>>({});
 	let queryTouched = $state(false);
 	const initialQuery = $derived({
+		search: page.url.searchParams.get('search') ?? '',
 		action: data.filters?.action ?? '',
 		entityType: data.filters?.entityType ?? '',
 		from: data.filters?.from ?? '',
@@ -28,13 +30,14 @@
 
 	function exportQuery(): string {
 		const params = new URLSearchParams();
+		if (data.filters?.userId) params.set('userId', data.filters.userId);
 		const source: Record<string, string> = queryTouched ? tableQuery : initialQuery;
 		for (const key of ['search', 'action', 'entityType', 'from', 'to']) {
 			const value = source[key];
 			if (value) params.set(key, value);
 		}
-		params.set('export', 'csv');
-		return '?' + params.toString();
+		const qs = params.toString();
+		return qs ? `/audit-logs/export?${qs}` : '/audit-logs/export';
 	}
 
 	async function fetchData(opts: FetchOpts) {
@@ -101,7 +104,7 @@
 <section class="card mt-6 p-5 sm:p-6">
 	<div class="mb-3 flex flex-wrap items-center justify-between gap-3">
 		<span></span>
-		<a href={exportQuery()} class="btn btn-primary">Export CSV</a>
+		<a href={exportQuery()} class="btn btn-primary" data-sveltekit-reload>Export CSV</a>
 	</div>
 	<GridTable bind:this={grid} {columns} {fetchData} {filters} {actions} emptyMessage="No audit events match." onaction={handleAction} onquerychange={handleQueryChange} />
 </section>

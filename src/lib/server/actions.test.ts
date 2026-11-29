@@ -20,10 +20,13 @@ test('withTripAction returns user, tripId and formData', async () => {
 	expect(result.formData.get('name')).toBe('x');
 });
 
-test('withTripAction throws 404 for invalid trip id', async () => {
-	const event = makeEvent({ id: 'abc' }, {});
-	await expect(withTripAction(event)).rejects.toMatchObject({ status: 404 });
-});
+test.each(['abc', '1.5', '0', '-3', '1e20', ' 1 ', '9007199254740993', undefined])(
+	'withTripAction throws 404 for invalid trip id %j',
+	async (id) => {
+		const event = makeEvent(id === undefined ? {} : { id }, {});
+		await expect(withTripAction(event)).rejects.toMatchObject({ status: 404 });
+	}
+);
 
 test('withTripAction throws 401 when not signed in', async () => {
 	const event = { locals: { user: null }, params: { id: '5' }, request: { formData: async () => new FormData() } } as unknown as RequestEvent;

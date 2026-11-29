@@ -1,4 +1,4 @@
-import { test, expect, vi, beforeEach, afterAll } from 'vitest';
+import { describe, test, expect, vi, beforeEach, afterAll } from 'vitest';
 import { resetRateLimit } from '$lib/server/rateLimit';
 
 const ctx = vi.hoisted(() => ({
@@ -164,18 +164,18 @@ test('addBenefit action creates a custom benefit', async () => {
 	const rows = ctx.kit.selectFrom(cardBenefits).executeSync();
 	expect(rows).toHaveLength(1);
 	expect(rows[0].benefit_type).toBe('other');
-	expect(Number(rows[0].coverage_amount)).toBe(123);
+	expect(Number(rows[0].coverage_amount)).toBe(12300);
 	expect(rows[0].currency).toBe('EUR');
 	expect(rows[0].notes).toBe('manual');
 });
 
-test('addBenefit action preserves coverage amount 0', async () => {
+test.each([['500.50', 50050n], ['19.99', 1999n], ['0', 0n], ['', null], ['  ', null]])('addBenefit stores coverage %j as %s cents', async (amount, cents) => {
 	const user = makeUser(ctx.kit);
 	const card = createCard(user.id, { nickname: 'Freedom', network: 'mc' });
 
 	const f = new FormData();
 	f.set('benefitType', 'other');
-	f.set('coverageAmount', '0');
+	f.set('coverageAmount', amount);
 	f.set('currency', 'USD');
 
 	await expect(actions.addBenefit(event(user, { id: String(card.id) }, f))).rejects.toEqual(
@@ -184,7 +184,7 @@ test('addBenefit action preserves coverage amount 0', async () => {
 
 	const rows = ctx.kit.selectFrom(cardBenefits).executeSync();
 	expect(rows).toHaveLength(1);
-	expect(Number(rows[0].coverage_amount)).toBe(0);
+	expect(rows[0].coverage_amount).toBe(cents);
 });
 
 test('addBenefit action uses template currency', async () => {
@@ -248,7 +248,7 @@ test('updateBenefit action edits a benefit and logs audit', async () => {
 
 	const row = ctx.kit.selectFrom(cardBenefits).where(kitEq(cardBenefits.id, BigInt(benefit.id))).executeSync()[0];
 	expect(row!.benefit_type).toBe('baggage_delay');
-	expect(Number(row!.coverage_amount)).toBe(250);
+	expect(Number(row!.coverage_amount)).toBe(25000);
 	expect(row!.currency).toBe('EUR');
 	expect(row!.notes).toBe('bag notes');
 
@@ -310,7 +310,7 @@ test('updateCard action rejects nickname and notes that exceed max length', asyn
 	expect(row!.notes).toBeNull();
 });
 
-test('updateBenefit action preserves coverage amount 0', async () => {
+test.each([['250.75', 25075n], ['0', 0n], ['', null], ['  ', null]])('updateBenefit stores coverage %j as %s cents', async (amount, cents) => {
 	const user = makeUser(ctx.kit);
 	const card = createCard(user.id, { nickname: 'Sapphire', network: 'visa' });
 	const benefit = createCardBenefit(user.id, card.id, { benefitType: 'trip_delay', coverageAmount: 100 });
@@ -318,7 +318,7 @@ test('updateBenefit action preserves coverage amount 0', async () => {
 	const f = new FormData();
 	f.set('id', String(benefit.id));
 	f.set('benefitType', 'trip_delay');
-	f.set('coverageAmount', '0');
+	f.set('coverageAmount', amount);
 	f.set('currency', 'USD');
 
 	await expect(actions.updateBenefit(event(user, { id: String(card.id) }, f))).rejects.toEqual(
@@ -326,7 +326,7 @@ test('updateBenefit action preserves coverage amount 0', async () => {
 	);
 
 	const row = ctx.kit.selectFrom(cardBenefits).where(kitEq(cardBenefits.id, BigInt(benefit.id))).executeSync()[0];
-	expect(Number(row!.coverage_amount)).toBe(0);
+	expect(row!.coverage_amount).toBe(cents);
 });
 
 test('addBenefit action rejects invalid benefit fields', async () => {
@@ -354,7 +354,7 @@ test('addBenefit action rejects invalid benefit fields', async () => {
 		data: { error: string; errors: Record<string, string> };
 	};
 	expect(coverageResult.status).toBe(400);
-	expect(coverageResult.data.errors.coverageAmount).toBe('coverageAmount must be a number');
+	expect(coverageResult.data.errors.coverageAmount).toBe('Coverage amount must be a number with up to two decimal places');
 
 	const negativeCoverage = new FormData();
 	negativeCoverage.set('benefitType', 'other');
@@ -398,7 +398,7 @@ test('updateBenefit action rejects invalid benefit fields', async () => {
 	};
 	expect(result.status).toBe(400);
 	expect(result.data.errors.benefitType).toContain('trip_delay');
-	expect(result.data.errors.coverageAmount).toBe('coverageAmount must be a number');
+	expect(result.data.errors.coverageAmount).toBe('Coverage amount must be a number with up to two decimal places');
 	expect(result.data.errors.currency).toContain('3-letter currency code');
 	expect(result.data.values?.id).toBe(benefit.id);
 
@@ -538,4 +538,29 @@ test('deleteBenefit action rate limits repeated requests', async () => {
 	};
 	expect(result.status).toBe(429);
 	expect(result.data.error).toBe('Too many attempts. Try again later.');
+});
+
+describe.each(['addBenefit', 'updateBenefit'] as const)('%s coverage validation', (action) => {
+	test.each([
+		[' abc ', 'Coverage amount must be a number with up to two decimal places'],
+		['-1', 'Coverage amount cannot be negative'],
+		['500.123', 'Coverage amount must be a number with up to two decimal places'],
+		['1e5', 'Coverage amount must be a number with up to two decimal places'],
+		['99999999999999999', 'Coverage amount is too large']
+	])('rejects %j and retains the submitted value', async (amount, error) => {
+		const user = makeUser(ctx.kit);
+		const card = createCard(user.id, { nickname: 'Sapphire', network: 'visa' });
+		const f = new FormData();
+		f.set('benefitType', 'trip_delay');
+		f.set('coverageAmount', amount);
+		f.set('currency', 'USD');
+		if (action === 'updateBenefit') {
+			const benefit = createCardBenefit(user.id, card.id, { benefitType: 'trip_delay' });
+			f.set('id', String(benefit.id));
+		}
+		expect(await actions[action](event(user, { id: String(card.id) }, f))).toMatchObject({
+			status: 400,
+			data: { errors: { coverageAmount: error }, values: { coverageAmount: amount } }
+		});
+	});
 });

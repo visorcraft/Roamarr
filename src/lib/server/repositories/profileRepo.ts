@@ -266,8 +266,8 @@ function validateLoyaltyProgramInput(input: LoyaltyProgramInput) {
 	if (input.notes != null && input.notes.length > 2000) {
 		throw error(400, 'Notes must be 2000 characters or less');
 	}
-	if (input.balance != null && (!Number.isFinite(input.balance) || input.balance < 0)) {
-		throw error(400, 'Balance must be a non-negative number');
+	if (input.balance != null && (!Number.isSafeInteger(input.balance) || input.balance < 0)) {
+		throw error(400, 'Balance must be a non-negative integer');
 	}
 }
 

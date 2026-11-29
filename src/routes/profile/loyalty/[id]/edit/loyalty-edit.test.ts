@@ -28,7 +28,8 @@ import { loyaltyPrograms, auditLogs, users } from '$lib/server/db/mongrelSchema'
 import { eq as kitEq } from '@visorcraft/mongreldb-kit';
 import { makeUserLocals } from '../../../../../../tests/eventHelpers';
 import { makeUser } from '../../../../../../tests/helpers';
-import { createLoyaltyProgram } from '$lib/server/repositories/profileRepo';
+import { PATCH } from '../../../../api/loyalty/[id]/+server';
+import { createLoyaltyProgram, updateLoyaltyProgram } from '$lib/server/repositories/profileRepo';
 
 function event(
 	user: { id: number } | null,
@@ -75,7 +76,7 @@ test('update action edits fields, logs audit, redirects', async () => {
 	const f = new FormData();
 	f.set('programName', 'Updated');
 	f.set('membershipNumber', 'UA999');
-	f.set('balance', '5000');
+	f.set('balance', '50000');
 	f.set('notes', 'After flight');
 
 	await expect(actions.update(event(user.user, { id: String(program.id) }, f))).rejects.toEqual(
@@ -85,7 +86,7 @@ test('update action edits fields, logs audit, redirects', async () => {
 	const row = ctx.kit.selectFrom(loyaltyPrograms).where(kitEq(loyaltyPrograms.id, BigInt(program.id))).executeSync()[0]!;
 	expect(row.program_name).toBe('Updated');
 	expect(row.membership_number).toBe('UA999');
-	expect(Number(row.balance)).toBe(5000);
+	expect(Number(row.balance)).toBe(50000);
 	expect(row.notes).toBe('After flight');
 
 	const logs = ctx.kit.selectFrom(auditLogs).executeSync();
@@ -170,4 +171,73 @@ test('update action rate limits', async () => {
 		data: { error: string };
 	};
 	expect(result.status).toBe(429);
+});
+
+test.each([['0', 0n], ['  ', null]])('update stores balance %j as %s', async (raw, balance) => {
+	const user = makeUserLocals(ctx.kit);
+	const program = createLoyaltyProgram(user.user.id, { programName: 'United', balance: 1000 });
+	const f = new FormData();
+	f.set('programName', 'United');
+	f.set('balance', raw);
+
+	await expect(actions.update(event(user.user, { id: String(program.id) }, f))).rejects.toMatchObject({ status: 303 });
+	const [row] = ctx.kit.selectFrom(loyaltyPrograms).executeSync();
+	expect(row.balance).toBe(balance);
+});
+
+test.each([
+	['123.45', 'Balance must be a non-negative integer'],
+	[' abc ', 'Balance must be a non-negative integer'],
+	['-50', 'Balance cannot be negative'],
+	['1e3', 'Balance must be a non-negative integer'],
+	['99999999999999999999', 'Balance must be a non-negative integer']
+])('update rejects balance %j and retains the submitted value', async (raw, error) => {
+	const user = makeUserLocals(ctx.kit);
+	const program = createLoyaltyProgram(user.user.id, { programName: 'United', balance: 1000 });
+	const f = new FormData();
+	f.set('programName', 'United');
+	f.set('balance', raw);
+
+	expect(await actions.update(event(user.user, { id: String(program.id) }, f))).toMatchObject({
+		status: 400,
+		data: { errors: { balance: error }, values: { balance: raw } }
+	});
+});
+
+test('repository update rejects a fractional balance', () => {
+	const user = makeUserLocals(ctx.kit);
+	const program = createLoyaltyProgram(user.user.id, { programName: 'United', balance: 1000 });
+	const input = { programName: 'United', balance: 123.45 };
+	expect(() => updateLoyaltyProgram(program.id, user.user.id, input)).toThrow(expect.objectContaining({
+		status: 400,
+		body: expect.objectContaining({ message: 'Balance must be a non-negative integer' })
+	}));
+});
+
+test.each([
+	[123.45, 400, null],
+	[-1, 400, null],
+	[true, 400, null],
+	[Number.MAX_SAFE_INTEGER + 1, 400, null],
+	[[5], 400, null],
+	[{ toString: 1 }, 400, null],
+	[0, 200, 0],
+	[Number.MAX_SAFE_INTEGER, 200, Number.MAX_SAFE_INTEGER],
+	[null, 200, null],
+	['', 200, null]
+])('loyalty PATCH with balance %j returns %s', async (balance, status, stored) => {
+	const user = makeUserLocals(ctx.kit);
+	const program = createLoyaltyProgram(user.user.id, { programName: 'United', balance: 1000 });
+	const response = await PATCH({
+		...event(user.user, { id: String(program.id) }),
+		request: new Request('http://localhost/api/loyalty', {
+			method: 'PATCH',
+			body: JSON.stringify({ balance })
+		})
+	});
+	expect(response.status).toBe(status);
+	expect(await response.json()).toMatchObject(status === 400
+		? { errors: { balance: 'Balance must be a non-negative integer' } }
+		: { program: { balance: stored } }
+	);
 });

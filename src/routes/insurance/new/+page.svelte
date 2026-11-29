@@ -69,10 +69,13 @@
 		<div class="grid gap-4 sm:grid-cols-2 sm:col-span-2">
 			<TextField
 				name="coverageAmount"
-				label="Coverage amount (cents)"
+				label="Coverage amount"
 				type="number"
+				step="0.01"
+				min="0"
+				inputmode="decimal"
 				value={form?.values?.coverageAmount ?? ''}
-				placeholder="0"
+				placeholder="0.00"
 				disabled={submitting}
 				errors={form?.errors ?? {}}
 			/>

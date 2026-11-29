@@ -9,6 +9,26 @@ import { updatePolicy } from '$lib/server/insurancePolicies';
 import type { PageServerLoad } from './$types';
 import { requirePositiveId } from '$lib/server/params';
 
+function parseCoverageAmount(raw: FormDataEntryValue | null, v: Validator): number | null {
+	const str = String(raw ?? '').trim();
+	if (!str) return null;
+	if (Number(str) < 0) {
+		v.addError('coverageAmount', 'Coverage amount cannot be negative');
+		return null;
+	}
+	if (!/^\d+(\.\d{1,2})?$/.test(str)) {
+		v.addError('coverageAmount', 'Coverage amount must be a number with up to two decimal places');
+		return null;
+	}
+	const [whole, fraction = ''] = str.split('.');
+	const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+	if (!Number.isSafeInteger(cents) || cents < 0) {
+		v.addError('coverageAmount', 'Coverage amount is too large');
+		return null;
+	}
+	return cents;
+}
+
 export const load: PageServerLoad = ({ params, locals }) => {
 	const u = requireUser(locals);
 	const id = requirePositiveId(params.id);
@@ -40,17 +60,7 @@ export const actions: Actions = {
 		const notes = v.optionalString(f.get('notes'), 'notes', { max: 2000 });
 
 		const coverageRaw = f.get('coverageAmount');
-		let coverageAmount: number | undefined;
-		if (coverageRaw !== '' && coverageRaw != null) {
-			const n = Number(coverageRaw);
-			if (!Number.isFinite(n)) {
-				v.addError('coverageAmount', 'coverageAmount must be a number');
-			} else if (n < 0) {
-				v.addError('coverageAmount', 'Coverage amount cannot be negative');
-			} else {
-				coverageAmount = n;
-			}
-		}
+		const coverageAmount = parseCoverageAmount(coverageRaw, v);
 
 		const currencyResult = parseCurrency(f.get('currency'), 'currency');
 		let currencyValue: string | undefined;
@@ -77,7 +87,7 @@ export const actions: Actions = {
 					provider: String(f.get('provider') || '').trim(),
 					policyNumber: String(f.get('policyNumber') || '').trim(),
 					coverageSummary: String(f.get('coverageSummary') || '').trim(),
-					coverageAmount: String(f.get('coverageAmount') || ''),
+					coverageAmount: String(coverageRaw ?? ''),
 					currency: String(f.get('currency') || ''),
 					startDate: String(f.get('startDate') || ''),
 					endDate: String(f.get('endDate') || ''),

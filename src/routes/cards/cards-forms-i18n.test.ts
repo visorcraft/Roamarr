@@ -25,7 +25,7 @@ const expectedMessages: Record<string, string> = {
 	card_benefit_type_baggage_delay: 'Baggage delay',
 	card_benefit_type_trip_cancellation: 'Trip cancellation',
 	card_benefit_coverage_label: 'Coverage',
-	card_benefit_coverage_placeholder: '0',
+	card_benefit_coverage_placeholder: '0.00',
 	card_benefit_currency_label: 'Currency',
 	card_benefit_currency_placeholder: 'USD',
 	card_benefit_notes_label: 'Notes',
@@ -104,7 +104,10 @@ test('edit page renders its strings from the catalog with no benefits', () => {
 	expect(body).toContain('Baggage delay');
 	expect(body).toContain('Trip cancellation');
 	expect(body).toMatch(/for="coverageAmount">Coverage(?:<!---->)?<\/label>/);
-	expect(body).toContain('placeholder="0"');
+	const coverageInput = body.match(/<input[^>]*name="coverageAmount"[^>]*>/)?.[0];
+	expect(coverageInput).toContain('placeholder="0.00"');
+	expect(coverageInput).toContain('step="0.01"');
+	expect(coverageInput).toContain('inputmode="decimal"');
 	expect(body).toMatch(/for="currency">Currency(?:<!---->)?<\/label>/);
 	expect(body).toContain('placeholder="USD"');
 	expect(body).toContain('placeholder="Optional"');
@@ -116,12 +119,13 @@ test('edit page renders its strings from the catalog with one benefit', () => {
 	const { body } = render(EditCardPage, {
 		props: {
 			data: buildEditData({
-				benefits: [{ id: 7, benefitType: 'trip_delay', coverageAmount: 500, currency: 'USD', notes: null }]
+				benefits: [{ id: 7, benefitType: 'trip_delay', coverageAmount: 50000, currency: 'USD', notes: null }]
 			}),
 			form: undefined
 		} as any
 	});
 	expect(body).not.toContain('No benefits added yet.');
+	expect(body).toContain('USD 500.00');
 	expect(body).toMatch(/>\s*Edit\s*<\/button>/);
 	expect(body).toMatch(/>\s*(?:<!---->)?Delete(?:<!---->)?<\/button>/);
 	expect(body).toContain('Delete this benefit?');

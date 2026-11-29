@@ -23,6 +23,8 @@ afterAll(() => {
 	ctx.close();
 });
 
+import { POST } from '../../../api/loyalty/+server';
+import { createLoyaltyProgram } from '$lib/server/repositories/profileRepo';
 import { load, actions } from './+page.server';
 import { loyaltyPrograms, auditLogs, users } from '$lib/server/db/mongrelSchema';
 import { eq as kitEq } from '@visorcraft/mongreldb-kit';
@@ -97,20 +99,6 @@ test('create action rejects empty program name', async () => {
 	expect(ctx.kit.selectFrom(loyaltyPrograms).executeSync()).toHaveLength(0);
 });
 
-test('create action rejects negative balance', async () => {
-	const user = makeUserLocals(ctx.kit);
-	const f = new FormData();
-	f.set('programName', 'Bad');
-	f.set('balance', '-50');
-
-	const result = (await actions.create(event(user.user, f))) as {
-		status: number;
-		data: { errors: Record<string, string> };
-	};
-	expect(result.status).toBe(400);
-	expect(result.data.errors.balance).toBe('Balance cannot be negative');
-});
-
 test('create action rate limits', async () => {
 	const user = makeUserLocals(ctx.kit);
 	for (let i = 0; i < 10; i++) {
@@ -128,4 +116,69 @@ test('create action rate limits', async () => {
 		data: { error: string };
 	};
 	expect(result.status).toBe(429);
+});
+
+test.each([['0', 0n], ['  ', null]])('create stores balance %j as %s', async (raw, balance) => {
+	const user = makeUserLocals(ctx.kit);
+	const f = new FormData();
+	f.set('programName', 'United');
+	f.set('balance', raw);
+
+	await expect(actions.create(event(user.user, f))).rejects.toMatchObject({ status: 303 });
+	const [row] = ctx.kit.selectFrom(loyaltyPrograms).executeSync();
+	expect(row.balance).toBe(balance);
+});
+
+test.each([
+	['123.45', 'Balance must be a non-negative integer'],
+	[' abc ', 'Balance must be a non-negative integer'],
+	['-50', 'Balance cannot be negative'],
+	['1e3', 'Balance must be a non-negative integer'],
+	['99999999999999999999', 'Balance must be a non-negative integer']
+])('create rejects balance %j and retains the submitted value', async (raw, error) => {
+	const user = makeUserLocals(ctx.kit);
+	const f = new FormData();
+	f.set('programName', 'United');
+	f.set('balance', raw);
+
+	expect(await actions.create(event(user.user, f))).toMatchObject({
+		status: 400,
+		data: { errors: { balance: error }, values: { balance: raw } }
+	});
+});
+
+test('repository create rejects a fractional balance', () => {
+	const user = makeUserLocals(ctx.kit);
+	const input = { programName: 'United', balance: 123.45 };
+	expect(() => createLoyaltyProgram(user.user.id, input)).toThrow(expect.objectContaining({
+		status: 400,
+		body: expect.objectContaining({ message: 'Balance must be a non-negative integer' })
+	}));
+});
+
+test.each([
+	[123.45, 400, null],
+	[-1, 400, null],
+	[true, 400, null],
+	[Number.MAX_SAFE_INTEGER + 1, 400, null],
+	[[5], 400, null],
+	[{ toString: 1 }, 400, null],
+	[0, 201, 0],
+	[Number.MAX_SAFE_INTEGER, 201, Number.MAX_SAFE_INTEGER],
+	[null, 201, null],
+	['', 201, null]
+])('loyalty POST with balance %j returns %s', async (balance, status, stored) => {
+	const user = makeUserLocals(ctx.kit);
+	const response = await POST({
+		...event(user.user),
+		request: new Request('http://localhost/api/loyalty', {
+			method: 'POST',
+			body: JSON.stringify({ programName: 'United', balance })
+		})
+	});
+	expect(response.status).toBe(status);
+	expect(await response.json()).toMatchObject(status === 400
+		? { errors: { balance: 'Balance must be a non-negative integer' } }
+		: { program: { balance: stored } }
+	);
 });

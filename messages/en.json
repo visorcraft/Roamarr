@@ -450,7 +450,7 @@
 	"card_benefit_type_baggage_delay": "Baggage delay",
 	"card_benefit_type_trip_cancellation": "Trip cancellation",
 	"card_benefit_coverage_label": "Coverage",
-	"card_benefit_coverage_placeholder": "0",
+	"card_benefit_coverage_placeholder": "0.00",
 	"card_benefit_currency_label": "Currency",
 	"card_benefit_currency_placeholder": "USD",
 	"card_benefit_notes_label": "Notes",

@@ -5,6 +5,7 @@
 	import SelectField from '$lib/components/SelectField.svelte';
 	import CancelButton from '$lib/components/CancelButton.svelte';
 	import ConfirmButton from '$lib/components/ConfirmButton.svelte';
+	import { formatCents } from '$lib/money';
 	import { m } from '$lib/paraglide/messages';
 	import type { PageData } from './$types';
 
@@ -46,6 +47,12 @@
 	const selectedTemplate = $derived(
 		data.templates.find((t) => String(t.id) === selectedTemplateId)
 	);
+
+	const centsToMajorInput = (cents: number | null | undefined) => {
+		if (cents == null) return '';
+		const digits = String(Math.abs(cents)).padStart(3, '0');
+		return `${cents < 0 ? '-' : ''}${digits.slice(0, -2)}.${digits.slice(-2)}`;
+	};
 </script>
 
 <header class="page-header">
@@ -149,7 +156,10 @@
 								name="coverageAmount"
 								label={m.card_benefit_coverage_label()}
 								type="number"
-								value={(editingBenefitValues?.coverageAmount as string | number | undefined) ?? b.coverageAmount ?? ''}
+								step="0.01"
+								min="0"
+								inputmode="decimal"
+								value={(editingBenefitValues?.coverageAmount as string | number | undefined) ?? centsToMajorInput(b.coverageAmount)}
 								placeholder={m.card_benefit_coverage_placeholder()}
 								disabled={benefitSubmitting}
 								errors={form?.errors ?? {}}
@@ -187,7 +197,7 @@
 							<div>
 								<span class="font-medium">{benefitTypes.find((bt) => bt.key === b.benefitType)?.label ?? b.benefitType}</span>
 								<span class="ml-2 font-mono text-sm text-muted">
-									{b.coverageAmount ?? '—'} {b.currency}
+									{b.coverageAmount != null ? formatCents(b.coverageAmount, b.currency) : '—'}
 								</span>
 								{#if b.notes}<p class="mt-1 text-sm text-muted">{b.notes}</p>{/if}
 							</div>
@@ -252,6 +262,9 @@
 			name="coverageAmount"
 			label={m.card_benefit_coverage_label()}
 			type="number"
+			step="0.01"
+			min="0"
+			inputmode="decimal"
 			value={(addBenefitValues?.coverageAmount as string | number | undefined) ?? ''}
 			placeholder={m.card_benefit_coverage_placeholder()}
 			disabled={benefitSubmitting || !!selectedTemplate}

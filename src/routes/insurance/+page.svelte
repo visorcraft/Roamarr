@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
+	import { formatCents } from '$lib/money';
 	import { html } from 'gridjs';
 	import { goto } from '$app/navigation';
 	import GridTable, { type FetchOpts, type GridFilter } from '$lib/components/GridTable.svelte';
@@ -59,7 +60,7 @@
 				const parts: string[] = [];
 				if (row.coverageAmount != null) {
 					parts.push(
-						`<span class="font-mono text-sm">${escapeHtml(row.coverageAmount)} ${escapeHtml(row.currency)}</span>`
+						`<span class="font-mono text-sm">${escapeHtml(formatCents(Number(row.coverageAmount), String(row.currency ?? 'USD')))}</span>`
 					);
 				}
 				if (row.coverageSummary) {

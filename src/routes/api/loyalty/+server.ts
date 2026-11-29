@@ -54,9 +54,9 @@ export const POST: RequestHandler = async ({ locals, request, getClientAddress }
 	const balance =
 		body.balance == null || (typeof body.balance === 'string' && body.balance.trim() === '')
 			? null
-			: typeof body.balance === 'boolean'
-				? NaN
-				: Number(body.balance);
+			: typeof body.balance === 'number' || typeof body.balance === 'string'
+				? Number(body.balance)
+				: NaN;
 	if (balance != null && (!Number.isSafeInteger(balance) || balance < 0)) {
 		validator.addError('balance', 'Balance must be a non-negative integer');
 	}

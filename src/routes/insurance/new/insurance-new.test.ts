@@ -1,5 +1,10 @@
+import { render } from 'svelte/server';
+import PolicyPage from './+page.svelte';
+import type { PageData } from './$types';
 import { test, expect, vi, beforeEach, afterAll } from 'vitest';
 import { resetRateLimit } from '$lib/server/rateLimit';
+
+vi.mock('$app/forms', () => ({ enhance: () => {} }));
 
 const ctx = vi.hoisted(() => ({
 	kit: null as unknown as import('@visorcraft/mongreldb-kit').KitDatabase,
@@ -56,7 +61,7 @@ test('create action adds a policy, logs audit, and redirects', async () => {
 	f.set('provider', 'Allianz');
 	f.set('policyNumber', 'PN-1');
 	f.set('coverageSummary', 'Comprehensive');
-	f.set('coverageAmount', '50000');
+	f.set('coverageAmount', '500');
 	f.set('currency', 'USD');
 	f.set('notes', 'Annual policy');
 
@@ -166,23 +171,6 @@ test('create action rejects foreign trip', async () => {
 	expect(ctx.kit.selectFrom(insurancePolicies).executeSync()).toHaveLength(0);
 });
 
-test('create action preserves coverage amount 0', async () => {
-	const user = makeUserLocals(ctx.kit);
-
-	const f = new FormData();
-	f.set('provider', 'Allianz');
-	f.set('coverageAmount', '0');
-	f.set('currency', 'USD');
-
-	await expect(actions.create(event(user.user, f))).rejects.toEqual(
-		expect.objectContaining({ status: 303 })
-	);
-
-	const rows = ctx.kit.selectFrom(insurancePolicies).executeSync();
-	expect(rows).toHaveLength(1);
-	expect(Number(rows[0].coverage_amount)).toBe(0);
-});
-
 test('create action rate limits repeated requests', async () => {
 	const user = makeUserLocals(ctx.kit);
 	for (let i = 0; i < 10; i++) {
@@ -203,4 +191,46 @@ test('create action rate limits repeated requests', async () => {
 	};
 	expect(result.status).toBe(429);
 	expect(result.data.error).toBe('Too many attempts. Try again later.');
+});
+
+test.each([['500.50', 50050n], ['0', 0n], ['', null], ['  ', null]])(
+	'create stores coverage %j as %s cents',
+	async (amount, cents) => {
+		const user = makeUserLocals(ctx.kit);
+		const f = new FormData();
+		f.set('provider', 'Allianz');
+		f.set('coverageAmount', amount);
+		f.set('currency', 'USD');
+
+		await expect(actions.create(event(user.user, f))).rejects.toMatchObject({ status: 303 });
+		const [row] = ctx.kit.selectFrom(insurancePolicies).executeSync();
+		expect(row.coverage_amount).toBe(cents);
+	}
+);
+
+test.each([
+	['-5', 'Coverage amount cannot be negative'],
+	['500.123', 'Coverage amount must be a number with up to two decimal places'],
+	[' abc ', 'Coverage amount must be a number with up to two decimal places'],
+	['99999999999999999', 'Coverage amount is too large']
+])('create rejects coverage %j and retains the submitted value', async (amount, error) => {
+	const user = makeUserLocals(ctx.kit);
+	const f = new FormData();
+	f.set('provider', 'Allianz');
+	f.set('coverageAmount', amount);
+	f.set('currency', 'USD');
+
+	expect(await actions.create(event(user.user, f))).toMatchObject({
+		status: 400,
+		data: { errors: { coverageAmount: error }, values: { coverageAmount: amount } }
+	});
+});
+
+test('create form renders a decimal coverage input', () => {
+	const { body } = render(PolicyPage, { props: { data: { trips: [] } as unknown as PageData } });
+	const coverageInput = body.match(/<input[^>]*name="coverageAmount"[^>]*>/)?.[0];
+	expect(coverageInput).toContain('placeholder="0.00"');
+	expect(coverageInput).toContain('step="0.01"');
+	expect(coverageInput).toContain('inputmode="decimal"');
+	expect(body).toMatch(/for="coverageAmount">Coverage amount(?:<!---->)?<\/label>/);
 });

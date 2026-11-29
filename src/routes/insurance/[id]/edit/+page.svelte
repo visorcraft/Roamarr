@@ -16,6 +16,12 @@
 	let isDirty = $state(false);
 
 	let policy = $derived(data.policy);
+
+	const centsToMajorInput = (cents: number | null | undefined) => {
+		if (cents == null) return '';
+		const digits = String(Math.abs(cents)).padStart(3, '0');
+		return `${cents < 0 ? '-' : ''}${digits.slice(0, -2)}.${digits.slice(-2)}`;
+	};
 </script>
 
 <header class="page-header">
@@ -71,10 +77,13 @@
 		<div class="grid gap-4 sm:grid-cols-2 sm:col-span-2">
 			<TextField
 				name="coverageAmount"
-				label="Coverage amount (cents)"
+				label="Coverage amount"
 				type="number"
-				value={(form?.values?.coverageAmount as string | number | undefined) ?? policy.coverageAmount ?? ''}
-				placeholder="0"
+				step="0.01"
+				min="0"
+				inputmode="decimal"
+				value={(form?.values?.coverageAmount as string | number | undefined) ?? centsToMajorInput(policy.coverageAmount)}
+				placeholder="0.00"
 				disabled={submitting}
 				errors={form?.errors ?? {}}
 			/>

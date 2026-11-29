@@ -27,12 +27,13 @@ export const actions: Actions = {
 
 		const balanceRaw = f.get('balance');
 		let balance: number | undefined;
-		if (balanceRaw !== '' && balanceRaw != null) {
-			const n = Number(balanceRaw);
-			if (!Number.isFinite(n)) {
-				v.addError('balance', 'balance must be a number');
-			} else if (n < 0) {
+		const trimmed = String(balanceRaw ?? '').trim();
+		if (trimmed) {
+			const n = Number(trimmed);
+			if (Number.isFinite(n) && n < 0) {
 				v.addError('balance', 'Balance cannot be negative');
+			} else if (!Number.isSafeInteger(n) || !/^\d+$/.test(trimmed)) {
+				v.addError('balance', 'Balance must be a non-negative integer');
 			} else {
 				balance = n;
 			}
@@ -45,7 +46,7 @@ export const actions: Actions = {
 				values: {
 					programName: String(f.get('programName') || '').trim(),
 					membershipNumber: String(f.get('membershipNumber') || '').trim(),
-					balance: String(f.get('balance') || ''),
+					balance: String(balanceRaw ?? ''),
 					notes: String(f.get('notes') || '').trim()
 				}
 			});

@@ -18,6 +18,26 @@ import { requirePositiveId } from '$lib/server/params';
 const allowedNetworks = ['visa', 'mc', 'amex', 'disc', 'other'] as const;
 const allowedBenefitTypes = ['trip_delay', 'baggage_delay', 'trip_cancellation', 'other'] as const;
 
+function parseCoverageAmount(raw: FormDataEntryValue | null, v: Validator): number | null {
+	const str = String(raw ?? '').trim();
+	if (!str) return null;
+	if (Number(str) < 0) {
+		v.addError('coverageAmount', 'Coverage amount cannot be negative');
+		return null;
+	}
+	if (!/^\d+(\.\d{1,2})?$/.test(str)) {
+		v.addError('coverageAmount', 'Coverage amount must be a number with up to two decimal places');
+		return null;
+	}
+	const [whole, fraction = ''] = str.split('.');
+	const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+	if (!Number.isSafeInteger(cents) || cents < 0) {
+		v.addError('coverageAmount', 'Coverage amount is too large');
+		return null;
+	}
+	return cents;
+}
+
 export const load: PageServerLoad = ({ params, locals }) => {
 	const u = requireUser(locals);
 	const id = requirePositiveId(params.id);
@@ -104,16 +124,7 @@ export const actions: Actions = {
 			const v = new Validator();
 			benefitType = v.enumValue(f.get('benefitType'), allowedBenefitTypes, 'benefitType');
 			const coverageRaw = f.get('coverageAmount');
-			if (coverageRaw !== '' && coverageRaw != null) {
-				const n = Number(coverageRaw);
-				if (!Number.isFinite(n)) {
-					v.addError('coverageAmount', 'coverageAmount must be a number');
-				} else if (n < 0) {
-					v.addError('coverageAmount', 'Coverage amount cannot be negative');
-				} else {
-					coverageAmount = n;
-				}
-			}
+			coverageAmount = parseCoverageAmount(coverageRaw, v);
 			const currencyResult = currency(f.get('currency'), 'currency');
 			if (!currencyResult.ok) {
 				v.addError('currency', currencyResult.error);
@@ -126,7 +137,7 @@ export const actions: Actions = {
 					errors: v.errors,
 					values: {
 						benefitType,
-						coverageAmount: coverageRaw,
+						coverageAmount: String(coverageRaw ?? ''),
 						currency: String(f.get('currency') || ''),
 						notes
 					}
@@ -160,17 +171,7 @@ export const actions: Actions = {
 		const v = new Validator();
 		const benefitType = v.enumValue(f.get('benefitType'), allowedBenefitTypes, 'benefitType');
 		const coverageRaw = f.get('coverageAmount');
-		let coverageAmount: number | null = null;
-		if (coverageRaw !== '' && coverageRaw != null) {
-			const n = Number(coverageRaw);
-			if (!Number.isFinite(n)) {
-				v.addError('coverageAmount', 'coverageAmount must be a number');
-			} else if (n < 0) {
-				v.addError('coverageAmount', 'Coverage amount cannot be negative');
-			} else {
-				coverageAmount = n;
-			}
-		}
+		const coverageAmount = parseCoverageAmount(coverageRaw, v);
 		const currencyResult = currency(f.get('currency'), 'currency');
 		let currencyValue: string | undefined;
 		if (!currencyResult.ok) {
@@ -186,7 +187,7 @@ export const actions: Actions = {
 				values: {
 					id: idResult.value,
 					benefitType,
-					coverageAmount: coverageRaw,
+					coverageAmount: String(coverageRaw ?? ''),
 					currency: String(f.get('currency') || ''),
 					notes
 				}

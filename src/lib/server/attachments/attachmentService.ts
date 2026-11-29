@@ -118,11 +118,22 @@ async function validateGpxContent(file: File): Promise<void> {
 const MAGIC_BYTES: Record<string, Uint8Array[]> = {
 	'image/jpeg': [new Uint8Array([0xff, 0xd8, 0xff])],
 	'image/png': [new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])],
-	'image/webp': [new Uint8Array([0x52, 0x49, 0x46, 0x46])],
 	'application/pdf': [new Uint8Array([0x25, 0x50, 0x44, 0x46])]
 };
 
 async function validateMagicBytes(file: File): Promise<void> {
+	if (file.type === 'image/webp') {
+		const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+		if (
+			header.length < 12 ||
+			![0x52, 0x49, 0x46, 0x46].every((byte, i) => header[i] === byte) ||
+			![0x57, 0x45, 0x42, 0x50].every((byte, i) => header[i + 8] === byte)
+		) {
+			throw error(400, 'File content does not match its extension/content type');
+		}
+		return;
+	}
+
 	const expected = MAGIC_BYTES[file.type];
 	if (!expected) return; // No magic-byte check for unknown types (they're rejected earlier anyway).
 	const prefix = new Uint8Array(await file.slice(0, Math.max(...expected.map((m) => m.length))).arrayBuffer());

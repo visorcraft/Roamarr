@@ -112,15 +112,32 @@ test('buildContentDisposition percent-encodes RFC 5987 special characters', () =
 	expect(result).toContain(`filename*=UTF-8''a%27b%28c%29d.pdf`);
 });
 
-test('canServeInline allows PDF and non-SVG images only', () => {
-	expect(canServeInline('application/pdf')).toBe(true);
-	expect(canServeInline('image/png')).toBe(true);
-	expect(canServeInline('image/jpeg')).toBe(true);
-	expect(canServeInline('image/webp')).toBe(true);
-	expect(canServeInline('image/svg+xml')).toBe(false);
-	expect(canServeInline('application/gpx+xml')).toBe(false);
-	expect(canServeInline('text/html')).toBe(false);
-	expect(canServeInline('application/octet-stream')).toBe(false);
+test.each(['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'])(
+	'canServeInline allows %s regardless of case, whitespace, or parameters',
+	(contentType) => {
+		expect(canServeInline(contentType)).toBe(true);
+		expect(canServeInline(contentType.toUpperCase())).toBe(true);
+		expect(canServeInline(` ${contentType} `)).toBe(true);
+		expect(canServeInline(`${contentType}; charset=utf-8`)).toBe(true);
+		expect(canServeInline(` ${contentType.toUpperCase()} ; name=foo `)).toBe(true);
+	}
+);
+
+test.each([
+	'image/svg+xml',
+	'image/svg+xml; charset=utf-8',
+	'IMAGE/SVG+XML',
+	'IMAGE/SVG+XML; charset=UTF-8',
+	'image/x-icon',
+	'image/tiff',
+	'image/bmp',
+	'application/gpx+xml',
+	'text/html',
+	'text/xml',
+	'application/octet-stream',
+	''
+])('canServeInline rejects "%s"', (contentType) => {
+	expect(canServeInline(contentType)).toBe(false);
 });
 
 test('buildContentDisposition escapes quotes/backslashes in filename and percent-encodes asterisk in filename*', () => {

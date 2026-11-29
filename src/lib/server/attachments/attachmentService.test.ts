@@ -59,7 +59,7 @@ describe('attachmentService', () => {
 		'application/pdf': new Uint8Array([0x25, 0x50, 0x44, 0x46]),
 		'image/png': new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
 		'image/jpeg': new Uint8Array([0xff, 0xd8, 0xff]),
-		'image/webp': new Uint8Array([0x52, 0x49, 0x46, 0x46])
+		'image/webp': new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x12, 0x34, 0x56, 0x78, 0x57, 0x45, 0x42, 0x50])
 	};
 
 	function fileFromString(s: string, name: string, type: string) {
@@ -102,6 +102,23 @@ describe('attachmentService', () => {
 
 	test('rejects content type mismatched to file bytes', async () => {
 		const file = new File(['not a real pdf'], 'fake.pdf', { type: 'application/pdf' });
+		await expect(createAttachment({ ownerId: userId, file, context: {} })).rejects.toMatchObject({ status: 400 });
+	});
+
+	test('accepts a WebP header with nonzero RIFF size bytes', async () => {
+		const file = fileFromString('image data', 'image.webp', 'image/webp');
+		const attachment = await createAttachment({ ownerId: userId, file, context: {} });
+		expect(attachment.contentType).toBe('image/webp');
+	});
+
+	test.each(['WAVE', 'AVI ', 'ACON'])('rejects RIFF type "%s" labeled as WebP', async (format) => {
+		const file = new File([`RIFF\x12\x34\x56\x78${format}`], 'fake.webp', { type: 'image/webp' });
+		await expect(createAttachment({ ownerId: userId, file, context: {} })).rejects.toMatchObject({ status: 400 });
+	});
+
+	test.each([4, 11])('rejects a WebP header truncated to %i bytes', async (length) => {
+		const header = Buffer.from(MAGIC_PREFIX['image/webp']!.subarray(0, length));
+		const file = new File([header], 'truncated.webp', { type: 'image/webp' });
 		await expect(createAttachment({ ownerId: userId, file, context: {} })).rejects.toMatchObject({ status: 400 });
 	});
 

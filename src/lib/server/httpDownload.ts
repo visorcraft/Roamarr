@@ -47,7 +47,17 @@ export function buildContentDisposition(filename: string, inline = false): strin
 	return `${inline ? 'inline' : 'attachment'}; filename="${ascii}"; filename*=UTF-8''${encoded}`;
 }
 
-/** Only PDF and non-SVG images may open inline; XML/HTML/SVG/GPX must always download. */
+const INLINE_SAFE_MIME_TYPES = new Set([
+	'application/pdf',
+	'image/jpeg',
+	'image/png',
+	'image/webp',
+	'image/gif',
+	'image/avif'
+]);
+
+/** Checks the lowercased, trimmed media type against the inline allowlist, ignoring parameters. */
 export function canServeInline(contentType: string): boolean {
-	return contentType === 'application/pdf' || (contentType.startsWith('image/') && contentType !== 'image/svg+xml');
+	const base = contentType.split(';', 1)[0]!.trim().toLowerCase();
+	return INLINE_SAFE_MIME_TYPES.has(base);
 }

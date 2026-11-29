@@ -163,10 +163,7 @@ export async function detachPolicy(event: RequestEvent) {
 
 export async function addCommentAction(event: RequestEvent) {
 	const { user, tripId, formData } = await withTripAction(event);
-	requireEditableTrip(user.id, tripId);
-	const body = String(formData.get('body') || '');
-	if (!body.trim()) throw error(400, 'Comment is required');
-	addComment(user.id, tripId, body);
+	addComment(user.id, tripId, String(formData.get('body') || ''));
 	throw redirect(303, `/trips/${tripId}`);
 }
 
@@ -174,7 +171,7 @@ export async function updateCommentAction(event: RequestEvent) {
 	const { user, tripId, formData } = await withTripAction(event);
 	const commentIdResult = positiveIdFromForm(formData.get('commentId'), 'commentId');
 	if (!commentIdResult.ok) throw error(400, commentIdResult.error);
-	updateComment(user.id, commentIdResult.value, String(formData.get('body') || ''));
+	updateComment(user.id, tripId, commentIdResult.value, String(formData.get('body') || ''));
 	throw redirect(303, `/trips/${tripId}`);
 }
 
@@ -182,7 +179,7 @@ export async function deleteCommentAction(event: RequestEvent) {
 	const { user, tripId, formData } = await withTripAction(event);
 	const commentIdResult = positiveIdFromForm(formData.get('commentId'), 'commentId');
 	if (!commentIdResult.ok) throw error(400, commentIdResult.error);
-	deleteComment(user.id, commentIdResult.value);
+	deleteComment(user.id, tripId, commentIdResult.value);
 	throw redirect(303, `/trips/${tripId}`);
 }
 

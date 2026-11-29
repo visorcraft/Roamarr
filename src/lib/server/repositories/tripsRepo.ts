@@ -434,26 +434,31 @@ export function createComment(userId: number, tripId: number, body: string): Tri
 	return toTripComment(row);
 }
 
-export function updateComment(userId: number, commentId: number, body: string): TripComment | null {
+export function getCommentById(commentId: number): TripComment | null {
+	const row = kit.selectFrom(tripComments).where(kitEq(tripComments.id, kitId(commentId))).executeSync()[0];
+	return row ? toTripComment(row) : null;
+}
+
+export function updateComment(userId: number, tripId: number, commentId: number, body: string): TripComment | null {
 	const updated = kit
 		.updateTable(tripComments)
 		.set({ body } as Update<typeof tripComments>)
-		.where(and(kitEq(tripComments.id, kitId(commentId)), kitEq(tripComments.user_id, kitId(userId))))
+		.where(and(
+			kitEq(tripComments.id, kitId(commentId)),
+			kitEq(tripComments.trip_id, kitId(tripId)),
+			kitEq(tripComments.user_id, kitId(userId))
+		))
 		.executeSync()[0];
 	if (!updated) return null;
 	publishTripChanged(num(updated.trip_id));
 	return toTripComment(updated);
 }
 
-export function deleteComment(userId: number, commentId: number): number {
-	const existing = kit
-		.selectFrom(tripComments)
-		.where(and(kitEq(tripComments.id, kitId(commentId)), kitEq(tripComments.user_id, kitId(userId))))
-		.executeSync()[0];
-	const deleted = kit
-		.deleteFrom(tripComments)
-		.where(and(kitEq(tripComments.id, kitId(commentId)), kitEq(tripComments.user_id, kitId(userId))))
-		.executeSync();
+export function deleteComment(userId: number, tripId: number, commentId: number, opts?: { allowAnyAuthor?: boolean }): number {
+	const tripComment = and(kitEq(tripComments.id, kitId(commentId)), kitEq(tripComments.trip_id, kitId(tripId)));
+	const predicate = opts?.allowAnyAuthor ? tripComment : and(tripComment, kitEq(tripComments.user_id, kitId(userId)));
+	const existing = kit.selectFrom(tripComments).where(predicate).executeSync()[0];
+	const deleted = kit.deleteFrom(tripComments).where(predicate).executeSync();
 	if (Number(deleted) > 0 && existing) publishTripChanged(num(existing.trip_id));
 	return Number(deleted);
 }

@@ -8,34 +8,55 @@ vi.mock('./db', async () => {
 });
 import { kit } from './db';
 
-import { makeUser, makeTrip } from '../../../tests/helpers';
+import { makeUser, makeTrip, makeShare } from '../../../tests/helpers';
+import { listComments, addComment, updateComment, deleteComment } from './tripComments';
+import { deleteShare, getCommentById } from './repositories/tripsRepo';
+import { listAuditLogs } from './audit';
 
+function setupComment() {
+	const owner = makeUser(kit);
+	const author = makeUser(kit);
+	const trip = makeTrip(kit, owner.id);
+	const share = makeShare(kit, { tripId: trip.id, sharedWithUserId: author.id, permission: 'edit' });
+	const comment = addComment(author.id, trip.id, ' Hello ');
+	return { owner, author, trip, share, comment };
+}
 
-import { listComments, addComment, deleteComment } from './tripComments';
-import { tripComments } from './db/mongrelSchema';
-import { eq } from '@visorcraft/mongreldb-kit';
-
-test('comment lifecycle', () => {
-	const u = makeUser(kit, { email: 'c@x.c', passwordHash: 'x', displayName: 'U' });
-	const t = makeTrip(kit, u.id, { name: 'T' });
-
-	const comment = addComment(u.id, t.id, 'Hello');
-	expect(listComments(t.id).map((c) => c.body)).toEqual(['Hello']);
-
-	deleteComment(u.id, comment.id);
-	expect(
-		kit.selectFrom(tripComments).where(eq(tripComments.id, BigInt(comment.id))).executeSync()[0]
-	).toBeUndefined();
+test('an active collaborator can add, update, and delete their own comment', () => {
+	const { author, trip, comment } = setupComment();
+	expect(listComments(trip.id).map((c) => c.body)).toEqual(['Hello']);
+	expect(() => updateComment(author.id, trip.id, comment.id, '  ')).toThrow(expect.objectContaining({ status: 400 }));
+	expect(updateComment(author.id, trip.id, comment.id, ' Updated ').body).toBe('Updated');
+	expect(deleteComment(author.id, trip.id, comment.id)).toBe(1);
+	expect(getCommentById(comment.id)).toBeNull();
+	expect(() => deleteComment(author.id, trip.id, comment.id)).toThrow(expect.objectContaining({ status: 404 }));
 });
 
-test('deleteComment only removes the users own comment', () => {
-	const a = makeUser(kit, { email: 'a@x.c', passwordHash: 'x', displayName: 'A' });
-	const b = makeUser(kit, { email: 'b@x.c', passwordHash: 'x', displayName: 'B' });
-	const t = makeTrip(kit, a.id, { name: 'T' });
-	const comment = addComment(a.id, t.id, 'Mine');
+test.each(['revoked author', 'wrong trip', 'other collaborator'])('%s cannot update or delete the comment', (scenario) => {
+	const { owner, author, trip, share, comment } = setupComment();
+	let userId = author.id;
+	let tripId = trip.id;
+	if (scenario === 'revoked author') {
+		deleteShare(share.id);
+		expect(() => addComment(author.id, trip.id, 'Again')).toThrow(expect.objectContaining({ status: 404 }));
+	} else if (scenario === 'wrong trip') {
+		tripId = makeTrip(kit, author.id).id;
+	} else {
+		userId = makeUser(kit).id;
+		makeShare(kit, { tripId: trip.id, sharedWithUserId: userId, permission: 'edit' });
+	}
+	expect(() => updateComment(userId, tripId, comment.id, 'Changed')).toThrow(expect.objectContaining({ status: 404 }));
+	expect(() => deleteComment(userId, tripId, comment.id)).toThrow(expect.objectContaining({ status: 404 }));
+	expect(getCommentById(comment.id)).toMatchObject({ userId: author.id, body: 'Hello' });
+	expect(listAuditLogs({ userId: owner.id, action: 'trip_comment_moderate_delete' }).logs).toEqual([]);
+});
 
-	deleteComment(b.id, comment.id);
-	expect(
-		kit.selectFrom(tripComments).where(eq(tripComments.id, BigInt(comment.id))).executeSync()[0]
-	).toBeDefined();
+test('the trip owner can moderate another author’s comment and the deletion is audited', () => {
+	const { owner, author, trip, comment } = setupComment();
+	expect(() => updateComment(owner.id, trip.id, comment.id, 'Changed')).toThrow(expect.objectContaining({ status: 404 }));
+	expect(deleteComment(owner.id, trip.id, comment.id)).toBe(1);
+	expect(getCommentById(comment.id)).toBeNull();
+	expect(listAuditLogs({ userId: owner.id, action: 'trip_comment_moderate_delete' }).logs).toMatchObject([
+		{ entityType: 'trip_comment', entityId: comment.id, meta: { tripId: trip.id, authorUserId: author.id } }
+	]);
 });

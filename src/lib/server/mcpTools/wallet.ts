@@ -1,6 +1,7 @@
 import type { McpToolModule } from './context';
 import { requireEditableTrip } from '../ownership';
 import { requireViewableTrip } from '../ownership';
+import { canViewDetails } from '../sharing';
 import { logAudit } from '../audit';
 import type { TravelDocumentType } from '../db/mongrelSchema';
 import { projectCard } from '../mcpHelpers';
@@ -8,7 +9,7 @@ import { projectLoyalty } from '../mcpHelpers';
 import { projectInsurance } from '../mcpHelpers';
 import { projectTravelDocument } from '../mcpHelpers';
 import { paginateList } from '../mcpHelpers';
-import { textResult } from './context';
+import { canReadPrivateDetails, textResult } from './context';
 
 export const walletTools: McpToolModule = {
 	'roamarr_card_list': {
@@ -250,15 +251,16 @@ export const walletTools: McpToolModule = {
 	},
 	'roamarr_doc_link_list': {
 		scope: 'doc-links:read',
-		handler: async ({ userId, args }) => {
+		handler: async ({ userId, scopes, args }) => {
 			const { listDocumentLinksForTrip } = await import('../repositories/tripMiscRepo');
 			const tripId = Number(args.tripId);
-			requireViewableTrip(userId, tripId);
+			const trip = requireViewableTrip(userId, tripId);
+			const includePrivate = canReadPrivateDetails(scopes) && canViewDetails(userId, trip);
 			const links = listDocumentLinksForTrip(tripId);
 			const page = paginateList(links, args, (l) => l.id);
 			return textResult({
 				tripId,
-				items: page.items,
+				items: includePrivate ? page.items : page.items.map((link) => ({ ...link, notes: null })),
 				nextCursor: page.nextCursor,
 			});
 		}

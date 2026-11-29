@@ -211,14 +211,19 @@ export const placesAndMediaTools: McpToolModule = {
 	},
 	'roamarr_place_links_list': {
 		scope: 'saved-places:read',
-		handler: async ({ userId, args }) => {
+		handler: async ({ userId, scopes, args }) => {
 			const { getPlaceById } = await import('../places');
 			const { listPlaceLinks } = await import('../placeLinks');
 			const placeId = Number(args.placeId);
 			if (!getPlaceById(placeId, userId)) return { content: [{ type: 'text' as const, text: 'Place not found' }], isError: true };
 			const links = listPlaceLinks(placeId);
 			const page = paginateList(links, args, (l) => l.id);
-			return textResult({ placeId, items: page.items, nextCursor: page.nextCursor });
+			const includePrivate = canReadPrivateDetails(scopes);
+			return textResult({
+				placeId,
+				items: includePrivate ? page.items : page.items.map((link) => ({ ...link, notes: null })),
+				nextCursor: page.nextCursor
+			});
 		}
 	},
 	'roamarr_place_links_create': {

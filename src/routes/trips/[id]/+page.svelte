@@ -1080,7 +1080,13 @@
 									</form>
 								{:else}
 									<div class="min-w-0 flex-1"><strong>{entry.title}</strong><p class="trip-modern-panel-muted text-sm">{entry.entryDate}</p><MarkdownText text={entry.body} class="mt-1 text-sm" /></div>
-									{#if isEditor}<button type="button" class="icon-button icon-button-sm shrink-0" aria-label={`Edit ${entry.title}`} onclick={() => (editingJournalEntryId = entry.id)}><Icon name="edit" class="h-4 w-4" /></button>{/if}
+									{#if isEditor}
+										<button type="button" class="icon-button icon-button-sm shrink-0" aria-label={`Edit ${entry.title}`} onclick={() => (editingJournalEntryId = entry.id)}><Icon name="edit" class="h-4 w-4" /></button>
+										<form method="POST" action="?/deleteJournalEntry" use:enhance={notesAction}>
+											<input type="hidden" name="entryId" value={entry.id} />
+											<ConfirmButton type="submit" class="btn btn-danger btn-sm" aria-label={`Delete journal entry ${entry.title}`} message={`Delete journal entry “${entry.title}”?`}>Delete</ConfirmButton>
+										</form>
+									{/if}
 								{/if}
 							</div>
 						{/each}
@@ -1090,7 +1096,7 @@
 					<div class="mt-4 trip-modern-list">
 						{#each data.comments as c (c.id)}
 							<div class="trip-modern-list-row">
-								{#if editingCommentId === c.id}
+								{#if isEditor && c.userId === data.user?.id && editingCommentId === c.id}
 									<form method="POST" action="?/updateComment" class="trip-modern-form-grid mt-0 w-full" use:enhance={notesAction}>
 										<input type="hidden" name="commentId" value={c.id} />
 										<textarea name="body" rows="4" class="input text-sm" required>{c.body}</textarea>
@@ -1098,7 +1104,13 @@
 									</form>
 								{:else}
 									<div class="min-w-0 flex-1"><strong>{c.displayName}</strong><p class="trip-modern-panel-muted text-xs">{formatDateTime(c.createdAt)}</p><MarkdownText text={c.body} class="mt-1 text-sm" /></div>
-									{#if c.userId === data.user?.id}<button type="button" class="icon-button icon-button-sm shrink-0" aria-label="Edit note" onclick={() => (editingCommentId = c.id)}><Icon name="edit" class="h-4 w-4" /></button>{/if}
+									{#if isEditor && c.userId === data.user?.id}<button type="button" class="icon-button icon-button-sm shrink-0" aria-label="Edit note" onclick={() => (editingCommentId = c.id)}><Icon name="edit" class="h-4 w-4" /></button>{/if}
+								{/if}
+								{#if isEditor && (c.userId === data.user?.id || data.owner === true)}
+									<form method="POST" action="?/deleteComment" use:enhance={notesAction}>
+										<input type="hidden" name="commentId" value={c.id} />
+										<ConfirmButton type="submit" class="btn btn-danger btn-sm" aria-label={`Delete comment by ${c.displayName}`} message={`Delete this comment by ${c.displayName}?`}>Delete</ConfirmButton>
+									</form>
 								{/if}
 							</div>
 						{/each}
@@ -1155,6 +1167,12 @@
 									<a href={link.url} target="_blank" rel="noopener noreferrer" class="link">{link.label}</a>
 									{#if link.notes}<p class="trip-modern-panel-muted text-sm">{link.notes}</p>{/if}
 								</div>
+								{#if isEditor}
+									<form method="POST" action="?/deleteDocumentLink" use:enhance={refreshTripAction}>
+										<input type="hidden" name="linkId" value={link.id} />
+										<ConfirmButton type="submit" class="btn btn-danger btn-sm" aria-label={`Delete link ${link.label}`} message={`Delete the link “${link.label}”?`}>Delete</ConfirmButton>
+									</form>
+								{/if}
 							</div>
 						{/each}
 					</div>

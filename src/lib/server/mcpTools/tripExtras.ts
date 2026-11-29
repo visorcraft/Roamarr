@@ -1,11 +1,8 @@
 import type { McpToolModule } from './context';
 import { error } from '@sveltejs/kit';
 import * as tripsRepo from '../repositories/tripsRepo';
-import { requireEditableTrip } from '../ownership';
-import { requireViewableTrip } from '../ownership';
-import { canEdit } from '../sharing';
-import { canViewDetails } from '../sharing';
-import { companionViewerProjection } from '../sharing';
+import { requireEditableTrip, requireViewableTrip } from '../ownership';
+import { canEdit, canViewDetails, companionViewerProjection } from '../sharing';
 import { logAudit } from '../audit';
 import { Validator } from '../validation';
 import type { CompanionCategory } from '../db/mongrelSchema';
@@ -16,14 +13,15 @@ import { textResult, canReadPrivateDetails, projectMailHold } from './context';
 export const tripExtrasTools: McpToolModule = {
 	'roamarr_companion_list': {
 		scope: 'companions:read',
-		handler: async ({ userId, args }) => {
+		handler: async ({ userId, scopes, args }) => {
 			const { listTripCompanions } = await import('../tripCompanions');
 			const tripId = Number(args.tripId);
 			const trip = requireViewableTrip(userId, tripId);
+			const includePrivate = canEdit(userId, trip) && canViewDetails(userId, trip) && canReadPrivateDetails(scopes);
 			const items = listTripCompanions(tripId);
 			return textResult({
 				tripId,
-				items: canEdit(userId, trip) ? items : items.map(companionViewerProjection)
+				items: includePrivate ? items : items.map(companionViewerProjection)
 			});
 		}
 	},
@@ -403,11 +401,13 @@ export const tripExtrasTools: McpToolModule = {
 	},
 	'roamarr_medication_list': {
 		scope: 'medications:read',
-		handler: async ({ userId, args }) => {
+		handler: async ({ userId, scopes, args }) => {
 			const { listMedicationsForTrip } = await import('../repositories/tripMiscRepo');
 			const tripId = Number(args.tripId);
-			requireEditableTrip(userId, tripId);
-			return textResult({ tripId, items: listMedicationsForTrip(tripId) });
+			const trip = requireEditableTrip(userId, tripId);
+			const includePrivate = canReadPrivateDetails(scopes) && canViewDetails(userId, trip);
+			const items = listMedicationsForTrip(tripId);
+			return textResult({ tripId, items: includePrivate ? items : items.map((item) => ({ ...item, notes: null })) });
 		}
 	},
 	'roamarr_medication_create': {
@@ -440,11 +440,16 @@ export const tripExtrasTools: McpToolModule = {
 	},
 	'roamarr_important_item_list': {
 		scope: 'items:read',
-		handler: async ({ userId, args }) => {
+		handler: async ({ userId, scopes, args }) => {
 			const { listImportantItemsForTrip } = await import('../repositories/tripMiscRepo');
 			const tripId = Number(args.tripId);
-			requireEditableTrip(userId, tripId);
-			return textResult({ tripId, items: listImportantItemsForTrip(tripId) });
+			const trip = requireEditableTrip(userId, tripId);
+			const includePrivate = canReadPrivateDetails(scopes) && canViewDetails(userId, trip);
+			const items = listImportantItemsForTrip(tripId);
+			return textResult({
+				tripId,
+				items: includePrivate ? items : items.map((item) => ({ ...item, serialNumber: null, trackerId: null, notes: null }))
+			});
 		}
 	},
 	'roamarr_important_item_create': {
@@ -475,11 +480,13 @@ export const tripExtrasTools: McpToolModule = {
 	},
 	'roamarr_entry_requirement_list': {
 		scope: 'requirements:read',
-		handler: async ({ userId, args }) => {
+		handler: async ({ userId, scopes, args }) => {
 			const { listEntryRequirementsForTrip } = await import('../repositories/tripMiscRepo');
 			const tripId = Number(args.tripId);
-			requireEditableTrip(userId, tripId);
-			return textResult({ tripId, items: listEntryRequirementsForTrip(tripId) });
+			const trip = requireEditableTrip(userId, tripId);
+			const includePrivate = canReadPrivateDetails(scopes) && canViewDetails(userId, trip);
+			const items = listEntryRequirementsForTrip(tripId);
+			return textResult({ tripId, items: includePrivate ? items : items.map((item) => ({ ...item, notes: null })) });
 		}
 	},
 	'roamarr_entry_requirement_create': {
@@ -552,14 +559,16 @@ export const tripExtrasTools: McpToolModule = {
 		scope: 'comments:write',
 		confirm: true,
 		handler: async ({ userId, args }) => {
-			const { deleteComment } = await import('../repositories/tripsRepo');
-			const id = Number(args.commentId);
-			const n = deleteComment(userId, id);
-			// deleteComment enforces user_id match; 0 means the comment
-			// doesn't exist or wasn't authored by this user. Treat as
-			// not-found so a non-author can't probe for comment ids.
+			const id = toPositiveIdArg(args.commentId);
+			if (id === null) return { content: [{ type: 'text' as const, text: 'Comment not found' }], isError: true };
+			const existing = tripsRepo.getCommentById(id);
+			if (!existing || existing.userId !== userId) {
+				return { content: [{ type: 'text' as const, text: 'Comment not found' }], isError: true };
+			}
+			requireEditableTrip(userId, existing.tripId);
+			const n = tripsRepo.deleteComment(userId, existing.tripId, id);
 			if (n === 0) return { content: [{ type: 'text' as const, text: 'Comment not found' }], isError: true };
-			logAudit(userId, 'mcp_comment_delete', 'trip_comment', id, {});
+			logAudit(userId, 'mcp_comment_delete', 'trip_comment', id, { tripId: existing.tripId });
 			return textResult({ ok: true, commentId: id });
 		}
 	},

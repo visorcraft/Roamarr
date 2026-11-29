@@ -30,6 +30,7 @@ import { getSettings, updateSettings } from './settings';
 import { currentTripRev } from './eventBus';
 import { MCP_TOOL_REGISTRY } from './mcpTools';
 import { MCP_TOOL_DEFINITIONS } from './mcpToolDefinitions';
+import { listAuditLogs } from './audit';
 
 async function connect(userId: number, scopes: Scope[]) {
 	const server = createMcpServer(userId, scopes);
@@ -139,10 +140,11 @@ describe('mcpServer', () => {
 	});
 
 	test('companion update rejects a non-boolean flag', async () => {
+		updateSettings({ allowMcpPii: true });
 		const trip = tripsRepo.createTrip(userId, { name: 'Validation trip' });
 		const { insertTripCompanion } = await import('./tripCompanions');
 		const companion = insertTripCompanion(userId, trip.id, { name: 'Pat', needsCarSeat: true });
-		const { client } = await connect(userId, ['companions:read', 'companions:write']);
+		const { client } = await connect(userId, ['private-details:read', 'companions:read', 'companions:write']);
 		const res: any = await client.callTool({ name: 'roamarr_companion_update', arguments: { companionId: companion.id, needsCarSeat: 'false' } });
 		expect(res.isError).toBe(true);
 		const listed: any = await client.callTool({ name: 'roamarr_companion_list', arguments: { tripId: trip.id } });
@@ -163,10 +165,11 @@ describe('mcpServer', () => {
 	});
 
 	test('companion update with only a category leaves every other field untouched', async () => {
+		updateSettings({ allowMcpPii: true });
 		const trip = tripsRepo.createTrip(userId, { name: 'Validation trip' });
 		const { insertTripCompanion } = await import('./tripCompanions');
 		const companion = insertTripCompanion(userId, trip.id, { name: 'Pat', category: 'adult', dietary: 'vegan', needsCarSeat: true, notes: 'keep me' });
-		const { client } = await connect(userId, ['companions:read', 'companions:write']);
+		const { client } = await connect(userId, ['private-details:read', 'companions:read', 'companions:write']);
 		const res: any = await client.callTool({ name: 'roamarr_companion_update', arguments: { companionId: companion.id, category: 'child' } });
 		expect(res.isError).toBeFalsy();
 		const listed: any = await client.callTool({ name: 'roamarr_companion_list', arguments: { tripId: trip.id } });
@@ -179,10 +182,11 @@ describe('mcpServer', () => {
 	});
 
 	test('companion update with an explicit null flag leaves the stored flag unchanged', async () => {
+		updateSettings({ allowMcpPii: true });
 		const trip = tripsRepo.createTrip(userId, { name: 'Validation trip' });
 		const { insertTripCompanion } = await import('./tripCompanions');
 		const companion = insertTripCompanion(userId, trip.id, { name: 'Pat', needsCarSeat: true });
-		const { client } = await connect(userId, ['companions:read', 'companions:write']);
+		const { client } = await connect(userId, ['private-details:read', 'companions:read', 'companions:write']);
 		const res: any = await client.callTool({ name: 'roamarr_companion_update', arguments: { companionId: companion.id, needsCarSeat: null } });
 		expect(res.isError).toBeFalsy();
 		const listed: any = await client.callTool({ name: 'roamarr_companion_list', arguments: { tripId: trip.id } });
@@ -190,8 +194,9 @@ describe('mcpServer', () => {
 	});
 
 	test('companion create rejects a non-boolean flag and stores exact values', async () => {
+		updateSettings({ allowMcpPii: true });
 		const trip = tripsRepo.createTrip(userId, { name: 'Create trip' });
-		const { client } = await connect(userId, ['companions:read', 'companions:write']);
+		const { client } = await connect(userId, ['private-details:read', 'companions:read', 'companions:write']);
 		const bad: any = await client.callTool({ name: 'roamarr_companion_create', arguments: { tripId: trip.id, name: 'Pat', needsCarSeat: 'false' } });
 		expect(bad.isError).toBe(true);
 		const before: any = await client.callTool({ name: 'roamarr_companion_list', arguments: { tripId: trip.id } });
@@ -219,8 +224,10 @@ describe('mcpServer', () => {
 	});
 
 	test('mobile trip workflows preserve full user-entered fields', async () => {
+		updateSettings({ allowMcpPii: true });
 		const trip = tripsRepo.createTrip(userId, { name: 'Complete mobile trip' });
 		const { client } = await connect(userId, [
+			'private-details:read',
 			'companions:read', 'companions:write', 'journal:read', 'journal:write',
 			'home-tasks:read', 'home-tasks:write', 'medications:read', 'medications:write',
 			'items:read', 'items:write', 'requirements:read', 'requirements:write',
@@ -360,8 +367,9 @@ describe('mcpServer', () => {
 	});
 
 	test('entry requirement update validates status, dueDate, and notes', async () => {
+		updateSettings({ allowMcpPii: true });
 		const trip = tripsRepo.createTrip(userId, { name: 'Requirement trip' });
-		const { client } = await connect(userId, ['requirements:read', 'requirements:write']);
+		const { client } = await connect(userId, ['private-details:read', 'requirements:read', 'requirements:write']);
 		const created: any = await client.callTool({
 			name: 'roamarr_entry_requirement_create',
 			arguments: { tripId: trip.id, country: 'JP', requirementType: 'visa', status: 'in_progress', dueDate: '2026-07-01', notes: 'online form' }
@@ -2949,6 +2957,43 @@ describe('mcpServer', () => {
 		return { ownerId, otherId, trip };
 	}
 
+	test('MCP comment deletion requires current edit access, authorship, and confirmation', async () => {
+		const { ownerId, otherId: authorId, trip } = setupSharedTrip('edit');
+		const share = tripsRepo.getDirectShareForTrip(trip.id, authorId)!;
+		const otherEditorId = makeUser(ctx.kit).id;
+		makeShare(ctx.kit, { tripId: trip.id, sharedWithUserId: otherEditorId, permission: 'edit' });
+		const comment = tripsRepo.createComment(authorId, trip.id, 'Keep until confirmed');
+		const { client: author } = await connect(authorId, ['comments:write']);
+		const remove = (client: Client, confirm: boolean) => client.callTool({
+			name: 'roamarr_comment_delete',
+			arguments: { commentId: comment.id, confirm }
+		});
+
+		tripsRepo.deleteShare(share.id);
+		expect(await remove(author, true)).toMatchObject({ isError: true });
+		expect(tripsRepo.getCommentById(comment.id)).toEqual(comment);
+		tripsRepo.createShare({ tripId: trip.id, sharedWithUserId: authorId, permission: 'edit' });
+
+		for (const userId of [ownerId, otherEditorId]) {
+			const { client } = await connect(userId, ['comments:write']);
+			expect(await remove(client, true)).toMatchObject({
+				isError: true,
+				content: [{ type: 'text', text: 'Comment not found' }]
+			});
+			expect(tripsRepo.getCommentById(comment.id)).toEqual(comment);
+		}
+
+		expect(await remove(author, false)).toMatchObject({ isError: true });
+		expect(tripsRepo.getCommentById(comment.id)).toEqual(comment);
+		expect(listAuditLogs({ userId: authorId, action: 'mcp_comment_delete' }).logs).toEqual([]);
+		const deleted = await remove(author, true);
+		expect(deleted.isError).toBeFalsy();
+		expect(tripsRepo.getCommentById(comment.id)).toBeNull();
+		expect(listAuditLogs({ userId: authorId, action: 'mcp_comment_delete' }).logs).toMatchObject([
+			{ entityType: 'trip_comment', entityId: comment.id, meta: { tripId: trip.id } }
+		]);
+	});
+
 	describe('shared-trip access (editors and viewers)', () => {
 
 		test('editor can poll_list / expense_list / companion_list on shared trip', async () => {
@@ -3145,7 +3190,8 @@ describe('mcpServer', () => {
 		});
 
 		test('viewer reading companion:// gets private fields redacted (matches roamarr_companion_list)', async () => {
-			const { ownerId, otherId, trip } = setupSharedTrip('read');
+			updateSettings({ allowMcpPii: true });
+			const { ownerId, otherId, trip } = setupSharedTrip('read', true);
 			const { insertTripCompanion } = await import('./tripCompanions');
 			const c = insertTripCompanion(ownerId, trip.id, {
 				name: 'Visible',
@@ -3153,7 +3199,7 @@ describe('mcpServer', () => {
 				allergies: 'peanut',
 				dietary: 'vegetarian'
 			});
-			const { client } = await connect(otherId, ['companions:read']);
+			const { client } = await connect(otherId, ['companions:read', 'private-details:read']);
 			const res = await client.readResource({ uri: `companion://${c.id}` });
 			const text = (res.contents[0] as { text?: string })?.text ?? '';
 			const companion = JSON.parse(text).companion;
@@ -3164,10 +3210,14 @@ describe('mcpServer', () => {
 			expect(text).not.toContain('penicillin');
 			expect(text).not.toContain('peanut');
 			expect(text).not.toContain('vegetarian');
+			const listed: any = await client.callTool({ name: 'roamarr_companion_list', arguments: { tripId: trip.id } });
+			expect(listed.isError).toBeFalsy();
+			expect(JSON.parse(listed.content[0].text).items).toEqual([companion]);
 		});
 
 		test('editor reading companion:// still gets the full row', async () => {
-			const { ownerId, otherId, trip } = setupSharedTrip('edit');
+			updateSettings({ allowMcpPii: true });
+			const { ownerId, otherId, trip } = setupSharedTrip('edit', true);
 			const { insertTripCompanion } = await import('./tripCompanions');
 			const c = insertTripCompanion(ownerId, trip.id, {
 				name: 'Visible',
@@ -3175,7 +3225,7 @@ describe('mcpServer', () => {
 				allergies: 'peanut',
 				dietary: 'vegetarian'
 			});
-			const { client } = await connect(otherId, ['companions:read']);
+			const { client } = await connect(otherId, ['private-details:read', 'companions:read']);
 			const res = await client.readResource({ uri: `companion://${c.id}` });
 			const text = (res.contents[0] as { text?: string })?.text ?? '';
 			const companion = JSON.parse(text).companion;
@@ -3263,7 +3313,8 @@ describe('mcpServer', () => {
 		});
 
 		test('owner and edit-share viewer get full companion rows', async () => {
-			const { ownerId, otherId, trip } = setupSharedTrip('edit');
+			updateSettings({ allowMcpPii: true });
+			const { ownerId, otherId, trip } = setupSharedTrip('edit', true);
 			const { insertTripCompanion } = await import('./tripCompanions');
 			const companion = insertTripCompanion(ownerId, trip.id, {
 				name: 'Sam',
@@ -3286,7 +3337,7 @@ describe('mcpServer', () => {
 				[ownerId, 'owner'],
 				[otherId, 'edit-share viewer']
 			] as const) {
-				const { client } = await connect(viewerId, ['companions:read']);
+				const { client } = await connect(viewerId, ['private-details:read', 'companions:read']);
 				const res: any = await client.callTool({ name: 'roamarr_companion_list', arguments: { tripId: trip.id } });
 				expect(res.isError, label).toBeFalsy();
 				const row = JSON.parse(res.content[0].text).items.find((r: any) => r.id === companion.id);
@@ -3328,7 +3379,8 @@ describe('mcpServer', () => {
 		});
 
 		test('owner and edit-share viewer get the full private-module lists', async () => {
-			const { ownerId, otherId, trip } = setupSharedTrip('edit');
+			updateSettings({ allowMcpPii: true });
+			const { ownerId, otherId, trip } = setupSharedTrip('edit', true);
 			const { addMedication } = await import('./tripMedications');
 			const { addImportantItem } = await import('./tripImportantItems');
 			const { addEntryRequirement } = await import('./tripEntryRequirements');
@@ -3339,7 +3391,7 @@ describe('mcpServer', () => {
 				[ownerId, 'owner'],
 				[otherId, 'edit-share viewer']
 			] as const) {
-				const { client } = await connect(viewerId, ['medications:read', 'items:read', 'requirements:read']);
+				const { client } = await connect(viewerId, ['private-details:read', 'medications:read', 'items:read', 'requirements:read']);
 				const meds: any = await client.callTool({ name: 'roamarr_medication_list', arguments: { tripId: trip.id } });
 				expect(meds.isError, label).toBeFalsy();
 				expect(JSON.parse(meds.content[0].text).items[0].notes).toBe('take with food');
@@ -3349,6 +3401,46 @@ describe('mcpServer', () => {
 				const reqs: any = await client.callTool({ name: 'roamarr_entry_requirement_list', arguments: { tripId: trip.id } });
 				expect(reqs.isError, label).toBeFalsy();
 				expect(JSON.parse(reqs.content[0].text).items[0].notes).toBe('gate code 4451');
+			}
+		});
+
+		test.each([
+			{ gate: 'all gates enabled', allowMcpPii: true, privateScope: true, showDetails: true, visible: true },
+			{ gate: 'admin setting disabled', allowMcpPii: false, privateScope: true, showDetails: true, visible: false },
+			{ gate: 'private scope missing', allowMcpPii: true, privateScope: false, showDetails: true, visible: false },
+			{ gate: 'share details disabled', allowMcpPii: true, privateScope: true, showDetails: false, visible: false }
+		])('private fields on shared-trip reads with $gate', async ({ allowMcpPii, privateScope, showDetails, visible }) => {
+			updateSettings({ allowMcpPii });
+			const { ownerId, otherId, trip } = setupSharedTrip('edit', showDetails);
+			const { insertTripCompanion } = await import('./tripCompanions');
+			const { addMedication } = await import('./tripMedications');
+			const { addImportantItem } = await import('./tripImportantItems');
+			const { addEntryRequirement } = await import('./tripEntryRequirements');
+			const { createDocumentLink } = await import('./tripDocumentLinks');
+			const companion = insertTripCompanion(ownerId, trip.id, { name: 'Sam', notes: 'Companion note', allergies: 'Peanut' });
+			addMedication(ownerId, trip.id, { name: 'Medicine', notes: 'Take with food' });
+			addImportantItem(ownerId, trip.id, { name: 'Camera', serialNumber: 'SN-1', trackerId: 'TR-1', notes: 'Carry on' });
+			addEntryRequirement(ownerId, trip.id, { country: 'JP', requirementType: 'visa', notes: 'Apply online' });
+			createDocumentLink(ownerId, trip.id, { label: 'Voucher', url: 'https://example.com/voucher', notes: 'Offline copy' });
+
+			const scopes: Scope[] = ['companions:read', 'medications:read', 'items:read', 'requirements:read', 'doc-links:read'];
+			if (privateScope) scopes.push('private-details:read');
+			const { client } = await connect(otherId, scopes);
+			const reveal = (value: string) => visible ? value : null;
+			const companionFields = { id: companion.id, name: 'Sam', notes: reveal('Companion note'), allergies: reveal('Peanut') };
+			const resource = await client.readResource({ uri: `companion://${companion.id}` });
+			expect(JSON.parse(resourceText(resource)).companion).toMatchObject(companionFields);
+
+			for (const [name, item] of [
+				['roamarr_companion_list', companionFields],
+				['roamarr_medication_list', { name: 'Medicine', notes: reveal('Take with food') }],
+				['roamarr_important_item_list', { name: 'Camera', serialNumber: reveal('SN-1'), trackerId: reveal('TR-1'), notes: reveal('Carry on') }],
+				['roamarr_entry_requirement_list', { country: 'JP', notes: reveal('Apply online') }],
+				['roamarr_doc_link_list', { label: 'Voucher', notes: reveal('Offline copy') }]
+			] as const) {
+				const result: any = await client.callTool({ name, arguments: { tripId: trip.id } });
+				expect(result.isError, name).toBeFalsy();
+				expect(JSON.parse(result.content[0].text).items, name).toMatchObject([item]);
 			}
 		});
 
@@ -4280,6 +4372,26 @@ describe('mcpServer', () => {
 			return JSON.parse(res.content[0].text).id as number;
 		}
 
+		test.each([
+			{ gate: 'both gates enabled', allowMcpPii: true, privateScope: true, notes: 'Menu PDF' },
+			{ gate: 'admin setting disabled', allowMcpPii: false, privateScope: true, notes: null },
+			{ gate: 'private scope missing', allowMcpPii: true, privateScope: false, notes: null }
+		])('place link notes with $gate', async ({ allowMcpPii, privateScope, notes }) => {
+			updateSettings({ allowMcpPii });
+			const scopes: Scope[] = ['saved-places:read', 'saved-places:write'];
+			if (privateScope) scopes.push('private-details:read');
+			const { client } = await connect(userId, scopes);
+			const placeId = await seedPlace(client);
+			const created = await client.callTool({
+				name: 'roamarr_place_links_create',
+				arguments: { placeId, label: 'Website', url: 'https://example.com', notes: 'Menu PDF' }
+			});
+			expect(created.isError).toBeFalsy();
+			const result: any = await client.callTool({ name: 'roamarr_place_links_list', arguments: { placeId } });
+			expect(result.isError).toBeFalsy();
+			expect(JSON.parse(result.content[0].text).items).toMatchObject([{ label: 'Website', notes }]);
+		});
+
 		test('lists the place links tools', async () => {
 			const { client } = await connect(userId, ['saved-places:read']);
 			const { tools } = await client.listTools();
@@ -4309,7 +4421,8 @@ describe('mcpServer', () => {
 		});
 
 		test('place links round-trip with partial update and confirm-gated delete', async () => {
-			const { client } = await connect(userId, ['saved-places:read', 'saved-places:write']);
+			updateSettings({ allowMcpPii: true });
+			const { client } = await connect(userId, ['private-details:read', 'saved-places:read', 'saved-places:write']);
 			const call = async (name: string, args: Record<string, unknown>) => {
 				const res: any = await client.callTool({ name, arguments: args });
 				expect(res.isError, res.content?.[0]?.text).not.toBe(true);
@@ -4389,7 +4502,8 @@ describe('mcpServer', () => {
 		});
 
 		test('place links update rejects non-string fields instead of stringifying them', async () => {
-			const { client } = await connect(userId, ['saved-places:read', 'saved-places:write']);
+			updateSettings({ allowMcpPii: true });
+			const { client } = await connect(userId, ['private-details:read', 'saved-places:read', 'saved-places:write']);
 			const call = async (name: string, args: Record<string, unknown>) => {
 				const res: any = await client.callTool({ name, arguments: args });
 				expect(res.isError, res.content?.[0]?.text).not.toBe(true);
@@ -4429,7 +4543,8 @@ describe('mcpServer', () => {
 		});
 
 		test('place links update with no fields is a no-op without an audit row', async () => {
-			const { client } = await connect(userId, ['saved-places:read', 'saved-places:write']);
+			updateSettings({ allowMcpPii: true });
+			const { client } = await connect(userId, ['private-details:read', 'saved-places:read', 'saved-places:write']);
 			const call = async (name: string, args: Record<string, unknown>) => {
 				const res: any = await client.callTool({ name, arguments: args });
 				expect(res.isError, res.content?.[0]?.text).not.toBe(true);

@@ -1,4 +1,5 @@
 import { test, expect, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 
 const ctx = vi.hoisted(() => ({ kit: null as never }));
 vi.mock('$lib/server/db', async () => {
@@ -24,6 +25,7 @@ import {
 import { load, actions } from './+page.server';
 import { _deleteTrip } from './edit/+page.server';
 import { addComment } from '$lib/server/tripComments';
+import { listAuditLogs } from '$lib/server/audit';
 import {
 	trips,
 	segments,
@@ -237,6 +239,54 @@ test('updateComment action saves the users edited note', async () => {
 		location: `/trips/${t.id}`
 	});
 	expect(kit.selectFrom(tripComments).where(eq(tripComments.id, BigInt(c.id))).executeSync()[0]?.body).toBe('After');
+});
+
+test.each(['revoked collaborator', 'different trip'])('comment actions return 404 for a %s', async (scenario) => {
+	const owner = makeUser(kit);
+	const author = makeUser(kit);
+	const trip = makeTrip(kit, owner.id);
+	const share = makeShare(kit, { tripId: trip.id, sharedWithUserId: author.id, permission: 'edit' });
+	const comment = addComment(author.id, trip.id, 'Before');
+	const targetTripId = scenario === 'different trip' ? makeTrip(kit, author.id).id : trip.id;
+	if (scenario === 'revoked collaborator') tripsRepo.deleteShare(share.id);
+
+	for (const action of [actions.updateComment, actions.deleteComment]) {
+		const form = new FormData();
+		form.set('commentId', String(comment.id));
+		form.set('body', 'After');
+		await expect(action(formEvent(author, targetTripId, form))).rejects.toMatchObject({ status: 404 });
+	}
+	expect(tripsRepo.getCommentById(comment.id)?.body).toBe('Before');
+});
+
+test('deleteComment action allows and audits owner moderation', async () => {
+	const owner = makeUser(kit);
+	const author = makeUser(kit);
+	const trip = makeTrip(kit, owner.id);
+	makeShare(kit, { tripId: trip.id, sharedWithUserId: author.id, permission: 'edit' });
+	const comment = addComment(author.id, trip.id, 'Comment');
+	const form = new FormData();
+	form.set('commentId', String(comment.id));
+
+	await expect(actions.deleteComment(formEvent(owner, trip.id, form))).rejects.toMatchObject({
+		status: 303,
+		location: `/trips/${trip.id}`
+	});
+	expect(tripsRepo.getCommentById(comment.id)).toBeNull();
+	expect(listAuditLogs({ userId: owner.id, action: 'trip_comment_moderate_delete' }).logs).toMatchObject([
+		{ entityType: 'trip_comment', entityId: comment.id, meta: { tripId: trip.id, authorUserId: author.id } }
+	]);
+});
+
+test.each([
+	['deleteJournalEntry', 'entryId'],
+	['deleteComment', 'commentId'],
+	['deleteDocumentLink', 'linkId']
+])('%s has a confirmed delete form tied to the row ID', (action, field) => {
+	const page = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
+	const form = page.match(new RegExp(`<form method="POST" action="\\?/${action}"[^>]*>([\\s\\S]*?)</form>`))?.[1];
+	expect(form).toContain(`<input type="hidden" name="${field}"`);
+	expect(form).toMatch(/<ConfirmButton\b[^>]*type="submit"[^>]*>Delete<\/ConfirmButton>/);
 });
 
 test('delete action removes trip-level reminders', async () => {

@@ -12,8 +12,9 @@ import { listVisited } from './visitedPlaces';
 import { viewChecklist } from './tripChecklists';
 import { listBudgetsWithSpent } from './tripBudgets';
 import { requireOwnedTrip, requireViewableTrip } from './ownership';
-import { canEdit, companionViewerProjection } from './sharing';
+import { canEdit, canViewDetails, companionViewerProjection } from './sharing';
 import { projectCard, projectLoyalty, projectInsurance, projectTravelDocument } from './mcpHelpers';
+import { canReadPrivateDetails } from './mcpTools/context';
 
 function hasScope(scopes: Scope[], required: Scope): boolean {
 	return scopes.includes(required);
@@ -117,7 +118,7 @@ export const MCP_PROMPTS: readonly PromptEntry[] = [
 	{
 		name: 'documents-checklist',
 		description: 'Travel documents and expiry summaries.',
-		scope: 'profile:read',
+		scope: 'travel-docs:read',
 		async build({ userId }) {
 			const { listTravelDocuments } = await import('./repositories/profileRepo');
 			const docs = listTravelDocuments(userId).map((d) => ({ type: d.type, expiresOn: d.expiresOn }));
@@ -216,35 +217,47 @@ export const MCP_PROMPTS: readonly PromptEntry[] = [
 		scope: 'trips:read',
 		requiresTrip: true,
 		requiresTripArgument: true,
-		async build({ userId, tripId }) {
-			// Real data: aggregate travel-doc status, packing %, home tasks.
-			const { listTravelDocuments } = await import('./repositories/profileRepo');
-			const { viewChecklist } = await import('./tripChecklists');
-			const { listHomeTasksForTrip } = await import('./repositories/tripMiscRepo');
-			const { getUserById } = await import('./repositories/usersRepo');
-			const user = getUserById(userId);
-			const leadDays = Number(user?.document_expiry_lead_days ?? 90);
-			const today = new Date().toISOString().slice(0, 10);
-			const cutoff = new Date(Date.now() + leadDays * 86400_000).toISOString().slice(0, 10);
-			const docs = listTravelDocuments(userId);
-			const expiringSoon = docs.filter((d) => d.expiresOn && d.expiresOn >= today && d.expiresOn <= cutoff);
-			const expired = docs.filter((d) => d.expiresOn && d.expiresOn < today);
-			const checklist = viewChecklist(tripId);
-			const total = checklist.items.length;
-			const packed = checklist.items.filter((i) => i.packed).length;
-			const packingPct = total > 0 ? Math.round((packed / total) * 100) : 0;
-			const tasks = listHomeTasksForTrip(tripId);
-			const openTasks = tasks.filter((t) => !t.done);
-			return textOut('Upcoming checklist', {
-				tripId,
-				documents: {
+		async build({ userId, tripId, scopes }) {
+			const output: Record<string, unknown> = { tripId };
+			const includeDocuments = hasScope(scopes, 'travel-docs:read');
+			const includePacking = hasScope(scopes, 'packing:read');
+			const includeHomeTasks = hasScope(scopes, 'home-tasks:read');
+			if (includeDocuments) {
+				const { listTravelDocuments } = await import('./repositories/profileRepo');
+				const { getUserById } = await import('./repositories/usersRepo');
+				const user = getUserById(userId);
+				const leadDays = Number(user?.document_expiry_lead_days ?? 90);
+				const today = new Date().toISOString().slice(0, 10);
+				const cutoff = new Date(Date.now() + leadDays * 86400_000).toISOString().slice(0, 10);
+				const docs = listTravelDocuments(userId);
+				const expiringSoon = docs.filter((d) => d.expiresOn && d.expiresOn >= today && d.expiresOn <= cutoff);
+				const expired = docs.filter((d) => d.expiresOn && d.expiresOn < today);
+				output.documents = {
 					expiringSoon: expiringSoon.map((d) => ({ type: d.type, expiresOn: d.expiresOn })),
 					expired: expired.map((d) => ({ type: d.type, expiresOn: d.expiresOn })),
 					windowDays: leadDays
-				},
-				packing: { total, packed, percent: packingPct },
-				homeTasks: { open: openTasks.length, total: tasks.length, items: openTasks.map((t) => ({ title: t.text, dueDate: t.dueDate })) }
-			});
+				};
+			}
+			if (includePacking) {
+				const checklist = viewChecklist(tripId);
+				const total = checklist.items.length;
+				const packed = checklist.items.filter((i) => i.packed).length;
+				output.packing = { total, packed, percent: total > 0 ? Math.round((packed / total) * 100) : 0 };
+			}
+			if (includeHomeTasks) {
+				const { listHomeTasksForTrip } = await import('./repositories/tripMiscRepo');
+				const tasks = listHomeTasksForTrip(tripId);
+				const openTasks = tasks.filter((t) => !t.done);
+				output.homeTasks = {
+					open: openTasks.length,
+					total: tasks.length,
+					items: openTasks.map((t) => ({ title: t.text, dueDate: t.dueDate }))
+				};
+			}
+			if (!includeDocuments || !includePacking || !includeHomeTasks) {
+				output.note = 'Omitted sections require their respective scopes: documents (travel-docs:read), packing (packing:read), home tasks (home-tasks:read).';
+			}
+			return textOut('Upcoming checklist', output);
 		}
 	},
 	{
@@ -254,14 +267,12 @@ export const MCP_PROMPTS: readonly PromptEntry[] = [
 		scope: 'expenses:read',
 		requiresTrip: true,
 		requiresTripArgument: true,
-		async build({ tripId }) {
+		async build({ tripId, scopes }) {
 			// Real data: aggregate listExpensesForTrip by category. Totals
 			// are per-currency because adding cents across currencies
 			// would mix them (5000 USD + 5000 JPY != 10000 of anything).
 			const { listExpensesForTrip } = await import('./repositories/expensesRepo');
-			const { listBudgetsWithSpent } = await import('./tripBudgets');
 			const expenses = listExpensesForTrip(tripId);
-			const budgets = listBudgetsWithSpent(tripId, expenses);
 			const byCategory: Record<string, { count: number; totalCents: number; currency: string }> = {};
 			for (const e of expenses) {
 				const cat = e.category ?? 'other';
@@ -286,7 +297,9 @@ export const MCP_PROMPTS: readonly PromptEntry[] = [
 					Object.entries(byCategory).map(([k, v]) => [k, { category: k.split(':')[0], count: v.count, totalCents: v.totalCents, currency: v.currency }])
 				),
 				byCurrency,
-				budgets: budgets.map((b) => ({ category: b.category, amountCents: b.amount, spentCents: b.spent, currency: b.currency }))
+				budgets: hasScope(scopes, 'budgets:read')
+					? listBudgetsWithSpent(tripId, expenses).map((b) => ({ category: b.category, amountCents: b.amount, spentCents: b.spent, currency: b.currency }))
+					: undefined
 			});
 		}
 	},
@@ -554,7 +567,8 @@ export function registerMcpPromptsAndResources(
 			const { listTripCompanions } = await import('./tripCompanions');
 			const c = listTripCompanions(tripId).find((x) => x.id === Number(companionMatch[1]));
 			if (!c) throw new Error('Companion not found');
-			return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify({ companion: canEdit(userId, trip) ? c : companionViewerProjection(c) }) }] };
+			const includePrivate = canEdit(userId, trip) && canViewDetails(userId, trip) && canReadPrivateDetails(scopes);
+			return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify({ companion: includePrivate ? c : companionViewerProjection(c) }) }] };
 		}
 		const cardMatch = CARD_URI_RE.exec(uri);
 		if (cardMatch) {

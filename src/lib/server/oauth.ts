@@ -6,6 +6,7 @@ import { logAudit } from './audit';
 import { getUserById } from './repositories/usersRepo';
 import { getSettings } from './settings';
 import { nowIso, utcIsoAfter } from './tz';
+import { publishUserChanged } from './eventBus';
 import type { Row } from '@visorcraft/mongreldb-kit';
 
 export type Scope =
@@ -341,8 +342,15 @@ export function deleteClient(userId: number, clientId: string): boolean {
 		)
 		.executeSync();
 	if (n > 0n) {
+		// Read holders before the token rows are removed. The deleting user is
+		// included so a stream of theirs closes even when they hold no token row.
+		const holders = new Set<number>([userId]);
+		for (const row of kit.selectFrom(oauthTokens).where(kitEq(oauthTokens.client_id, clientId)).executeSync()) {
+			holders.add(Number(row.user_id));
+		}
 		kit.deleteFrom(oauthTokens).where(kitEq(oauthTokens.client_id, clientId)).executeSync();
 		logAudit(userId, 'oauth_client_delete', 'oauth_client', 0, { clientId });
+		for (const uid of holders) publishUserChanged(uid, 'auth-revoked');
 	}
 	return n > 0n;
 }
@@ -491,6 +499,8 @@ export function refreshAccessToken(params: {
 		.where(kitAnd(kitEq(oauthTokens.id, row.id), kitIsNull(oauthTokens.revoked_at)))
 		.executeSync();
 	if (revoked.length !== 1) return { error: 'invalid_grant' };
+	// Close streams bound to the access token that rotation just superseded.
+	publishUserChanged(userId, 'auth-revoked');
 
 	const scopes = JSON.parse(row.scopes as string) as Scope[];
 	return issueTokens({
@@ -535,7 +545,11 @@ export interface AuthenticatedToken {
 	clientId: string;
 }
 
-export function verifyAccessToken(token: string): AuthenticatedToken | null {
+export function verifyAccessToken(
+	token: string,
+	opts: { touchLastUsed?: boolean } = {}
+): AuthenticatedToken | null {
+	const touchLastUsed = opts.touchLastUsed ?? true;
 	const row = kit
 		.selectFrom(oauthTokens)
 		.where(kitEq(oauthTokens.access_token_hash, sha256(token)))
@@ -544,7 +558,8 @@ export function verifyAccessToken(token: string): AuthenticatedToken | null {
 	if (row.revoked_at) return null;
 	// Enforce the "disabled users cannot authenticate" invariant: oauth_tokens has
 	// no FK to users, so a disabled/deleted user's token would otherwise live until
-	// natural expiry.
+	// natural expiry. Access tokens are intentionally NOT expired by expires_at;
+	// they stay valid until revoked_at is set.
 	const user = getUserById(Number(row.user_id));
 	if (!user || user.disabled) return null;
 
@@ -560,14 +575,16 @@ export function verifyAccessToken(token: string): AuthenticatedToken | null {
 		.executeSync()[0];
 	if (!clientRow || clientRow.requires_reauth) return null;
 
-	const lastUsedRaw = row.last_used_at as string | null | undefined;
-	const lastUsedParsed = lastUsedRaw ? Date.parse(lastUsedRaw) : NaN;
-	if (!lastUsedRaw || Number.isNaN(lastUsedParsed) || Date.now() - lastUsedParsed >= OAUTH_LAST_USED_THROTTLE_MS) {
-		kit
-			.updateTable(oauthTokens)
-			.set({ last_used_at: nowIso() })
-			.where(kitEq(oauthTokens.id, row.id))
-			.executeSync();
+	if (touchLastUsed) {
+		const lastUsedRaw = row.last_used_at as string | null | undefined;
+		const lastUsedParsed = lastUsedRaw ? Date.parse(lastUsedRaw) : NaN;
+		if (!lastUsedRaw || Number.isNaN(lastUsedParsed) || Date.now() - lastUsedParsed >= OAUTH_LAST_USED_THROTTLE_MS) {
+			kit
+				.updateTable(oauthTokens)
+				.set({ last_used_at: nowIso() })
+				.where(kitEq(oauthTokens.id, row.id))
+				.executeSync();
+		}
 	}
 
 	return {
@@ -584,6 +601,9 @@ export function revokeTokensForUser(userId: number): number {
 		.set({ revoked_at: nowIso() })
 		.where(kitEq(oauthTokens.user_id, BigInt(userId)))
 		.executeSync();
+	// Always publish, including when the user had zero token rows, so a disable
+	// or delete still wakes streams that were opened with a browser session.
+	publishUserChanged(userId, 'auth-revoked');
 	return rows.length;
 }
 
@@ -640,6 +660,7 @@ export function revokeTokenForUser(userId: number, token: string): boolean {
 			.set({ revoked_at: nowIso() })
 			.where(kitEq(oauthTokens.id, row.id))
 			.executeSync();
+		publishUserChanged(userId, 'auth-revoked');
 	}
 	return true;
 }
@@ -656,6 +677,7 @@ export function revokeTokenByIdForUser(userId: number, tokenId: number): boolean
 		.set({ revoked_at: nowIso() })
 		.where(kitEq(oauthTokens.id, row.id))
 		.executeSync();
+	publishUserChanged(userId, 'auth-revoked');
 	return true;
 }
 

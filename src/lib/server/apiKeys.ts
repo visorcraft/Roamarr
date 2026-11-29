@@ -6,6 +6,7 @@ import { logAudit } from './audit';
 import { getUserById } from './repositories/usersRepo';
 import { getAvailableScopes, type Scope } from './oauth';
 import { nowIso } from './tz';
+import { publishUserChanged } from './eventBus';
 import type { Row } from '@visorcraft/mongreldb-kit';
 
 // Token format: `rk_` followed by 64 lowercase hex characters (32 random
@@ -124,6 +125,7 @@ export function revokeApiKey(userId: number, id: number): boolean {
 		.where(kitEq(apiKeys.id, row.id))
 		.executeSync();
 	logAudit(userId, 'api_key_revoke', 'api_key', Number(row.id), { name: row.name as string });
+	publishUserChanged(userId, 'auth-revoked');
 	return true;
 }
 
@@ -148,6 +150,7 @@ export function revokeApiKeysForUser(userId: number, actorId: number = userId): 
 	if (getUserById(actorId)) {
 		logAudit(actorId, 'api_key_revoke_all', 'api_key', 0, { userId, count: active.length });
 	}
+	publishUserChanged(userId, 'auth-revoked');
 	return active.length;
 }
 
@@ -168,7 +171,11 @@ export interface VerifiedApiKey {
 	scopes: Scope[];
 }
 
-export function verifyApiKey(token: string): VerifiedApiKey | null {
+export function verifyApiKey(
+	token: string,
+	opts: { touchLastUsed?: boolean } = {}
+): VerifiedApiKey | null {
+	const touchLastUsed = opts.touchLastUsed ?? true;
 	if (!token.startsWith(API_KEY_PREFIX)) return null;
 	const row = kit
 		.selectFrom(apiKeys)
@@ -187,16 +194,18 @@ export function verifyApiKey(token: string): VerifiedApiKey | null {
 	const user = getUserById(Number(row.user_id));
 	if (!user || user.disabled) return null;
 
-	const lastUsedAt = row.last_used_at as string | null;
-	const lastUsedAgeMs = lastUsedAt ? Date.now() - new Date(lastUsedAt).getTime() : NaN;
-	// NULL, unparseable, or older than the throttle rewrites last_used_at; a future
-	// timestamp (clock skew) is left alone.
-	if (!Number.isFinite(lastUsedAgeMs) || lastUsedAgeMs > LAST_USED_THROTTLE_MS) {
-		kit
-			.updateTable(apiKeys)
-			.set({ last_used_at: nowIso() })
-			.where(kitEq(apiKeys.id, row.id))
-			.executeSync();
+	if (touchLastUsed) {
+		const lastUsedAt = row.last_used_at as string | null;
+		const lastUsedAgeMs = lastUsedAt ? Date.now() - new Date(lastUsedAt).getTime() : NaN;
+		// NULL, unparseable, or older than the throttle rewrites last_used_at; a future
+		// timestamp (clock skew) is left alone.
+		if (!Number.isFinite(lastUsedAgeMs) || lastUsedAgeMs > LAST_USED_THROTTLE_MS) {
+			kit
+				.updateTable(apiKeys)
+				.set({ last_used_at: nowIso() })
+				.where(kitEq(apiKeys.id, row.id))
+				.executeSync();
+		}
 	}
 
 	return {

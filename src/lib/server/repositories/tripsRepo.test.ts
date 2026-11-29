@@ -74,9 +74,10 @@ test('CRUD trips', () => {
 test('deleteTrip clears the trip revision entry', () => {
 	const owner = makeUser('owner-rev@x.c');
 	const t = makeTrip(owner.id, 'Tokyo');
+	expect(currentTripRev(t.id)).toBe(1);
 	publishTripChanged(t.id);
 	publishTripChanged(t.id);
-	expect(currentTripRev(t.id)).toBe(2);
+	expect(currentTripRev(t.id)).toBe(3);
 
 	tripsRepo.deleteTrip(t.id);
 

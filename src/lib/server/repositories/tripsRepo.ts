@@ -241,6 +241,11 @@ export function createTrip(ownerId: number, input: CreateTripInput): Trip {
 		} as Insert<typeof trips>)
 		.executeSync();
 	const trip = toTrip(row);
+	// Refresh the owner's cached viewable set before the trip event, so an
+	// open stream delivers this create and later edits without reconnecting.
+	// Only the owner is notified: other users must not learn a private trip exists.
+	publishSharesChanged([ownerId]);
+	publishTripChanged(trip.id);
 	void import('$lib/server/embeddings/search')
 		.then((m) => m.scheduleIndexTrip(trip.id))
 		.catch(() => {});

@@ -8,6 +8,7 @@ import { getSettings } from './settings';
 import { SESSION_COOKIE_SAME_SITE_VALUES } from './db/mongrelSchema';
 import type { SessionCookieSameSite } from './db/mongrelSchema';
 import { nowIso, utcIsoAfter } from './tz';
+import { publishUserChanged } from './eventBus';
 
 const ARGON = { memoryCost: 19456, timeCost: 2, parallelism: 1 };
 export const MAX_PASSWORD_BYTES = 1024;
@@ -136,16 +137,21 @@ export function updateSessionMetadata(token: string, ip?: string, userAgent?: st
 
 export function invalidateSession(token: string) {
 	const tokenHash = th(token);
+	// The row has to be read first: the bus hint names a user, never the token.
+	const existing = usersRepo.getSessionByTokenHash(tokenHash);
 	usersRepo.deleteSessionByTokenHash(tokenHash);
+	if (existing) publishUserChanged(Number(existing.user_id), 'auth-revoked');
 }
 
 export function invalidateAllSessions(userId: number) {
 	usersRepo.deleteSessionsByUserId(userId);
+	publishUserChanged(userId, 'auth-revoked');
 }
 
 export function invalidateOtherSessions(userId: number, token: string) {
 	const tokenHash = th(token);
 	usersRepo.deleteSessionsByUserIdExceptTokenHash(userId, tokenHash);
+	publishUserChanged(userId, 'auth-revoked');
 }
 
 export function purgeExpiredSessions(): number {

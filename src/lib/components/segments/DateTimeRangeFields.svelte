@@ -1,6 +1,12 @@
 <script lang="ts">
+	import { getContext } from 'svelte';
 	import TimezoneSelect from '$lib/components/TimezoneSelect.svelte';
 	import { m } from '$lib/paraglide/messages';
+	import { SEGMENT_CITY_DEFAULTS_KEY, type SegmentCityDefaults } from './segmentCityDefaults';
+
+	const tripDefaults = getContext<SegmentCityDefaults | undefined>(SEGMENT_CITY_DEFAULTS_KEY);
+	const defaultStartDate = $derived(tripDefaults?.startDate || undefined);
+	const defaultTimezone = $derived(tripDefaults?.timezone || 'UTC');
 
 	let {
 		errors = {},
@@ -29,6 +35,7 @@
 		id="{idPrefix}-startDate"
 		name="startDate"
 		type="date"
+		value={defaultStartDate}
 		class="input {errors.startDate || errors.localStart ? 'input-error' : ''}"
 		required
 	/>
@@ -44,7 +51,7 @@
 	<TimezoneSelect
 		id="{idPrefix}-startTz"
 		name="startTz"
-		value="UTC"
+		value={defaultTimezone}
 		class="input {errors.startTz ? 'input-error' : ''}"
 	/>
 	{#if errors.startTz}<p class="field-error">{errors.startTz}</p>{/if}
@@ -70,7 +77,7 @@
 	<TimezoneSelect
 		id="{idPrefix}-endTz"
 		name="endTz"
-		value="UTC"
+		value={defaultTimezone}
 		class="input {errors.endTz ? 'input-error' : ''}"
 	/>
 	{#if errors.endTz}<p class="field-error">{errors.endTz}</p>{/if}

@@ -14,7 +14,7 @@ import { makeUser, makeTrip, makeCard, makeShare } from '../../../tests/helpers'
 
 import { actions } from './[id]/segments/+page.server';
 import { addSegment, updateSegment } from '$lib/server/segments';
-import { newSegmentPage } from '$lib/server/segmentNewPage';
+import { loadNewSegmentPicker, newSegmentPage } from '$lib/server/segmentNewPage';
 import { users, trips, cards, segments, reminders, tripShares, geonamesCities } from '$lib/server/db/mongrelSchema';
 import { actions as tripActions } from './[id]/+page.server';
 import { makeLocals, makeFormData } from '../../../tests/eventHelpers';
@@ -558,4 +558,151 @@ test('segmentReminder action creates a custom reminder for a segment', async () 
 		.executeSync()[0];
 	expect(rem).toBeTruthy();
 	expect(rem!.fire_at).toBe('2026-07-01T14:00:00.000Z');
+});
+
+function makePickerEvent(
+	user: { id: number; timezone?: string | null },
+	tripId: number,
+	date?: string
+) {
+	const url = new URL(`http://localhost/trips/${tripId}/segments/new`);
+	if (date !== undefined) url.searchParams.set('date', date);
+	return {
+		params: { id: String(tripId) },
+		locals: { user },
+		url
+	} as any;
+}
+
+function setDestination(
+	tripId: number,
+	patch: { country?: string | null; city?: string | null; admin1?: string | null; startDate?: string | null }
+) {
+	kit.updateTable(trips)
+		.set({
+			destination_country_code: patch.country ?? null,
+			destination_city_name: patch.city ?? null,
+			destination_admin1_code: patch.admin1 ?? null,
+			...(patch.startDate !== undefined ? { start_date: patch.startDate } : {})
+		} as never)
+		.where(eq(trips.id, BigInt(tripId)))
+		.executeSync();
+}
+
+test('loadNewSegmentPicker and new-segment load prefill date and timezone', () => {
+	const a = makeUser(kit, { email: 'prefill@x.c', passwordHash: 'x', displayName: 'A', timezone: 'Europe/Berlin' });
+	const user = { id: a.id, timezone: 'Europe/Berlin' };
+	const t = makeTrip(kit, a.id, { name: 'Kyoto', startDate: '2026-08-01' });
+	kit.insertInto(geonamesCities)
+		.values({
+			geoname_id: 1850147n,
+			name: 'Tokyo',
+			ascii_name: 'Tokyo',
+			country_code: 'JP',
+			admin1_code: '13',
+			lat: 35.68,
+			lng: 139.76,
+			population: 100n,
+			timezone: 'Asia/Tokyo'
+		})
+		.executeSync();
+	kit.insertInto(geonamesCities)
+		.values({
+			geoname_id: 1850148n,
+			name: 'Tokyo',
+			ascii_name: 'Tokyo',
+			country_code: 'JP',
+			admin1_code: '40',
+			lat: 35.7,
+			lng: 139.8,
+			population: 10n,
+			timezone: 'America/Los_Angeles'
+		})
+		.executeSync();
+
+	setDestination(t.id, { country: 'JP', city: 'Tokyo', admin1: '13', startDate: '2026-08-01' });
+	const dated = loadNewSegmentPicker(makePickerEvent(user, t.id, ' 2026-07-12 '));
+	expect(dated.selectedDate).toBe('2026-07-12');
+	expect(dated.defaultDate).toBe('2026-07-12');
+	expect(dated.defaultTimezone).toBe('Asia/Tokyo');
+	expect(dated.trip.selectedDate).toBe('2026-07-12');
+	expect(dated.trip.defaultDate).toBe('2026-07-12');
+	expect(dated.trip.defaultTimezone).toBe('Asia/Tokyo');
+
+	const formLoad = newSegmentPage('hotel').load(makePickerEvent(user, t.id, '2026-07-12'));
+	expect(formLoad.selectedDate).toBe('2026-07-12');
+	expect(formLoad.defaultDate).toBe('2026-07-12');
+	expect(formLoad.defaultTimezone).toBe('Asia/Tokyo');
+	expect(formLoad.trip.defaultTimezone).toBe('Asia/Tokyo');
+
+	setDestination(t.id, { country: 'JP', city: 'Tokyo', admin1: '40' });
+	expect(loadNewSegmentPicker(makePickerEvent(user, t.id)).defaultTimezone).toBe('America/Los_Angeles');
+
+	const missing = loadNewSegmentPicker(makePickerEvent(user, t.id));
+	expect(missing.selectedDate).toBeNull();
+	expect(missing.defaultDate).toBe('2026-08-01');
+
+	const invalid = loadNewSegmentPicker(makePickerEvent(user, t.id, '2026-02-31'));
+	expect(invalid.selectedDate).toBeNull();
+	expect(invalid.defaultDate).toBe('2026-08-01');
+
+	setDestination(t.id, { country: 'JP', city: 'Tokyo', admin1: '13', startDate: null });
+	const noStart = loadNewSegmentPicker(makePickerEvent(user, t.id, 'not-a-date'));
+	expect(noStart.selectedDate).toBeNull();
+	expect(noStart.defaultDate).toBeNull();
+
+	kit.updateTable(geonamesCities)
+		.set({ timezone: null } as never)
+		.where(eq(geonamesCities.geoname_id, 1850147n))
+		.executeSync();
+	expect(loadNewSegmentPicker(makePickerEvent(user, t.id)).defaultTimezone).toBe('Europe/Berlin');
+
+	kit.updateTable(geonamesCities)
+		.set({ timezone: 'Not/AZone' } as never)
+		.where(eq(geonamesCities.geoname_id, 1850147n))
+		.executeSync();
+	expect(loadNewSegmentPicker(makePickerEvent(user, t.id)).defaultTimezone).toBe('Europe/Berlin');
+
+	kit.deleteFrom(geonamesCities).executeSync();
+	expect(loadNewSegmentPicker(makePickerEvent(user, t.id)).defaultTimezone).toBe('Europe/Berlin');
+	expect(loadNewSegmentPicker(makePickerEvent({ id: a.id, timezone: '   ' }, t.id)).defaultTimezone).toBe('UTC');
+	expect(loadNewSegmentPicker(makePickerEvent({ id: a.id, timezone: 'Mars/Colony' }, t.id)).defaultTimezone).toBe('UTC');
+	expect(loadNewSegmentPicker(makePickerEvent({ id: a.id, timezone: null }, t.id)).defaultTimezone).toBe('UTC');
+});
+
+test('submitAddSegment keeps both the upload failure and the overlap warning', async () => {
+	const a = makeUser(kit, { email: 'warn-both@x.c', passwordHash: 'x', displayName: 'A' });
+	const t = makeTrip(kit, a.id, { name: 'T' });
+	addSegment(a.id, t.id, {
+		type: 'hotel',
+		title: 'Existing stay',
+		localStart: '2026-07-01T12:00:00',
+		startTz: 'UTC',
+		endAt: '2026-07-02T12:00:00',
+		endTz: 'UTC'
+	});
+	const form = new FormData();
+	form.set('title', 'Overlapping flight');
+	form.set('startDate', '2026-07-01');
+	form.set('startTime', '15:00');
+	form.set('startTz', 'UTC');
+	form.set('endDate', '2026-07-01');
+	form.set('endTime', '20:00');
+	form.set('endTz', 'UTC');
+	form.append('documents', new File(['plain text'], 'notes.txt', { type: 'text/plain' }));
+	const cookies = { set: vi.fn() };
+	await expect(
+		addSegmentAction!({ ...makeAddEvent(form, { id: String(t.id) }, a.id), cookies })
+	).rejects.toMatchObject({
+		status: 303,
+		location: `/trips/${t.id}`
+	});
+	expect(kit.selectFrom(segments).where(eq(segments.trip_id, BigInt(t.id))).executeSync()).toHaveLength(2);
+	expect(cookies.set).toHaveBeenCalledTimes(1);
+	expect(cookies.set.mock.calls[0][0]).toBe('flash');
+	const flash = JSON.parse(String(cookies.set.mock.calls[0][1])) as { message: string; variant: string };
+	expect(flash.variant).toBe('warning');
+	expect(flash.message).toContain('Segment saved, but a document failed to upload:');
+	expect(flash.message).toContain('Only JPEG, PNG, WebP, PDF, or GPX files are allowed');
+	expect(flash.message).toContain('Warning: this segment overlaps an existing one.');
 });

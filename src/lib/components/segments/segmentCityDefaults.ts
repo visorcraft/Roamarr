@@ -7,4 +7,6 @@ export type SegmentCityDefaults = {
 	cityName: string;
 	cityLat: number | null;
 	cityLng: number | null;
+	startDate?: string;
+	timezone?: string;
 };

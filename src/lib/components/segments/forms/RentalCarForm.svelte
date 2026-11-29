@@ -1,11 +1,21 @@
 <script lang="ts">
+	import { getContext } from 'svelte';
 	import { m } from '$lib/paraglide/messages';
+	import { SEGMENT_CITY_DEFAULTS_KEY, type SegmentCityDefaults } from '../segmentCityDefaults';
 	import TimezoneSelect from '$lib/components/TimezoneSelect.svelte';
 	import CollapseSection from '../CollapseSection.svelte';
 	import BookedCheckbox from '../BookedCheckbox.svelte';
 	import BookingInfoSection from '../BookingInfoSection.svelte';
 	import TextField from '$lib/components/TextField.svelte';
 	import TextAreaField from '$lib/components/TextAreaField.svelte';
+
+	const tripDefaults = (() => {
+		try {
+			return getContext<SegmentCityDefaults | undefined>(SEGMENT_CITY_DEFAULTS_KEY);
+		} catch {
+			return undefined;
+		}
+	})();
 
 	let { errors = {} }: { errors?: Record<string, string> } = $props();
 
@@ -23,18 +33,18 @@
 
 <section class="segment-form-section sm:col-span-2">
 	<div class="grid gap-4 sm:grid-cols-3">
-		<TextField name="startDate" label={m.rental_car_pickup_date_label()} type="date" required errorKey={['startDate', 'localStart']} {errors} />
+		<TextField name="startDate" label={m.rental_car_pickup_date_label()} type="date" required value={tripDefaults?.startDate || undefined} errorKey={['startDate', 'localStart']} {errors} />
 		<TextField name="startTime" label={m.rental_car_pickup_time_label()} type="time" />
 		<div class="field">
 			<label class="label" for="startTz">{m.rental_car_pickup_timezone_label()}</label>
-			<TimezoneSelect id="startTz" name="startTz" value="UTC" class="input {errors.startTz ? 'input-error' : ''}" />
+			<TimezoneSelect id="startTz" name="startTz" value={tripDefaults?.timezone || 'UTC'} class="input {errors.startTz ? 'input-error' : ''}" />
 			{#if errors.startTz}<p class="field-error">{errors.startTz}</p>{/if}
 		</div>
 		<TextField name="endDate" label={m.rental_car_dropoff_date_label()} type="date" required errorKey={['endDate', 'endAt']} {errors} />
 		<TextField name="endTime" label={m.rental_car_dropoff_time_label()} type="time" />
 		<div class="field">
 			<label class="label" for="endTz">{m.rental_car_dropoff_timezone_label()}</label>
-			<TimezoneSelect id="endTz" name="endTz" value="UTC" class="input {errors.endTz ? 'input-error' : ''}" />
+			<TimezoneSelect id="endTz" name="endTz" value={tripDefaults?.timezone || 'UTC'} class="input {errors.endTz ? 'input-error' : ''}" />
 			{#if errors.endTz}<p class="field-error">{errors.endTz}</p>{/if}
 		</div>
 	</div>

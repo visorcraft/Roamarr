@@ -18,6 +18,8 @@
 	import { m } from '$lib/paraglide/messages';
 
 	const tripDefaults = getContext<SegmentCityDefaults | undefined>(SEGMENT_CITY_DEFAULTS_KEY);
+	const defaultStartDate = $derived(tripDefaults?.startDate || undefined);
+	const defaultTimezone = $derived(tripDefaults?.timezone || 'UTC');
 
 	let {
 		errors = {},
@@ -77,6 +79,7 @@
 				label={m.flight_departure_date_label()}
 				type="date"
 				required={index === 0}
+				value={index === 0 ? defaultStartDate : undefined}
 				errorKey={index === 0 ? ['startDate', 'localStart'] : []}
 				{errors}
 			/>
@@ -122,6 +125,11 @@
 
 			<TextField name="venue" label={m.flight_venue_label()} placeholder={m.flight_venue_placeholder()} class="sm:col-span-2" {errors} />
 
+			{#if !manualOpen}
+				<input type="hidden" name="startTz" value={defaultTimezone} />
+				<input type="hidden" name="endTz" value={defaultTimezone} />
+			{/if}
+
 			<CollapseSection title={m.flight_manual_section()} bind:open={manualOpen}>
 				<TextField name="detail_departAirport" label={m.flight_departure_airport_label()} placeholder={m.flight_departure_airport_placeholder()} />
 				<TextField name="detail_arriveAirport" label={m.flight_arrival_airport_label()} placeholder={m.flight_arrival_airport_placeholder()} />
@@ -130,12 +138,12 @@
 				<TextField name="endTime" label={m.flight_arrival_time_label()} type="time" />
 				<div class="field sm:col-span-2">
 					<label class="label" for="startTz">{m.flight_timezone_label()}</label>
-					<TimezoneSelect id="startTz" name="startTz" value="UTC" class="input {errors.startTz ? 'input-error' : ''}" />
+					<TimezoneSelect id="startTz" name="startTz" value={defaultTimezone} class="input {errors.startTz ? 'input-error' : ''}" />
 					{#if errors.startTz}<p class="field-error">{errors.startTz}</p>{/if}
 				</div>
 				<div class="field sm:col-span-2">
 					<label class="label" for="endTz">{m.flight_arrival_timezone_label()}</label>
-					<TimezoneSelect id="endTz" name="endTz" value="UTC" class="input {errors.endTz ? 'input-error' : ''}" />
+					<TimezoneSelect id="endTz" name="endTz" value={defaultTimezone} class="input {errors.endTz ? 'input-error' : ''}" />
 					{#if errors.endTz}<p class="field-error">{errors.endTz}</p>{/if}
 				</div>
 				<TextField name="location" label={m.flight_route_label()} placeholder={m.flight_route_placeholder()} class="sm:col-span-2" {errors} />

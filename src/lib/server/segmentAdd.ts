@@ -131,6 +131,7 @@ export async function submitAddSegment(event: RequestEvent, type: SegmentType) {
 		paymentDueDate: paymentDueDate ?? undefined,
 		details
 	});
+	let uploadWarning: string | null = null;
 	for (const file of documentFiles) {
 		try {
 			await addTripDocument(u.id, tripId, { file, segmentId: Number(seg.id) });
@@ -146,17 +147,17 @@ export async function submitAddSegment(event: RequestEvent, type: SegmentType) {
 					: e instanceof Error
 						? e.message
 						: '';
-			setFlash(
-				event.cookies,
-				message
-					? `Segment saved, but a document failed to upload: ${message}`
-					: 'Segment saved, but one or more documents failed to upload.'
-			);
+			uploadWarning = message
+				? `Segment saved, but a document failed to upload: ${message}`
+				: 'Segment saved, but one or more documents failed to upload.';
 			break;
 		}
 	}
-	if (overlap) {
-		setFlash(event.cookies, 'Warning: this segment overlaps an existing one.');
+	const warnings: string[] = [];
+	if (uploadWarning) warnings.push(uploadWarning);
+	if (overlap) warnings.push('Warning: this segment overlaps an existing one.');
+	if (warnings.length > 0) {
+		setFlash(event.cookies, { message: warnings.join(' '), variant: 'warning' });
 	}
 	throw redirect(303, `/trips/${tripId}`);
 }

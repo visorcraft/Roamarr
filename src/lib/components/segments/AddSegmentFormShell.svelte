@@ -37,9 +37,22 @@
 		},
 		get cityLng() {
 			return (trip as SegmentFormTrip).destinationCityLng ?? null;
+		},
+		get startDate() {
+			return (trip as SegmentFormTrip).defaultDate ?? '';
+		},
+		get timezone() {
+			return (trip as SegmentFormTrip).defaultTimezone ?? 'UTC';
 		}
 	};
 	setContext(SEGMENT_CITY_DEFAULTS_KEY, cityDefaults);
+
+	const pickerHref = $derived.by(() => {
+		const selectedDate = (trip as SegmentFormTrip).selectedDate;
+		return selectedDate
+			? `/trips/${trip.id}/segments/new?date=${encodeURIComponent(selectedDate)}`
+			: `/trips/${trip.id}/segments/new`;
+	});
 </script>
 
 <header class="page-header">
@@ -51,7 +64,7 @@
 		<h1 class="page-title">{m.segment_new_title({ label: label.toLowerCase() })}</h1>
 		<p class="page-subtitle">{m.segment_new_subtitle()}</p>
 	</div>
-	<a href={`/trips/${trip.id}/segments/new`} class="btn btn-ghost">{m.segment_new_back()}</a>
+	<a href={pickerHref} class="btn btn-ghost">{m.segment_new_back()}</a>
 </header>
 
 <section class="card mt-6 p-5 sm:p-6">
@@ -78,7 +91,7 @@
 		</div>
 
 		<div class="form-actions sm:col-span-2">
-			<a href={`/trips/${trip.id}/segments/new`} class="btn btn-ghost">{m.segment_new_back()}</a>
+			<a href={pickerHref} class="btn btn-ghost">{m.segment_new_back()}</a>
 			<div class="flex flex-wrap gap-2">
 				<a href={`/trips/${trip.id}`} class="btn btn-ghost">{m.common_cancel()}</a>
 				<button class="btn btn-primary">{m.segment_new_save()}</button>

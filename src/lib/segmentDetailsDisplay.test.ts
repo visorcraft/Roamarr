@@ -2,6 +2,7 @@ import { expect, test } from 'vitest';
 import {
 	formatDetailValue,
 	humanizeDetailKey,
+	parseSegmentDetailsJson,
 	segmentNotesRows
 } from './segmentDetailsDisplay';
 
@@ -75,4 +76,71 @@ test('segmentNotesRows labels unknown nested objects without stringifying', () =
 		{ label: 'Contact · Name', value: 'Desk' },
 		{ label: 'Contact · Extension', value: '12' }
 	]);
+});
+
+test('parseSegmentDetailsJson accepts only plain objects', () => {
+	expect(parseSegmentDetailsJson('{"provider":"TTD","booked":true}')).toEqual({
+		provider: 'TTD',
+		booked: true
+	});
+	expect(parseSegmentDetailsJson(null)).toEqual({});
+	expect(parseSegmentDetailsJson(undefined)).toEqual({});
+	expect(parseSegmentDetailsJson('')).toEqual({});
+	expect(parseSegmentDetailsJson('{oops')).toEqual({});
+	expect(parseSegmentDetailsJson('[]')).toEqual({});
+	expect(parseSegmentDetailsJson('"hello"')).toEqual({});
+	expect(parseSegmentDetailsJson('42')).toEqual({});
+	expect(parseSegmentDetailsJson('null')).toEqual({});
+});
+
+test('formatDetailValue labels objects and object arrays instead of stringifying', () => {
+	expect(
+		formatDetailValue([
+			{ departAirport: 'JFK', arriveAirport: 'NRT' },
+			{ departAirport: 'NRT', arriveAirport: 'ITM' }
+		])
+	).toBe(
+		'Departure airport: JFK, Arrival airport: NRT; Departure airport: NRT, Arrival airport: ITM'
+	);
+	expect(formatDetailValue({ departAirport: 'JFK', arriveAirport: 'NRT' })).toBe(
+		'Departure airport: JFK, Arrival airport: NRT'
+	);
+	expect(formatDetailValue(['A', 'B'])).toBe('A, B');
+	expect(formatDetailValue([])).toBe('');
+	expect(formatDetailValue({})).toBe('');
+	expect(formatDetailValue([{}])).toBe('');
+
+	const rendered = formatDetailValue({
+		departAirport: 'JFK',
+		legs: [{ arriveAirport: 'NRT' }, { notes: '' }]
+	});
+	expect(rendered).toBe('Departure airport: JFK, Legs: Arrival airport: NRT');
+	expect(rendered).not.toMatch(/[{}"]/);
+});
+
+test('segmentNotesRows renders object arrays as labeled text and skips empties', () => {
+	const rows = segmentNotesRows({
+		provider: 'TTD',
+		legs: [
+			{ departAirport: 'JFK', arriveAirport: 'NRT' },
+			{ departAirport: 'NRT', arriveAirport: 'ITM' }
+		],
+		layover: { departAirport: 'HND', arriveAirport: 'ITM' },
+		ghostList: [],
+		ghostObject: {},
+		emptyItems: [{}],
+		nested: { hops: [{ departAirport: 'KIX' }] }
+	});
+
+	expect(rows).toEqual([
+		{ label: 'Provider', value: 'TTD' },
+		{
+			label: 'Legs',
+			value: 'Departure airport: JFK, Arrival airport: NRT; Departure airport: NRT, Arrival airport: ITM'
+		},
+		{ label: 'Layover · Depart Airport', value: 'HND' },
+		{ label: 'Layover · Arrive Airport', value: 'ITM' },
+		{ label: 'Nested · Hops', value: 'Departure airport: KIX' }
+	]);
+	expect(rows.map((row) => `${row.label} = ${row.value}`).join('\n')).not.toMatch(/[{}"]/);
 });

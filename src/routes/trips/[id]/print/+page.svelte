@@ -2,8 +2,13 @@
 	import { DateTime } from 'luxon';
 	import { SEG } from '$lib/segmentLabels';
 	import Icon from '$lib/components/Icon.svelte';
+	import MarkdownText from '$lib/components/MarkdownText.svelte';
 	import { formatDestination } from '$lib/tripDestination';
 	import { useDateFormat } from '$lib/dateFormatContext.svelte';
+	import { segmentLocalDateKey } from '$lib/segmentDay';
+	import { parseSegmentDetailsJson, segmentNotesRows } from '$lib/segmentDetailsDisplay';
+	import { segmentStatusClass, segmentStatusLabel } from '$lib/segmentStatus';
+	import { groupSegmentsByDay } from '../tripDetailHelpers';
 	import type { PageData } from './$types';
 
 	const { formatDate, formatTime } = useDateFormat();
@@ -12,9 +17,11 @@
 
 	const trip = $derived(data.trip);
 	const companions = $derived(data.companions ?? []);
+	const dayNotes = $derived(data.dayNotes ?? []);
 	const destinationLabel = $derived(formatDestination(trip.destinationCityName, trip.destinationCountryCode));
 
 	type SegmentRow = {
+		id?: number;
 		type: string;
 		title: string;
 		startAt: string | null;
@@ -26,6 +33,11 @@
 		endTz?: string | null;
 		meetingPoint?: string | null;
 		meetingAt?: string | null;
+		status?: string | null;
+		venue?: string | null;
+		cityName?: string | null;
+		countryCode?: string | null;
+		daySortOrder?: number | null;
 	};
 
 	const segmentList = $derived(data.segments as SegmentRow[]);
@@ -42,31 +54,39 @@
 		return Math.max(1, Math.ceil(e.diff(s, 'days').days) + 1);
 	}
 
-	function groupSegmentsByDay(segments: SegmentRow[]) {
-		const sorted = [...segments].sort((a, b) => (a.startAt ?? '').localeCompare(b.startAt ?? ''));
-		const groups: { key: string; label: string; segments: SegmentRow[] }[] = [];
-		const index = new Map<string, number>();
-		for (const s of sorted) {
-			let key = 'unscheduled';
-			let label = 'Unscheduled';
-			if (s.startAt) {
-				const dt = DateTime.fromISO(s.startAt, { zone: 'utc' }).setZone(s.startTz ?? 'UTC');
-				if (dt.isValid) {
-					key = dt.toISODate()!;
-					label = formatDate(dt.toISODate()!);
-				}
-			}
-			const existing = index.get(key);
-			if (existing != null) groups[existing].segments.push(s);
-			else {
-				index.set(key, groups.length);
-				groups.push({ key, label, segments: [s] });
-			}
+	function placeLine(s: SegmentRow): string {
+		const venue = s.venue?.trim() ?? '';
+		const location = s.location?.trim() ?? '';
+		const parts: string[] = [];
+		if (venue) parts.push(venue);
+		if (location && location.toLowerCase() !== venue.toLowerCase()) parts.push(location);
+		const city = s.cityName?.trim() ?? '';
+		const country = (s.countryCode?.trim() ?? '').toUpperCase();
+		const place = [city, country].filter(Boolean).join(', ');
+		if (place && !parts.some((p) => p.toLowerCase() === place.toLowerCase())) {
+			parts.push(place);
 		}
-		return groups;
+		return parts.join(' · ');
 	}
 
-	const dayGroups = $derived(groupSegmentsByDay(segmentList));
+	const dayNotesByDate = $derived(new Map(dayNotes.map((note) => [note.date, note])));
+
+	const dayGroups = $derived.by(() => {
+		const groups = groupSegmentsByDay(segmentList, true).map((group) => ({
+			key: group.key,
+			label: group.key === 'unscheduled' ? 'Unscheduled' : formatDate(group.key),
+			segments: group.segments
+		}));
+		const seen = new Set(groups.map((group) => group.key));
+		for (const note of dayNotes) {
+			if (seen.has(note.date)) continue;
+			seen.add(note.date);
+			groups.push({ key: note.date, label: formatDate(note.date), segments: [] });
+		}
+		const unscheduled = groups.filter((group) => group.key === 'unscheduled');
+		const dated = groups.filter((group) => group.key !== 'unscheduled').sort((a, b) => a.key.localeCompare(b.key));
+		return [...dated, ...unscheduled];
+	});
 	const days = $derived(tripDays(trip.startDate, trip.endDate));
 </script>
 
@@ -127,14 +147,28 @@
 		{#if dayGroups.length}
 			<div class="print-days space-y-6">
 				{#each dayGroups as group (group.key)}
+					{@const dayNote = dayNotesByDate.get(group.key)}
 					<div class="print-day">
 						<h3 class="print-day-title subsection-title mb-2 pb-1 border-b border-white/5" style="border-color: color-mix(in oklab, var(--theme-line) 65%, transparent)">{group.label}</h3>
+						{#if dayNote}
+							<div class="print-day-note mt-1 mb-3 flex items-start gap-2" style="color: var(--theme-ink)">
+								{#if dayNote.icon}<Icon name={dayNote.icon} class="mt-0.5 h-4 w-4 shrink-0" />{/if}
+								<MarkdownText text={dayNote.body} class="min-w-0 flex-1 max-w-none text-sm leading-relaxed" />
+							</div>
+						{/if}
+						{#if group.segments.length}
 						<ul class="print-segments space-y-3">
-							{#each group.segments as s, i (s.title + '-' + i)}
+							{#each group.segments as s, i (s.id ?? group.key + '-' + s.title + '-' + i)}
+								{@const startTz = s.startTz ?? 'UTC'}
+								{@const endTz = s.endTz ?? startTz}
+								{@const startDay = segmentLocalDateKey(s.startAt, startTz)}
+								{@const endDay = s.endAt ? segmentLocalDateKey(s.endAt, endTz) : null}
+								{@const place = placeLine(s)}
+								{@const detailRows = segmentNotesRows(parseSegmentDetailsJson(s.detailsJson))}
 								<li class="print-segment flex gap-4 text-sm">
 									<div class="print-segment-time w-16 shrink-0 pt-0.5 text-right font-mono text-xs text-slate-500" style="color: var(--theme-readable-muted)">
 										{#if s.startAt}
-											{fmtTime(s.startAt, s.startTz ?? 'UTC')}
+											{fmtTime(s.startAt, startTz)}
 										{:else}
 											—
 										{/if}
@@ -143,13 +177,15 @@
 										<div class="print-segment-header flex flex-wrap items-center gap-2">
 											<span class="badge badge-slate badge-compact">{SEG[s.type as keyof typeof SEG]?.label ?? s.type}</span>
 											<h4 class="print-segment-title font-semibold text-white" style="color: var(--theme-strong)">{s.title}</h4>
+											{#if s.status && s.status !== 'planned'}
+												<span class="badge {segmentStatusClass(s.status)} badge-compact">{segmentStatusLabel(s.status)}</span>
+											{/if}
 										</div>
 										{#if s.endAt}
-											{@const endTz = s.endTz ?? s.startTz ?? 'UTC'}
-											<p class="print-segment-meta mt-1 text-slate-400" style="color: var(--theme-readable-muted)">Until {fmtTime(s.endAt, endTz)} ({endTz})</p>
+											<p class="print-segment-meta mt-1 text-slate-400" style="color: var(--theme-readable-muted)">Until {endDay && endDay !== startDay ? `${formatDate(endDay)} ` : ''}{fmtTime(s.endAt, endTz)} ({endTz})</p>
 										{/if}
-										{#if s.location}
-											<p class="print-segment-meta mt-1 text-slate-400" style="color: var(--theme-readable-muted)">{s.location}</p>
+										{#if place}
+											<p class="print-segment-meta mt-1 text-slate-400" style="color: var(--theme-readable-muted)">{place}</p>
 										{/if}
 										{#if s.confirmationNumber}
 											<p class="print-segment-meta mt-1 text-slate-400" style="color: var(--theme-readable-muted)">Confirmation {s.confirmationNumber}</p>
@@ -158,16 +194,24 @@
 											<p class="print-segment-meta mt-1 text-slate-400" style="color: var(--theme-readable-muted)">
 												{#if s.meetingPoint}<strong>Rally point:</strong> {s.meetingPoint}{/if}
 												{#if s.meetingPoint && s.meetingAt} · {/if}
-												{#if s.meetingAt}<strong>Meet at:</strong> {fmtTime(s.meetingAt, s.startTz ?? 'UTC')} ({s.startTz ?? 'UTC'}){/if}
+												{#if s.meetingAt}<strong>Meet at:</strong> {fmtTime(s.meetingAt, startTz)} ({startTz}){/if}
 											</p>
 										{/if}
-										{#if s.detailsJson}
-											<pre class="print-segment-details mt-2 whitespace-pre-wrap rounded bg-white/[0.03] p-2 font-mono text-xs text-slate-400 ring-1 ring-white/5" style="background: var(--theme-subtle); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--theme-line) 72%, transparent); color: var(--theme-readable-muted)">{s.detailsJson}</pre>
+										{#if detailRows.length > 0}
+											<dl class="print-segment-details mt-2 grid gap-1 rounded p-2 text-xs" style="background: var(--theme-subtle); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--theme-line) 72%, transparent); color: var(--theme-readable-muted)">
+												{#each detailRows as row, rowIndex (row.label + '-' + rowIndex)}
+													<div class="flex flex-wrap gap-x-2">
+														<dt class="m-0 font-medium">{row.label}</dt>
+														<dd class="m-0 min-w-0">{row.value}</dd>
+													</div>
+												{/each}
+											</dl>
 										{/if}
 									</div>
 								</li>
 							{/each}
 						</ul>
+						{/if}
 					</div>
 				{/each}
 			</div>
@@ -196,8 +240,11 @@
 		}
 		.print-meta,
 		.print-companion,
-		.print-segment-meta {
+		.print-segment-meta,
+		.print-day-note {
 			color: #333 !important;
+			background: none !important;
+			box-shadow: none !important;
 		}
 		.print-segment-time,
 		.empty-text {

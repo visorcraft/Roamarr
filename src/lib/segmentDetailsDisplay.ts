@@ -52,6 +52,17 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 	return value != null && typeof value === 'object' && !Array.isArray(value);
 }
 
+/** Defensively parse a segment's detailsJson into a plain object (never throws). */
+export function parseSegmentDetailsJson(raw: string | null | undefined): Record<string, unknown> {
+	if (!raw) return {};
+	try {
+		const parsed = JSON.parse(raw) as unknown;
+		return isPlainObject(parsed) ? parsed : {};
+	} catch {
+		return {};
+	}
+}
+
 function isEmptyDetailValue(value: unknown): boolean {
 	if (value == null || value === '') return true;
 	if (typeof value === 'string' && !value.trim()) return true;
@@ -73,22 +84,34 @@ export function humanizeDetailKey(key: string): string {
 		.join(' ');
 }
 
+function labelForKey(key: string): string {
+	return DETAIL_LABELS[key] ?? humanizeDetailKey(key);
+}
+
+/** Non-empty entries as `Label: Value`, joined with commas. Nested values stay labeled, never raw JSON. */
+function formatPlainObjectInline(obj: Record<string, unknown>): string {
+	return Object.entries(obj)
+		.flatMap(([key, value]) => {
+			const formatted = formatDetailValue(value);
+			if (!formatted.trim()) return [];
+			return [`${labelForKey(key)}: ${formatted}`];
+		})
+		.join(', ');
+}
+
 export function formatDetailValue(value: unknown): string {
 	if (typeof value === 'boolean') return value ? 'Yes' : 'No';
 	if (typeof value === 'string') return value;
 	if (typeof value === 'number') return String(value);
 	if (Array.isArray(value)) {
+		const anyObject = value.some((item) => isPlainObject(item));
 		return value
-			.map((item) => (isPlainObject(item) ? JSON.stringify(item) : formatDetailValue(item)))
-			.filter((item) => item !== '')
-			.join(', ');
+			.map((item) => (isPlainObject(item) ? formatPlainObjectInline(item) : formatDetailValue(item)))
+			.filter((item) => item.trim() !== '')
+			.join(anyObject ? '; ' : ', ');
 	}
-	if (isPlainObject(value)) return JSON.stringify(value);
+	if (isPlainObject(value)) return formatPlainObjectInline(value);
 	return value == null ? '' : String(value);
-}
-
-function labelForKey(key: string): string {
-	return DETAIL_LABELS[key] ?? humanizeDetailKey(key);
 }
 
 function labelForBookingSubkey(subKey: string): string {
@@ -102,6 +125,12 @@ function labelForBookingSubkey(subKey: string): string {
 export function segmentNotesRows(details: Record<string, unknown>): NotesDetailRow[] {
 	const rows: NotesDetailRow[] = [];
 
+	const push = (label: string, raw: unknown) => {
+		const value = formatDetailValue(raw);
+		if (!value.trim()) return;
+		rows.push({ label, value });
+	};
+
 	for (const [key, value] of Object.entries(details)) {
 		if (isEmptyDetailValue(value)) continue;
 
@@ -114,23 +143,23 @@ export function segmentNotesRows(details: Record<string, unknown>): NotesDetailR
 				if (isPlainObject(subVal)) {
 					// One more level: "Provider · Site" style, still no raw blob.
 					for (const [deepKey, deepVal] of Object.entries(subVal)) {
-						if (isEmptyDetailValue(deepVal) || isPlainObject(deepVal)) continue;
-						rows.push({
-							label: `${labelForKey(key)} · ${humanizeDetailKey(subKey)} · ${humanizeDetailKey(deepKey)}`,
-							value: formatDetailValue(deepVal)
-						});
+						if (isEmptyDetailValue(deepVal)) continue;
+						push(
+							`${labelForKey(key)} · ${humanizeDetailKey(subKey)} · ${humanizeDetailKey(deepKey)}`,
+							deepVal
+						);
 					}
 					continue;
 				}
-				rows.push({
-					label: useBookingLabels ? labelForBookingSubkey(subKey) : `${labelForKey(key)} · ${humanizeDetailKey(subKey)}`,
-					value: formatDetailValue(subVal)
-				});
+				push(
+					useBookingLabels ? labelForBookingSubkey(subKey) : `${labelForKey(key)} · ${humanizeDetailKey(subKey)}`,
+					subVal
+				);
 			}
 			continue;
 		}
 
-		rows.push({ label: labelForKey(key), value: formatDetailValue(value) });
+		push(labelForKey(key), value);
 	}
 
 	return rows;

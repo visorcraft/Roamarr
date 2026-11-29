@@ -31,14 +31,18 @@ export function findGeonamesTableIds(dbPath: string): Set<string> {
 }
 
 /**
- * tar-fs ignore helper: omit GeoNames city bulk data from downloads while
+ * Omit staged uploads and GeoNames city bulk data from backups while
  * keeping the table shell (schema.json + _mf) so CATALOG still opens cleanly.
  * Re-import cities after restore via Database settings if autocomplete is needed.
  */
 export function shouldExcludeFromBackup(relativePath: string, geonamesTableIds: Set<string>): boolean {
+	const parts = relativePath.replace(/\\/g, '/').split('/').filter(Boolean);
+	const leaf = parts[parts.length - 1] ?? '';
+	if (leaf.endsWith('.staging') || leaf.endsWith('.staging.tmp')) {
+		return true;
+	}
 	if (geonamesTableIds.size === 0) return false;
 
-	const parts = relativePath.replace(/\\/g, '/').split('/').filter(Boolean);
 	const tablesIdx = parts.indexOf('tables');
 	if (tablesIdx < 0) return false;
 

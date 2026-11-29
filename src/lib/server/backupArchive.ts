@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, unlinkSync } from 'node:fs';
-import { basename, dirname, resolve, sep } from 'node:path';
+import { createReadStream, createWriteStream, statSync, unlinkSync, type Stats } from 'node:fs';
+import { lstat, open, readdir, readlink, stat } from 'node:fs/promises';
+import { basename, join, resolve, sep } from 'node:path';
 import { Transform } from 'node:stream';
 import { createGzip, createGunzip } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
-import tar from 'tar-fs';
-import { extract as tarExtract } from 'tar-stream';
+import { extract as tarExtract, pack as tarPack, type Header, type Pack } from 'tar-stream';
+import * as dbIndex from './db/index';
 import { getDatabasePath } from './db/paths';
 import { getAttachmentsPath } from './restore';
 import { findGeonamesTableIds, shouldExcludeFromBackup } from './backupFilter';
@@ -52,6 +53,56 @@ export async function verifyBackupArchive(archivePath: string): Promise<BackupVe
 	return { sha256: hash.digest('hex'), entryCount, hasCatalog };
 }
 
+async function packTree(
+	pack: Pack,
+	absPath: string,
+	tarName: string,
+	ignore: (relativePath: string) => boolean,
+	rootStat?: Stats
+): Promise<void> {
+	try {
+		const entryStat = rootStat ?? (await lstat(absPath));
+		const { mode, mtime, size } = entryStat;
+		const header: Partial<Header> & { name: string } = { name: tarName, mode, mtime, size: 0 };
+		let children: string[] = [];
+		if (entryStat.isDirectory()) {
+			header.name += '/';
+			header.type = 'directory';
+			children = await readdir(absPath);
+		} else if (entryStat.isSymbolicLink()) {
+			header.type = 'symlink';
+			header.linkname = await readlink(absPath);
+		} else if (entryStat.isFile()) {
+			header.type = 'file';
+			header.size = size;
+		} else {
+			return;
+		}
+
+		if (header.type === 'file' && size > 0) {
+			// Open the file before emitting its header so a vanished file can be skipped.
+			const file = await open(absPath);
+			try {
+				const entry = pack.entry(header);
+				await pipeline(createReadStream(absPath, { fd: file, start: 0, end: size - 1 }), entry);
+			} finally {
+				await file.close();
+			}
+			return;
+		}
+
+		await new Promise<void>((resolve, reject) => {
+			pack.entry(header, Buffer.alloc(0), (err) => (err ? reject(err) : resolve()));
+		});
+		for (const child of children) {
+			const childName = `${tarName}/${child}`;
+			if (!ignore(childName)) await packTree(pack, join(absPath, child), childName, ignore);
+		}
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+	}
+}
+
 /**
  * Write a full `.mongreldb.tar.gz` backup of the database (plus attachments
  * when they live outside the database directory) to `destPath`. This is the
@@ -68,50 +119,54 @@ export async function createBackupArchive(
 	destPath: string,
 	dbPath: string = getDatabasePath()
 ): Promise<BackupVerificationResult> {
-	const attachmentsPath = getAttachmentsPath(dbPath);
-
-	const parentDir = dirname(dbPath);
-	const dbName = basename(dbPath);
-	const entries: string[] = [dbName];
-
-	// Only include a separate attachments entry when attachments live outside the
-	// database directory (e.g. via ATTACHMENTS_PATH). Otherwise the default
-	// <dbDir>/attachments is already included with the database directory.
-	const resolvedAttachments = resolve(attachmentsPath);
 	const resolvedDbPath = resolve(dbPath);
+	const attachmentsPath = getAttachmentsPath(resolvedDbPath);
+	const resolvedAttachments = resolve(attachmentsPath);
+	const dbName = basename(resolvedDbPath);
 	const attachmentsInsideDb =
 		resolvedAttachments === resolvedDbPath || resolvedAttachments.startsWith(resolvedDbPath + sep);
-	const attachmentsEntryName =
-		!attachmentsInsideDb &&
-		existsSync(resolvedAttachments) &&
-		dirname(resolvedAttachments) === resolve(parentDir)
-			? basename(attachmentsPath)
-			: null;
-	if (attachmentsEntryName) {
-		entries.push(attachmentsEntryName);
-	}
 
+	// Vitest mocks can throw on reads of missing exports, even under typeof.
+	const existing =
+		Object.hasOwn(dbIndex, 'getExistingDb') && typeof dbIndex.getExistingDb === 'function'
+			? dbIndex.getExistingDb()
+			: null;
+	if (existing && resolve(existing.nativeDb.directory()) === resolvedDbPath) {
+		await existing.flushAsync();
+	}
 	const geonamesTableIds = findGeonamesTableIds(resolvedDbPath);
 
 	try {
-		const pack = tar.pack(parentDir, {
-			entries,
-			ignore: (name) => shouldExcludeFromBackup(name, geonamesTableIds),
-			map: (header) => {
-				// Normalize any out-of-tree attachments directory to "attachments/"
-				// so the archive structure is predictable for restore.
-				if (
-					attachmentsEntryName &&
-					(header.name === `${attachmentsEntryName}/` || header.name.startsWith(`${attachmentsEntryName}/`))
-				) {
-					header.name = `attachments${header.name.slice(attachmentsEntryName.length)}`;
+		const pack = tarPack();
+		const pipelinePromise = pipeline(pack, createGzip(), createWriteStream(destPath));
+		// The output can fail while the directory walk is still in flight.
+		void pipelinePromise.catch(() => {});
+		try {
+			await packTree(
+				pack,
+				resolvedDbPath,
+				dbName,
+				(p) => shouldExcludeFromBackup(p, geonamesTableIds),
+				await stat(resolvedDbPath)
+			);
+			if (!attachmentsInsideDb) {
+				const attachmentsStat = statSync(resolvedAttachments, { throwIfNoEntry: false });
+				if (attachmentsStat?.isDirectory()) {
+					const noGeonamesTables = new Set<string>();
+					await packTree(
+						pack,
+						resolvedAttachments,
+						'attachments',
+						(p) => shouldExcludeFromBackup(p, noGeonamesTables),
+						attachmentsStat
+					);
 				}
-				return header;
 			}
-		});
-		const gzip = createGzip();
-		const out = createWriteStream(destPath);
-		await pipeline(pack, gzip, out);
+			pack.finalize();
+		} catch (err) {
+			pack.destroy(err instanceof Error ? err : new Error(String(err)));
+		}
+		await pipelinePromise;
 		return await verifyBackupArchive(destPath);
 	} catch (err) {
 		try {

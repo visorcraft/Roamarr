@@ -1,9 +1,10 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from '@sveltejs/kit';
-import { ALL_SCOPES } from '$lib/server/oauth';
+import { getAvailableScopes } from '$lib/server/oauth';
+import { resolveOrigin } from '$lib/server/oidc';
 
 export const GET: RequestHandler = ({ url }) => {
-	const origin = url.origin;
+	const origin = resolveOrigin(url.origin);
 	return json({
 		issuer: origin,
 		authorization_endpoint: `${origin}/oauth/authorize`,
@@ -12,7 +13,7 @@ export const GET: RequestHandler = ({ url }) => {
 		registration_endpoint: `${origin}/oauth/register`,
 		mcp_endpoint: `${origin}/mcp`,
 		mcp_metadata_endpoint: `${origin}/.well-known/mcp.json`,
-		scopes_supported: ALL_SCOPES,
+		scopes_supported: getAvailableScopes(),
 		response_types_supported: ['code'],
 		grant_types_supported: ['authorization_code', 'refresh_token'],
 		code_challenge_methods_supported: ['S256'],

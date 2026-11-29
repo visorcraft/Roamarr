@@ -1,10 +1,11 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from '@sveltejs/kit';
 import { appInfo } from '$lib/appInfo';
-import { ALL_SCOPES } from '$lib/server/oauth';
+import { getAvailableScopes } from '$lib/server/oauth';
+import { resolveOrigin } from '$lib/server/oidc';
 
 export const GET: RequestHandler = ({ url }) => {
-	const origin = url.origin;
+	const origin = resolveOrigin(url.origin);
 	return json({
 		name: `${appInfo.name} MCP`,
 		version: appInfo.version,
@@ -19,6 +20,6 @@ export const GET: RequestHandler = ({ url }) => {
 			prompts: {},
 			resources: {}
 		},
-		scopes_supported: ALL_SCOPES
+		scopes_supported: getAvailableScopes()
 	});
 };

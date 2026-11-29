@@ -3,6 +3,7 @@ import { redirect, error, isRedirect, type Redirect } from '@sveltejs/kit';
 import { dev } from '$app/env';
 import { validateOAuthUser, validateSession, updateSessionMetadata, sessionCookieOptions } from '$lib/server/auth';
 import { verifyAccessToken, type Scope } from '$lib/server/oauth';
+import { resolveOrigin } from '$lib/server/oidc';
 import { API_KEY_CLIENT_ID, extractApiKeyToken, verifyApiKey } from '$lib/server/apiKeys';
 import { checkRateLimit } from '$lib/server/rateLimit';
 import { isSetupComplete } from '$lib/server/settings';
@@ -81,7 +82,7 @@ export function requiredApiScope(path: string, method: string): Scope | null {
 		[/^\/api\/fare-watches(?:\/|$)/, 'fares'],
 		[/^\/api\/fare-providers(?:\/|$)/, 'fares'],
 		[/^\/api\/groups(?:\/|$)/, 'sharing'],
-		[/^\/api\/(?:cities|maps)(?:\/|$)/, 'places'],
+		[/^\/api\/(?:admin1|cities|maps)(?:\/|$)/, 'places'],
 		[/^\/api\/mobile-admin(?:\/|$)/, 'admin'],
 		[/^\/api\/(?:audit-logs|jobs)(?:\/|$)/, 'admin'],
 		[/^\/api\/mobile\/admin-backup(?:\/|$)/, 'admin'],
@@ -94,10 +95,10 @@ export function requiredApiScope(path: string, method: string): Scope | null {
 	return resource ? `${resource}:${access}` as Scope : null;
 }
 
-function jsonError(status: number, message: string) {
+function jsonError(status: number, message: string, extraHeaders?: Record<string, string>) {
 	return applySecurityHeaders(new Response(JSON.stringify({ error: message }), {
 		status,
-		headers: { 'content-type': 'application/json' }
+		headers: { 'content-type': 'application/json', ...extraHeaders }
 	}));
 }
 
@@ -213,16 +214,38 @@ function applySecurityHeaders(response: Response, path = '') {
 }
 
 function isOAuthCorsPath(path: string) {
-	return /^\/(?:oauth\/(?:register|token|revoke)|\.well-known\/(?:oauth-authorization-server|mcp\.json)|mcp)$/.test(path);
+	return /^\/(?:oauth\/(?:register|token|revoke)|\.well-known\/(?:oauth-authorization-server|oauth-protected-resource\/mcp|mcp\.json)|mcp)$/.test(path);
 }
 
 function applyOAuthCors(response: Response, path: string) {
 	if (!isOAuthCorsPath(path)) return response;
 	response.headers.set('Access-Control-Allow-Origin', '*');
 	response.headers.set('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
-	response.headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type, MCP-Protocol-Version, MCP-Session-Id');
-	response.headers.set('Access-Control-Expose-Headers', 'MCP-Session-Id');
+	response.headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type, MCP-Protocol-Version, MCP-Session-Id, X-Api-Token');
+	response.headers.set('Access-Control-Expose-Headers', 'MCP-Session-Id, WWW-Authenticate');
 	return response;
+}
+
+function mcpBearerChallenge(requestOrigin: string) {
+	return `Bearer resource_metadata="${resolveOrigin(requestOrigin)}/.well-known/oauth-protected-resource/mcp"`;
+}
+
+function rejectMachineCredential(
+	event: Parameters<Handle>[0]['event'],
+	bucket: 'api-key-auth' | 'oauth-bearer-auth',
+	message: string
+) {
+	const path = event.url.pathname;
+	let ip = 'unknown';
+	try {
+		ip = event.getClientAddress();
+	} catch {
+		// Best effort when the adapter has no client address.
+	}
+	const limit = checkRateLimit(ip, bucket);
+	if (!limit.allowed) return applyOAuthCors(jsonError(429, 'Too many requests'), path);
+	const headers = path === '/mcp' ? { 'WWW-Authenticate': mcpBearerChallenge(event.url.origin) } : undefined;
+	return applyOAuthCors(jsonError(401, message, headers), path);
 }
 
 function redirectResponse(e: Redirect) {
@@ -233,15 +256,15 @@ const appHandle: Handle = async ({ event, resolve }) => {
 	try {
 		const path = event.url.pathname;
 		if (!dev && isForbiddenCrossSiteRequest(event.request, event.url)) {
-			return new Response(`Cross-site ${event.request.method} requests are forbidden`, {
+			return applyOAuthCors(new Response(`Cross-site ${event.request.method} requests are forbidden`, {
 				status: 403
-			});
+			}), path);
 		}
 		const machineAuthPath = isMachineAuthPath(path);
 		const bearer = event.request.headers.get('authorization')?.match(/^Bearer\s+(.+)$/i)?.[1];
 		// The revocation route handles its own Bearer authentication.
 		if (bearer && !machineAuthPath && path !== '/oauth/revoke') {
-			return jsonError(401, 'Bearer tokens are only allowed on /api and /mcp endpoints');
+			return applyOAuthCors(jsonError(401, 'Bearer tokens are only allowed on /api and /mcp endpoints'), path);
 		}
 		if (event.request.method === 'OPTIONS' && isOAuthCorsPath(path)) {
 			return applyOAuthCors(applySecurityHeaders(new Response(null, { status: 204 }), path), path);
@@ -277,17 +300,7 @@ const appHandle: Handle = async ({ event, resolve }) => {
 		if (apiKeyToken) {
 			const verified = verifyApiKey(apiKeyToken);
 			if (!verified) {
-				// Throttle failed key attempts per IP, mirroring login rate limiting.
-				let ip = 'unknown';
-				try {
-					ip = event.getClientAddress();
-				} catch {
-					// best-effort; getClientAddress may throw in some environments
-				}
-				const limit = checkRateLimit(ip, 'api-key-auth');
-				return limit.allowed
-					? jsonError(401, 'Invalid or expired API key')
-					: jsonError(429, 'Too many requests');
+				return rejectMachineCredential(event, 'api-key-auth', 'Invalid or expired API key');
 			}
 			// Synthesize exactly the auth context the OAuth path produces; scope
 			// enforcement below and in mcpServer applies unchanged. Disabled users
@@ -296,12 +309,12 @@ const appHandle: Handle = async ({ event, resolve }) => {
 		} else {
 			event.locals.oauth = machineAuthPath && bearer ? verifyAccessToken(bearer) ?? undefined : undefined;
 		}
+		if (machineAuthPath && bearer && !apiKeyToken && !event.locals.oauth) {
+			return rejectMachineCredential(event, 'oauth-bearer-auth', 'Invalid or expired access token');
+		}
 		event.locals.user = event.locals.oauth
 			? validateOAuthUser(event.locals.oauth.userId)
 			: await validateSession(sessionToken);
-		if (machineAuthPath && bearer && !apiKeyToken && !event.locals.oauth) {
-			return jsonError(401, 'Invalid or expired access token');
-		}
 		if (event.locals.oauth && path.startsWith('/api/')) {
 			const oauth = event.locals.oauth;
 			const scope = requiredApiScope(path, event.request.method);
@@ -309,7 +322,7 @@ const appHandle: Handle = async ({ event, resolve }) => {
 				return jsonError(403, scope ? `Missing required scope: ${scope}` : 'OAuth access is not allowed for this endpoint');
 			}
 		}
-		if (sessionToken && event.locals.user) {
+		if (sessionToken && event.locals.user && !event.locals.oauth) {
 			let ip: string | undefined;
 			try {
 				ip = event.getClientAddress();
@@ -351,6 +364,7 @@ const appHandle: Handle = async ({ event, resolve }) => {
 		if (!isPublic && !event.locals.user && isSetupComplete()) throw redirect(302, '/login');
 
 		if (event.locals.user?.mustResetPassword) {
+			if (machineAuthPath) return applyOAuthCors(jsonError(403, 'Password change required'), path);
 			const allowed = path === '/profile/change-password' || path === '/logout';
 			if (!allowed) throw redirect(302, '/profile/change-password');
 		}

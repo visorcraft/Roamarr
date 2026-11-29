@@ -9,7 +9,7 @@ vi.mock('$lib/server/db', async () => {
 	return ctx;
 });
 
-import { POST as mcpPost, GET as mcpGet } from './+server';
+import { POST as mcpPost, GET as mcpGet, DELETE as mcpDelete } from './+server';
 import { POST as tokenPost } from '../oauth/token/+server';
 import { createClient, createAuthorizationCode } from '$lib/server/oauth';
 import { createApiKey } from '$lib/server/apiKeys';
@@ -54,12 +54,12 @@ async function getAccessToken(userId: number, scopes: string[]): Promise<string>
 	return body.access_token;
 }
 
-function initRequest(token: string, body: unknown): Request {
+function initRequest(token: string, body: unknown, scheme = 'Bearer'): Request {
 	return new Request('http://localhost/mcp', {
 		method: 'POST',
 		body: JSON.stringify(body),
 		headers: {
-			'Authorization': `Bearer ${token}`,
+			'Authorization': `${scheme} ${token}`,
 			'Content-Type': 'application/json',
 			'Accept': 'application/json, text/event-stream'
 		}
@@ -77,12 +77,40 @@ describe('mcp route', () => {
 		userId = makeUser(ctx.kit).id;
 	});
 
-	test('POST without token returns 401', async () => {
-		const res = await mcpPost({
-			request: new Request('http://localhost/mcp', { method: 'POST', body: '{}' }),
-			getClientAddress: () => '127.0.0.1'
-		} as any);
-		expect(res.status).toBe(401);
+	test.each([
+		{ method: 'POST', handler: mcpPost },
+		{ method: 'GET', handler: mcpGet },
+		{ method: 'DELETE', handler: mcpDelete }
+	])('$method challenges missing and invalid credentials', async ({ method, handler }) => {
+		const credentials: { headers: HeadersInit; error: string }[] = [
+			{ headers: {}, error: 'Bearer token required' },
+			{ headers: { authorization: 'Bearer invalid' }, error: 'Invalid or expired token' },
+			{ headers: { 'x-api-token': 'rk_' + '0'.repeat(64) }, error: 'Invalid or expired API key' }
+		];
+		const origins = [
+			{ override: undefined, url: undefined, expected: 'http://localhost' },
+			{ override: undefined, url: new URL('https://kit.example/mcp'), expected: 'https://kit.example' },
+			{ override: 'https://public.example/', url: new URL('https://kit.example/mcp'), expected: 'https://public.example' }
+		];
+		try {
+			for (const { override, url, expected } of origins) {
+				vi.stubEnv('ORIGIN', override);
+				for (const { headers, error } of credentials) {
+					const res = await handler({
+						request: new Request('http://localhost/mcp', { method, headers }),
+						url,
+						getClientAddress: () => '127.0.0.1'
+					} as any);
+					expect(res.status).toBe(401);
+					expect(res.headers.get('WWW-Authenticate')).toBe(
+						`Bearer resource_metadata="${expected}/.well-known/oauth-protected-resource/mcp"`
+					);
+					expect(await res.json()).toEqual({ error });
+				}
+			}
+		} finally {
+			vi.unstubAllEnvs();
+		}
 	});
 
 	test('initialize request returns a session id', async () => {
@@ -179,7 +207,7 @@ describe('mcp route', () => {
 		expect(res.headers.get('content-type')).toContain('text/event-stream');
 	});
 
-	test('tool call does not leak sensitive plaintext', async () => {
+	test.each(['bearer', 'BEARER'])('%s initializes and calls tools without leaking sensitive plaintext', async (scheme) => {
 		const trip = makeTrip(ctx.kit, userId, {
 			name: 'Secret Trip',
 			notes: 'very secret notes',
@@ -200,9 +228,10 @@ describe('mcp route', () => {
 				id: 1,
 				method: 'initialize',
 				params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1.0.0' } }
-			}),
+			}, scheme),
 			getClientAddress: () => '127.0.0.1'
 		} as any);
+		expect(init.status).toBe(200);
 		const sessionId = init.headers.get('mcp-session-id')!;
 
 		const res = await mcpPost({
@@ -215,7 +244,7 @@ describe('mcp route', () => {
 					params: { name: 'roamarr_trip_get', arguments: { tripId: trip.id } }
 				}),
 				headers: {
-					'Authorization': `Bearer ${accessToken}`,
+					'Authorization': `${scheme} ${accessToken}`,
 					'Content-Type': 'application/json',
 					'Accept': 'application/json, text/event-stream',
 					'mcp-session-id': sessionId
@@ -226,6 +255,7 @@ describe('mcp route', () => {
 
 		expect(res.status).toBe(200);
 		const body = await res.json();
+		expect(body.result.isError).toBeFalsy();
 		const text = JSON.stringify(body);
 		expect(text).not.toContain('very secret notes');
 		expect(text).not.toContain('ABC123');

@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { verifyAccessToken, type AuthenticatedToken } from '$lib/server/oauth';
+import { resolveOrigin } from '$lib/server/oidc';
 import { API_KEY_CLIENT_ID, extractApiKeyToken, verifyApiKey } from '$lib/server/apiKeys';
 import { createMcpServer } from '$lib/server/mcpServer';
 import { checkRateLimit } from '$lib/server/rateLimit';
@@ -23,9 +24,8 @@ function randomSessionId(): string {
 }
 
 function extractBearer(request: Request): string | null {
-	const auth = request.headers.get('authorization') ?? '';
-	if (!auth.startsWith('Bearer ')) return null;
-	return auth.slice(7);
+	const match = (request.headers.get('authorization') ?? '').match(/^Bearer\s+(.+)$/i);
+	return match?.[1]?.trim() || null;
 }
 
 function sessionOwner(token: AuthenticatedToken): McpSessionOwner {
@@ -60,10 +60,14 @@ function resolveCredential(request: Request): { auth: AuthenticatedToken; raw: s
 	return { auth, raw: bearer };
 }
 
-function unauthorizedJson(body: unknown, status = 401): Response {
-	return new Response(JSON.stringify(body), {
-		status,
-		headers: { 'Content-Type': 'application/json' }
+function unauthorizedJson(message: string, request: Request, url?: URL): Response {
+	const origin = resolveOrigin(url?.origin ?? new URL(request.url).origin);
+	return new Response(JSON.stringify({ error: message }), {
+		status: 401,
+		headers: {
+			'Content-Type': 'application/json',
+			'WWW-Authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"`
+		}
 	});
 }
 
@@ -74,7 +78,7 @@ function jsonRpcError(message: string, status: number, code = -32000): Response 
 	);
 }
 
-export const POST: RequestHandler = async ({ request, getClientAddress }) => {
+export const POST: RequestHandler = async ({ request, url, getClientAddress }) => {
 	const limit = checkRateLimit(getClientAddress(), 'mcp', { maxAttempts: 120 });
 	if (!limit.allowed) {
 		return new Response(JSON.stringify({ error: 'Too many requests' }), {
@@ -84,7 +88,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress }) => {
 	}
 
 	const credential = resolveCredential(request);
-	if ('error' in credential) return unauthorizedJson({ error: credential.error });
+	if ('error' in credential) return unauthorizedJson(credential.error, request, url);
 	const { auth: token, raw } = credential;
 
 	const authInfo: AuthInfo = {
@@ -138,7 +142,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress }) => {
 	return transport.handleRequest(request, { authInfo, parsedBody: body });
 };
 
-export const GET: RequestHandler = async ({ request, getClientAddress }) => {
+export const GET: RequestHandler = async ({ request, url, getClientAddress }) => {
 	const limit = checkRateLimit(getClientAddress(), 'mcp', { maxAttempts: 120 });
 	if (!limit.allowed) {
 		return new Response(JSON.stringify({ error: 'Too many requests' }), {
@@ -148,7 +152,7 @@ export const GET: RequestHandler = async ({ request, getClientAddress }) => {
 	}
 
 	const credential = resolveCredential(request);
-	if ('error' in credential) return unauthorizedJson({ error: credential.error });
+	if ('error' in credential) return unauthorizedJson(credential.error, request, url);
 	const { auth: token, raw } = credential;
 
 	const authInfo: AuthInfo = {
@@ -168,7 +172,7 @@ export const GET: RequestHandler = async ({ request, getClientAddress }) => {
 	return transport.handleRequest(request, { authInfo });
 };
 
-export const DELETE: RequestHandler = async ({ request, getClientAddress }) => {
+export const DELETE: RequestHandler = async ({ request, url, getClientAddress }) => {
 	const limit = checkRateLimit(getClientAddress(), 'mcp', { maxAttempts: 120 });
 	if (!limit.allowed) {
 		return new Response(JSON.stringify({ error: 'Too many requests' }), {
@@ -178,7 +182,7 @@ export const DELETE: RequestHandler = async ({ request, getClientAddress }) => {
 	}
 
 	const credential = resolveCredential(request);
-	if ('error' in credential) return unauthorizedJson({ error: credential.error });
+	if ('error' in credential) return unauthorizedJson(credential.error, request, url);
 	const { auth: token, raw } = credential;
 
 	const authInfo: AuthInfo = {

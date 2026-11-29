@@ -20,12 +20,15 @@ vi.mock('./lib/server/boot', async () => ({
 
 import { handle, handleError, isForbiddenCrossSiteForm, requiredApiScope, extractCspScriptTokens } from './hooks.server';
 import { createSession, validateSession } from './lib/server/auth';
+import { getSessionByTokenHash, updateSessionByTokenHash } from './lib/server/repositories/usersRepo';
 import { updateSettings } from './lib/server/settings';
 import { makeKitUser } from '../tests/kitHelpers';
 import { createAuthorizationCode, createClient } from './lib/server/oauth';
 import { createApiKey } from './lib/server/apiKeys';
-import { resetRateLimit } from './lib/server/rateLimit';
+import { DEFAULT_MAX_ATTEMPTS, resetRateLimit } from './lib/server/rateLimit';
 import { POST as tokenPost } from './routes/oauth/token/+server';
+import { GET as protectedResourceGet } from './routes/.well-known/oauth-protected-resource/mcp/+server';
+import { GET as mcpGet } from './routes/mcp/+server';
 
 const ev = (path: string) => ({
 	url: new URL('http://x' + path),
@@ -67,6 +70,33 @@ test('OAuth browser clients receive CORS preflight and response headers', async 
 	expect(response.headers.get('access-control-allow-origin')).toBe('*');
 	const discovery = await handle({ event: ev('/.well-known/oauth-authorization-server') as any, resolve: async () => new Response('{}') }) as Response;
 	expect(discovery.headers.get('access-control-allow-origin')).toBe('*');
+});
+
+test.each([
+	{ path: '/.well-known/oauth-protected-resource/mcp', get: protectedResourceGet, status: 200 },
+	{ path: '/mcp', get: mcpGet, status: 401 }
+])('exposes MCP CORS headers on OPTIONS and GET $path', async ({ path, get, status }) => {
+	updateSettings({ setupComplete: true });
+	const origin = 'https://client.example';
+	const preflight = ev(path);
+	preflight.request = new Request(preflight.url, {
+		method: 'OPTIONS',
+		headers: { origin, 'access-control-request-method': 'GET', 'access-control-request-headers': 'x-api-token' }
+	});
+	const event = { ...ev(path), getClientAddress: () => '192.0.2.1' };
+	event.request = new Request(event.url, { headers: { origin } });
+	const resolve = vi.fn(async () => get(event as any));
+	const options = await handle({ event: preflight as any, resolve }) as Response;
+	expect(options.status).toBe(204);
+	expect(resolve).not.toHaveBeenCalled();
+
+	const response = await handle({ event: event as any, resolve }) as Response;
+	expect(response.status).toBe(status);
+	for (const res of [options, response]) {
+		expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*');
+		expect(res.headers.get('Access-Control-Allow-Headers')).toContain('X-Api-Token');
+		expect(res.headers.get('Access-Control-Expose-Headers')).toContain('WWW-Authenticate');
+	}
 });
 
 test('keeps form CSRF protection while allowing OAuth protocol POSTs without Origin', () => {
@@ -186,6 +216,8 @@ test('allows POST /oauth/register with cross-origin Origin and application/json'
 });
 
 test('maps mobile API methods to least-privilege scopes', () => {
+	expect(requiredApiScope('/api/admin1', 'GET')).toBe('places:read');
+	expect(requiredApiScope('/api/admin1/US', 'GET')).toBe('places:read');
 	expect(requiredApiScope('/api/cards', 'GET')).toBe('cards:read');
 	expect(requiredApiScope('/api/cards/3', 'DELETE')).toBe('cards:write');
 	expect(requiredApiScope('/api/travel-documents/3', 'PATCH')).toBe('travel-docs:write');
@@ -227,15 +259,13 @@ test('rejects invalid bearer tokens with JSON instead of login redirect', async 
 	expect(await res.json()).toEqual({ error: 'Invalid or expired access token' });
 });
 
-test('authenticates scoped bearer tokens on the API and rejects them on browser routes', async () => {
-	updateSettings({ setupComplete: true });
-	const user = makeKitUser({ email: 'mobile@x.c', password_hash: 'x', display_name: 'Mobile', role: 'admin' });
-	const { client, plaintextSecret } = createClient(Number(user.id), {
+async function createCardsAccessToken(userId: number): Promise<string> {
+	const { client, plaintextSecret } = createClient(userId, {
 		clientName: 'Mobile test', redirectUris: ['https://app.example/cb'], scopes: ['cards:read']
 	});
 	const verifier = randomBytes(32).toString('base64url');
 	const { code } = createAuthorizationCode({
-		userId: Number(user.id), clientId: client.clientId, scopes: ['cards:read'],
+		userId, clientId: client.clientId, scopes: ['cards:read'],
 		codeChallenge: createHash('sha256').update(verifier).digest('base64url'), redirectUri: client.redirectUris[0]
 	});
 	const tokenResponse = await tokenPost({
@@ -244,7 +274,15 @@ test('authenticates scoped bearer tokens on the API and rejects them on browser 
 			client_secret: plaintextSecret!, code_verifier: verifier
 		}) }), getClientAddress: () => '127.0.0.1'
 	} as any);
+	expect(tokenResponse.status).toBe(200);
 	const { access_token } = await tokenResponse.json();
+	return access_token;
+}
+
+test('authenticates scoped bearer tokens on the API and rejects them on browser routes', async () => {
+	updateSettings({ setupComplete: true });
+	const user = makeKitUser({ email: 'mobile@x.c', password_hash: 'x', display_name: 'Mobile', role: 'admin' });
+	const access_token = await createCardsAccessToken(Number(user.id));
 	const event = ev('/api/cards');
 	event.request = new Request(event.url, { headers: { authorization: `Bearer ${access_token}` } });
 	const response = await handle({ event: event as any, resolve: async ({ locals }) => {
@@ -270,6 +308,77 @@ test('authenticates scoped bearer tokens on the API and rejects them on browser 
 		expect(browserEvent.locals.oauth).toBeUndefined();
 	}
 	expect(resolve).not.toHaveBeenCalled();
+});
+
+test.each(['Authorization', 'X-Api-Token'])('%s authentication leaves the browser session untouched', async (header) => {
+	updateSettings({ setupComplete: true });
+	const user = makeKitUser({ email: `session-${header}@x.c`, password_hash: 'x', display_name: 'Session' });
+	const userId = Number(user.id);
+	const credential = header === 'Authorization'
+		? `Bearer ${await createCardsAccessToken(userId)}`
+		: createApiKey(userId, { name: 'script', scopes: ['cards:read'] }).token;
+	const session = createSession(userId, '192.0.2.2', 'Browser');
+	const tokenHash = createHash('sha256').update(session).digest('hex');
+	const original = updateSessionByTokenHash(tokenHash, {
+		expires_at: new Date(Date.now() + 60_000).toISOString()
+	});
+	expect(original).not.toBeNull();
+	const cookies = { get: (name: string) => name === 'session' ? session : undefined, set: vi.fn() };
+	const event = { ...ev('/api/cards'), cookies, getClientAddress: () => '192.0.2.3' };
+	event.request = new Request(event.url, { headers: { [header]: credential, 'user-agent': 'Script' } });
+	const response = await handle({ event: event as any, resolve: async ({ locals }) => {
+		expect(locals.oauth?.userId).toBe(userId);
+		return new Response('ok');
+	} }) as Response;
+	expect(response.status).toBe(200);
+	expect(getSessionByTokenHash(tokenHash)).toEqual(original);
+	expect(cookies.set).not.toHaveBeenCalled();
+});
+
+test.each(['/api/cards', '/mcp'])('rate-limits invalid Bearer credentials on %s only', async (path) => {
+	updateSettings({ setupComplete: true });
+	resetRateLimit();
+	try {
+		const attempt = (requestPath: string) => {
+			const event = { ...ev(requestPath), getClientAddress: () => '192.0.2.4' };
+			event.request = new Request(event.url, { headers: { authorization: 'Bearer invalid' } });
+			return handle({ event: event as any, resolve: async () => { throw new Error('must not dispatch'); } });
+		};
+		for (let i = 0; i < DEFAULT_MAX_ATTEMPTS; i++) {
+			expect((await attempt('/trips')).status).toBe(401);
+			expect((await attempt(path)).status).toBe(401);
+		}
+		const limited = await attempt(path);
+		expect(limited.status).toBe(429);
+		expect(await limited.json()).toEqual({ error: 'Too many requests' });
+		if (path === '/mcp') expect(limited.headers.get('Access-Control-Allow-Origin')).toBe('*');
+		expect((await attempt('/trips')).status).toBe(401);
+	} finally {
+		resetRateLimit();
+	}
+});
+
+test.each([
+	['Authorization', 'Bearer invalid', 'Invalid or expired access token'],
+	['X-Api-Token', 'rk_' + '0'.repeat(64), 'Invalid or expired API key']
+])('exposes the MCP challenge when %s is invalid', async (header, credential, message) => {
+	updateSettings({ setupComplete: true });
+	vi.stubEnv('ORIGIN', 'https://public.example/');
+	try {
+		const event = { ...ev('/mcp'), getClientAddress: () => '192.0.2.5' };
+		event.request = new Request(event.url, { headers: { [header]: credential, origin: 'https://client.example' } });
+		const res = await handle({ event: event as any, resolve: async () => { throw new Error('must not dispatch'); } });
+		expect(res.status).toBe(401);
+		expect(await res.json()).toEqual({ error: message });
+		expect(res.headers.get('WWW-Authenticate')).toBe(
+			'Bearer resource_metadata="https://public.example/.well-known/oauth-protected-resource/mcp"'
+		);
+		expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*');
+		expect(res.headers.get('Access-Control-Expose-Headers')).toContain('WWW-Authenticate');
+		expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
+	} finally {
+		vi.unstubAllEnvs();
+	}
 });
 
 test('passes Bearer authentication for POST /oauth/revoke to the route handler', async () => {
@@ -641,6 +750,32 @@ test('redirects users who must reset password', async () => {
 	).catch((e: any) => e);
 	expect(res.status).toBe(302);
 	expect(res.headers.get('location')).toBe('/profile/change-password');
+});
+
+test.each(['/api/cards', '/mcp'])('requires a password change with JSON on %s', async (path) => {
+	updateSettings({ setupComplete: true });
+	const user = makeKitUser({
+		email: `${path.replaceAll('/', '-')}-reset@x.c`,
+		password_hash: 'x',
+		display_name: 'Reset',
+		must_reset_password: true
+	});
+	const userId = Number(user.id);
+	const bearer = await createCardsAccessToken(userId);
+	const session = createSession(userId);
+	const cookieEvent = {
+		...ev(path),
+		cookies: { get: (name: string) => name === 'session' ? session : undefined }
+	};
+	const bearerEvent = ev(path);
+	bearerEvent.request = new Request(bearerEvent.url, { headers: { authorization: `Bearer ${bearer}` } });
+	for (const event of [cookieEvent, bearerEvent]) {
+		const res = await handle({ event: event as any, resolve: async () => { throw new Error('must not dispatch'); } });
+		expect(res.status).toBe(403);
+		expect(res.headers.get('content-type')).toBe('application/json');
+		expect(await res.json()).toEqual({ error: 'Password change required' });
+		if (path === '/mcp') expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*');
+	}
 });
 
 test('security invariant: boot error on a CONFIGURED instance never redirects to /setup', async () => {

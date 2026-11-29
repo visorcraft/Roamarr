@@ -42,14 +42,44 @@ export const GET: RequestHandler = async ({ url, locals, getClientAddress }) => 
 	});
 };
 
-export const POST: RequestHandler = async ({ locals, request }) => {
-	const user = requireUser(locals), body = await request.json() as Record<string, unknown>, validator = new Validator();
+export const POST: RequestHandler = async ({ locals, request, getClientAddress }) => {
+	const user = requireUser(locals);
+	const limit = checkRateLimit(clientIp(getClientAddress), 'api:loyalty:create');
+	if (!limit.allowed) throw error(429, 'Too many requests');
+	const body = await parseJsonObject(request);
+	const validator = new Validator();
 	const programName = validator.requiredString(body.programName, 'programName', { max: 200 });
-	const membershipNumber = validator.optionalString(body.membershipNumber, 'membershipNumber', { max: 200 }), notes = validator.optionalString(body.notes, 'notes', { max: 2000 });
-	const balance = body.balance == null || body.balance === '' ? undefined : Number(body.balance);
-	if (balance != null && (!Number.isFinite(balance) || balance < 0)) validator.addError('balance', 'Balance must be non-negative');
+	const membershipNumber = validator.optionalString(body.membershipNumber, 'membershipNumber', { max: 200 });
+	const notes = validator.optionalString(body.notes, 'notes', { max: 2000 });
+	const balance =
+		body.balance == null || (typeof body.balance === 'string' && body.balance.trim() === '')
+			? null
+			: typeof body.balance === 'boolean'
+				? NaN
+				: Number(body.balance);
+	if (balance != null && (!Number.isSafeInteger(balance) || balance < 0)) {
+		validator.addError('balance', 'Balance must be a non-negative integer');
+	}
 	if (!validator.ok()) return json({ error: validator.failMessage(), errors: validator.errors }, { status: 400 });
 	const program = createLoyaltyProgram(user.id, { programName: programName!, membershipNumber, balance, notes });
 	logAudit(user.id, 'loyalty_program_create', 'loyalty_program', program.id);
 	return json({ program }, { status: 201 });
 };
+
+function clientIp(getClientAddress?: () => string): string {
+	try {
+		return getClientAddress?.() ?? 'unknown';
+	} catch {
+		return 'unknown';
+	}
+}
+
+async function parseJsonObject(request: Request): Promise<Record<string, unknown>> {
+	const parsed = await request.json().catch(() => {
+		throw error(400, 'Invalid JSON');
+	});
+	if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+		throw error(400, 'Invalid JSON');
+	}
+	return parsed as Record<string, unknown>;
+}

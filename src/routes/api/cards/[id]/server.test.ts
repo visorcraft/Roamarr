@@ -8,7 +8,8 @@ vi.mock('$lib/server/db', async () => {
 	return ctx;
 });
 
-import { DELETE } from './+server';
+import { DELETE, GET, PATCH } from './+server';
+import { POST } from '../+server';
 import { makeCard, makeUser } from '../../../../../tests/helpers';
 import { cards, cardBenefits, auditLogs, users } from '$lib/server/db/mongrelSchema';
 import { kit } from '$lib/server/db';
@@ -80,4 +81,121 @@ test('delete rate limits repeated requests', async () => {
 
 	const lastCard = makeCard(ctx.kit, user.id, { nickname: 'Last', network: 'visa' });
 	await expect(DELETE(makeEvent({ id: String(lastCard.id) }, user))).rejects.toMatchObject({ status: 429 });
+});
+
+function jsonRequest(method: string, body: string) {
+	return new Request('http://localhost', {
+		method,
+		headers: { 'content-type': 'application/json' },
+		body
+	});
+}
+
+function postEvent(user: unknown, body: string) {
+	return {
+		locals: { user },
+		request: jsonRequest('POST', body),
+		getClientAddress: () => '127.0.0.1'
+	} as any;
+}
+
+function patchEvent(id: number, user: unknown, body: string) {
+	return {
+		params: { id: String(id) },
+		locals: { user },
+		request: jsonRequest('PATCH', body),
+		getClientAddress: () => '127.0.0.1'
+	} as any;
+}
+
+test('partial patch preserves omitted fields and explicit null clears last4 and notes', async () => {
+	const user = makeUser(ctx.kit, { email: 'owner@x.c' });
+	const created = await POST(postEvent(user, JSON.stringify({
+		nickname: 'Sapphire',
+		network: 'amex',
+		last4: '4242',
+		notes: 'Primary'
+	})));
+	expect(created.status).toBe(201);
+	const id = (await created.json()).card.id as number;
+
+	const nicknameOnly = await PATCH(patchEvent(id, user, JSON.stringify({ nickname: 'Reserve' })));
+	expect(nicknameOnly.status).toBe(200);
+	expect((await nicknameOnly.json()).card).toMatchObject({
+		nickname: 'Reserve',
+		network: 'amex',
+		last4: '4242',
+		notes: 'Primary'
+	});
+
+	const cleared = await PATCH(patchEvent(id, user, JSON.stringify({ last4: null, notes: null })));
+	expect(cleared.status).toBe(200);
+	expect((await cleared.json()).card).toMatchObject({
+		nickname: 'Reserve',
+		network: 'amex',
+		last4: null,
+		notes: null
+	});
+});
+
+test('explicit null on nickname or network returns 400', async () => {
+	const user = makeUser(ctx.kit, { email: 'owner@x.c' });
+	const card = makeCard(ctx.kit, user.id, { nickname: 'Sapphire', network: 'visa', last4: '4242', notes: 'Primary' });
+	const missingNickname = await PATCH(patchEvent(card.id, user, JSON.stringify({ nickname: null })));
+	expect(missingNickname.status).toBe(400);
+	const missingNetwork = await PATCH(patchEvent(card.id, user, JSON.stringify({ network: null })));
+	expect(missingNetwork.status).toBe(400);
+	const got = await GET(makeEvent({ id: String(card.id) }, user));
+	expect((await got.json()).card).toMatchObject({
+		nickname: 'Sapphire',
+		network: 'visa',
+		last4: '4242',
+		notes: 'Primary'
+	});
+});
+
+test('malformed and non-object JSON returns 400 on create and update', async () => {
+	const user = makeUser(ctx.kit, { email: 'owner@x.c' });
+	const card = makeCard(ctx.kit, user.id, { nickname: 'Sapphire', network: 'visa' });
+	for (const body of ['{', 'null', '[]', '1']) {
+		await expect(POST(postEvent(user, body))).rejects.toMatchObject({
+			status: 400,
+			body: { message: 'Invalid JSON' }
+		});
+		await expect(PATCH(patchEvent(card.id, user, body))).rejects.toMatchObject({
+			status: 400,
+			body: { message: 'Invalid JSON' }
+		});
+	}
+});
+
+test('rate limits create and update independently of delete', async () => {
+	const user = makeUser(ctx.kit, { email: 'rate@x.c' });
+	const ids: number[] = [];
+	for (let i = 0; i < 10; i++) {
+		const res = await POST(postEvent(user, JSON.stringify({ nickname: `Card ${i}`, network: 'visa' })));
+		expect(res.status).toBe(201);
+		ids.push((await res.json()).card.id);
+	}
+	await expect(POST(postEvent(user, JSON.stringify({ nickname: 'Overflow', network: 'visa' })))).rejects.toMatchObject({ status: 429 });
+
+	const patched = await PATCH(patchEvent(ids[0], user, JSON.stringify({ notes: 'Still open' })));
+	expect(patched.status).toBe(200);
+	const removed = await DELETE(makeEvent({ id: String(ids[0]) }, user));
+	expect(removed.status).toBe(204);
+});
+
+test('rate limits update independently of create and delete', async () => {
+	const user = makeUser(ctx.kit, { email: 'rate-patch@x.c' });
+	const card = makeCard(ctx.kit, user.id, { nickname: 'Sapphire', network: 'visa' });
+	for (let i = 0; i < 10; i++) {
+		const res = await PATCH(patchEvent(card.id, user, JSON.stringify({ notes: `N${i}` })));
+		expect(res.status).toBe(200);
+	}
+	await expect(PATCH(patchEvent(card.id, user, JSON.stringify({ notes: 'overflow' })))).rejects.toMatchObject({ status: 429 });
+
+	const created = await POST(postEvent(user, JSON.stringify({ nickname: 'Fresh', network: 'mc' })));
+	expect(created.status).toBe(201);
+	const removed = await DELETE(makeEvent({ id: String(card.id) }, user));
+	expect(removed.status).toBe(204);
 });

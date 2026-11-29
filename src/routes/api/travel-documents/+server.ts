@@ -72,12 +72,43 @@ export const GET: RequestHandler = async ({ url, locals, getClientAddress }) => 
 	return json({ rows, total });
 };
 
-export const POST: RequestHandler = async ({ locals, request }) => {
-	const user = requireUser(locals), body = await request.json() as Record<string, unknown>, validator = new Validator();
-	const type = validator.enumValue(String(body.type ?? ''), TRAVEL_DOCUMENT_TYPES, 'type'), number = validator.optionalString(body.number, 'number', { max: 200 });
-	const issuingAuthority = validator.optionalString(body.issuingAuthority, 'issuingAuthority', { max: 200 }), expiresOn = validator.date(body.expiresOn, 'expiresOn'), notes = validator.optionalString(body.notes, 'notes', { max: 2000 });
+export const POST: RequestHandler = async ({ locals, request, getClientAddress }) => {
+	const user = requireUser(locals);
+	const limit = checkRateLimit(clientIp(getClientAddress), 'api:travel-documents:create');
+	if (!limit.allowed) throw error(429, 'Too many requests');
+	const body = await parseJsonObject(request);
+	const validator = new Validator();
+	const type = validator.enumValue(String(body.type ?? ''), TRAVEL_DOCUMENT_TYPES, 'type');
+	const number = validator.optionalString(body.number, 'number', { max: 200 });
+	const issuingAuthority = validator.optionalString(body.issuingAuthority, 'issuingAuthority', { max: 200 });
+	const expiresOn = validator.date(body.expiresOn, 'expiresOn');
+	const notes = validator.optionalString(body.notes, 'notes', { max: 2000 });
 	const companionId = body.companionId == null || body.companionId === '' ? null : validator.positiveId(body.companionId, 'companionId');
-	if (companionId != null) { const tripId = getCompanionTripId(companionId); if (tripId == null) throw error(404, 'Companion not found'); requireOwnedTrip(user.id, tripId); }
 	if (!validator.ok()) return json({ error: validator.failMessage(), errors: validator.errors }, { status: 400 });
-	const document = addDocument(user.id, { type: type!, number, issuingAuthority, expiresOn, notes, companionId }); logAudit(user.id, 'document_create', 'document', document.id); return json({ document }, { status: 201 });
+	if (companionId != null) {
+		const tripId = getCompanionTripId(companionId);
+		if (tripId == null) throw error(404, 'Companion not found');
+		requireOwnedTrip(user.id, tripId);
+	}
+	const document = addDocument(user.id, { type: type!, number, issuingAuthority, expiresOn, notes, companionId });
+	logAudit(user.id, 'document_create', 'document', document.id);
+	return json({ document }, { status: 201 });
 };
+
+function clientIp(getClientAddress?: () => string): string {
+	try {
+		return getClientAddress?.() ?? 'unknown';
+	} catch {
+		return 'unknown';
+	}
+}
+
+async function parseJsonObject(request: Request): Promise<Record<string, unknown>> {
+	const parsed = await request.json().catch(() => {
+		throw error(400, 'Invalid JSON');
+	});
+	if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+		throw error(400, 'Invalid JSON');
+	}
+	return parsed as Record<string, unknown>;
+}

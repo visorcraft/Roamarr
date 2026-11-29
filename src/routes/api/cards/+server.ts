@@ -37,14 +37,37 @@ export const GET: RequestHandler = async ({ url, locals, getClientAddress }) => 
 	return json({ rows, total });
 };
 
-export const POST: RequestHandler = async ({ request, locals }) => {
-	const user = requireUser(locals), body = await request.json() as Record<string, unknown>, validator = new Validator();
+export const POST: RequestHandler = async ({ request, locals, getClientAddress }) => {
+	const user = requireUser(locals);
+	const limit = checkRateLimit(clientIp(getClientAddress), 'api:cards:create');
+	if (!limit.allowed) throw error(429, 'Too many requests');
+	const body = await parseJsonObject(request);
+	const validator = new Validator();
 	const nickname = validator.requiredString(body.nickname, 'nickname', { max: 200 });
 	const network = validator.enumValue(body.network, ['visa', 'mc', 'amex', 'disc', 'other'] as const, 'network');
-	const last4 = validator.optionalString(body.last4, 'last4', { max: 4 }), notes = validator.optionalString(body.notes, 'notes', { max: 2000 });
+	const last4 = validator.optionalString(body.last4, 'last4', { max: 4 });
+	const notes = validator.optionalString(body.notes, 'notes', { max: 2000 });
 	if (last4 && !/^\d{4}$/.test(last4)) validator.addError('last4', 'last4 must be exactly 4 digits');
 	if (!validator.ok()) return json({ error: validator.failMessage(), errors: validator.errors }, { status: 400 });
 	const card = createCard(user.id, { nickname: nickname!, network: network!, last4: sanitizeLast4(last4), notes });
 	logAudit(user.id, 'card_create', 'card', card.id);
 	return json({ card }, { status: 201 });
 };
+
+function clientIp(getClientAddress?: () => string): string {
+	try {
+		return getClientAddress?.() ?? 'unknown';
+	} catch {
+		return 'unknown';
+	}
+}
+
+async function parseJsonObject(request: Request): Promise<Record<string, unknown>> {
+	const parsed = await request.json().catch(() => {
+		throw error(400, 'Invalid JSON');
+	});
+	if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+		throw error(400, 'Invalid JSON');
+	}
+	return parsed as Record<string, unknown>;
+}

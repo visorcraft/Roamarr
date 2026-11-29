@@ -13,13 +13,53 @@ import { getCompanionTripId } from '$lib/server/tripCompanions';
 import { requireOwnedTrip } from '$lib/server/ownership';
 
 export const GET: RequestHandler = ({ params, locals }) => { const user = requireUser(locals), document = getTravelDocumentById(requirePositiveId(params.id), user.id); if (!document) throw error(404, 'Not found'); return json({ document }); };
-export const PATCH: RequestHandler = async ({ params, locals, request }) => {
-	const user = requireUser(locals), id = requirePositiveId(params.id), old = getTravelDocumentById(id, user.id); if (!old) throw error(404, 'Not found'); const body = await request.json() as Record<string, unknown>, validator = new Validator();
-	const type = validator.enumValue(String(body.type ?? old.type), TRAVEL_DOCUMENT_TYPES, 'type'), number = validator.optionalString(body.number ?? old.number, 'number', { max: 200 }), issuingAuthority = validator.optionalString(body.issuingAuthority ?? old.issuingAuthority, 'issuingAuthority', { max: 200 }), expiresOn = validator.date(body.expiresOn ?? old.expiresOn, 'expiresOn'), notes = validator.optionalString(body.notes ?? old.notes, 'notes', { max: 2000 });
-	const companionId = body.companionId == null || body.companionId === '' ? null : validator.positiveId(body.companionId, 'companionId'); if (companionId != null) { const tripId = getCompanionTripId(companionId); if (tripId == null) throw error(404, 'Companion not found'); requireOwnedTrip(user.id, tripId); }
+export const PATCH: RequestHandler = async ({ params, locals, request, getClientAddress }) => {
+	const user = requireUser(locals);
+	const id = requirePositiveId(params.id);
+	const limit = checkRateLimit(clientIp(getClientAddress), 'api:travel-documents:update');
+	if (!limit.allowed) throw error(429, 'Too many requests');
+	const old = getTravelDocumentById(id, user.id);
+	if (!old) throw error(404, 'Not found');
+	const body = await parseJsonObject(request);
+	const validator = new Validator();
+	const type = validator.enumValue(Object.hasOwn(body, 'type') ? body.type : old.type, TRAVEL_DOCUMENT_TYPES, 'type');
+	const number = validator.optionalString(Object.hasOwn(body, 'number') ? body.number : old.number, 'number', { max: 200 });
+	const issuingAuthority = validator.optionalString(Object.hasOwn(body, 'issuingAuthority') ? body.issuingAuthority : old.issuingAuthority, 'issuingAuthority', { max: 200 });
+	const expiresOn = validator.date(Object.hasOwn(body, 'expiresOn') ? body.expiresOn : old.expiresOn, 'expiresOn');
+	const notes = validator.optionalString(Object.hasOwn(body, 'notes') ? body.notes : old.notes, 'notes', { max: 2000 });
+	const companionId = !Object.hasOwn(body, 'companionId')
+		? old.companionId
+		: body.companionId == null || body.companionId === ''
+			? null
+			: validator.positiveId(body.companionId, 'companionId');
 	if (!validator.ok()) return json({ error: validator.failMessage(), errors: validator.errors }, { status: 400 });
-	const document = updateDocument(user.id, id, { type: type!, number, issuingAuthority, expiresOn, notes, companionId }); logAudit(user.id, 'document_update', 'document', id); return json({ document });
+	if (companionId != null) {
+		const tripId = getCompanionTripId(companionId);
+		if (tripId == null) throw error(404, 'Companion not found');
+		requireOwnedTrip(user.id, tripId);
+	}
+	const document = updateDocument(user.id, id, { type: type!, number, issuingAuthority, expiresOn, notes, companionId });
+	logAudit(user.id, 'document_update', 'document', id);
+	return json({ document });
 };
+
+function clientIp(getClientAddress?: () => string): string {
+	try {
+		return getClientAddress?.() ?? 'unknown';
+	} catch {
+		return 'unknown';
+	}
+}
+
+async function parseJsonObject(request: Request): Promise<Record<string, unknown>> {
+	const parsed = await request.json().catch(() => {
+		throw error(400, 'Invalid JSON');
+	});
+	if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+		throw error(400, 'Invalid JSON');
+	}
+	return parsed as Record<string, unknown>;
+}
 
 export const DELETE: RequestHandler = async ({ params, locals, getClientAddress }) => {
 	const u = requireUser(locals);

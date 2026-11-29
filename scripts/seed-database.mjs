@@ -34,5 +34,10 @@ if (!process.env.ROAMARR_SECRET) {
 }
 
 const { DatabaseSeeder } = await import('../src/lib/server/seedDatabase.ts');
+const { flushAndCloseDb } = await import('../src/lib/server/db/index.ts');
 const seeder = new DatabaseSeeder({ email, password, displayName });
-await seeder.run();
+try {
+	await seeder.run();
+} finally {
+	flushAndCloseDb();
+}

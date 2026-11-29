@@ -1,4 +1,4 @@
-import { test, expect, vi } from 'vitest';
+import { test, expect, vi, afterEach } from 'vitest';
 import { asc, eq as kitEq, and as kitAnd } from '@visorcraft/mongreldb-kit';
 import { DateTime } from 'luxon';
 
@@ -28,8 +28,9 @@ import { runDueReminders } from './reminders';
 import { runFareChecks } from './fareproviders';
 import { purgeExpiredSessions } from './auth';
 import { startSchedulerRun, finishSchedulerRun } from './repositories/remindersRepo';
-import { startScheduler, runTick, resetSchedulerStateForTests } from './scheduler';
-import { schedulerRuns, weatherCache } from './db/mongrelSchema';
+import { startScheduler, runTick, resetSchedulerStateForTests, stopScheduler, isSchedulerRunning } from './scheduler';
+import * as autoBackup from './autoBackup';
+import { schedulerRuns, weatherCache, passwordResetTokens } from './db/mongrelSchema';
 import { makeUser, makeTrip } from '../../../tests/helpers';
 import { locationKey } from './weather';
 import { beforeEach } from 'vitest';
@@ -39,10 +40,15 @@ function getKit() {
 }
 
 beforeEach(() => {
+	resetSchedulerStateForTests();
 	getKit().deleteFrom(schedulerRuns).executeSync();
 	getKit().deleteFrom(weatherCache).executeSync();
 	(runDueReminders as any).mockReset?.();
 	fetchMock.mockReset();
+});
+
+afterEach(() => {
+	resetSchedulerStateForTests();
 });
 
 test('starts only once', () => {
@@ -327,5 +333,196 @@ test('hourly compaction compacts tables individually and survives a failing tabl
 		compactSpy.mockRestore();
 		immediateSpy.mockRestore();
 		errorSpy.mockRestore();
+	}
+});
+
+test('overlapping runTick is skipped and a completed tick resolves undefined', async () => {
+	let release!: () => void;
+	(runDueReminders as any).mockImplementationOnce(
+		() =>
+			new Promise<void>((resolve) => {
+				release = resolve;
+			})
+	);
+	const first = runTick(new Date('2026-06-24T12:00:00.000Z'));
+	const second = await runTick(new Date('2026-06-24T12:00:01.000Z'));
+	expect(second).toEqual({ skipped: true });
+	expect(runDueReminders).toHaveBeenCalledTimes(1);
+	expect(getKit().selectFrom(schedulerRuns).executeSync()).toHaveLength(1);
+	release();
+	await expect(first).resolves.toBeUndefined();
+	await expect(runTick(new Date('2026-06-24T12:00:02.000Z'))).resolves.toBeUndefined();
+	expect(runDueReminders).toHaveBeenCalledTimes(2);
+	expect(getKit().selectFrom(schedulerRuns).executeSync()).toHaveLength(2);
+});
+
+test('checkpoint runs once per 24 hours', async () => {
+	const kit = getKit();
+	const spy = vi.spyOn(kit, 'checkpoint').mockImplementation(() => {});
+	try {
+		const t0 = new Date('2026-06-24T12:00:00.000Z');
+		await runTick(t0);
+		expect(spy).toHaveBeenCalledTimes(1);
+		await runTick(new Date(t0.getTime() + 23 * 60 * 60_000));
+		expect(spy).toHaveBeenCalledTimes(1);
+		await runTick(new Date(t0.getTime() + 24 * 60 * 60_000));
+		expect(spy).toHaveBeenCalledTimes(2);
+	} finally {
+		spy.mockRestore();
+	}
+});
+
+test('a checkpoint failure is logged and does not fail the tick', async () => {
+	const spy = vi.spyOn(getKit(), 'checkpoint').mockImplementation(() => {
+		throw new Error('checkpoint boom');
+	});
+	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+	try {
+		await expect(runTick(new Date('2026-06-24T12:00:00.000Z'))).resolves.toBeUndefined();
+		const run = getKit().selectFrom(schedulerRuns).executeSync()[0];
+		expect(run).not.toBeUndefined();
+		expect(run!.success).toBe(true);
+		expect(errorSpy).toHaveBeenCalledWith('[scheduler] checkpoint failed', expect.any(Error));
+	} finally {
+		spy.mockRestore();
+		errorSpy.mockRestore();
+	}
+});
+
+test('runTick deletes expired password reset tokens and records the purge count', async () => {
+	const kit = getKit();
+	const user = makeUser(kit);
+	const now = Date.now();
+	kit.insertInto(passwordResetTokens)
+		.values({
+			token_hash: 'expired-token',
+			user_id: BigInt(user.id),
+			expires_at: new Date(now - 60_000).toISOString()
+		} as never)
+		.executeSync();
+	kit.insertInto(passwordResetTokens)
+		.values({
+			token_hash: 'fresh-token',
+			user_id: BigInt(user.id),
+			expires_at: new Date(now + 60 * 60_000).toISOString()
+		} as never)
+		.executeSync();
+
+	await runTick(new Date(now));
+
+	const remaining = kit.selectFrom(passwordResetTokens).executeSync();
+	expect(remaining.map((row) => row.token_hash)).toEqual(['fresh-token']);
+	const run = kit.selectFrom(schedulerRuns).executeSync()[0];
+	const summary = JSON.parse(run!.summary_json as string);
+	expect(summary.purges.passwordResetTokens).toBe(1);
+});
+
+test('runTick records a successful auto-backup basename and prune count', async () => {
+	const spy = vi.spyOn(autoBackup, 'runAutoBackupIfDue').mockResolvedValue({
+		ran: true,
+		file: '/var/lib/roamarr/backups/auto-roamarr-backup-2026-08-01T06-00-00.mongreldb.tar.gz',
+		sha256: 'abc',
+		pruned: ['old-a', 'old-b']
+	});
+	try {
+		await runTick(new Date('2026-06-24T12:00:00.000Z'));
+		const run = getKit().selectFrom(schedulerRuns).executeSync()[0];
+		expect(run!.success).toBe(true);
+		const summary = JSON.parse(run!.summary_json as string);
+		expect(summary.autoBackup).toEqual({
+			ran: true,
+			file: 'auto-roamarr-backup-2026-08-01T06-00-00.mongreldb.tar.gz',
+			pruned: 2
+		});
+		expect(JSON.stringify(summary)).not.toContain('/var/lib/roamarr');
+	} finally {
+		spy.mockRestore();
+	}
+});
+
+test('an auto-backup failure is recorded without failing the tick', async () => {
+	const spy = vi.spyOn(autoBackup, 'runAutoBackupIfDue').mockRejectedValue(new Error('backup boom'));
+	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+	try {
+		await expect(runTick(new Date('2026-06-24T12:00:00.000Z'))).resolves.toBeUndefined();
+		const run = getKit().selectFrom(schedulerRuns).executeSync()[0];
+		expect(run!.success).toBe(true);
+		expect(run!.error_message).toBeNull();
+		const summary = JSON.parse(run!.summary_json as string);
+		expect(summary.autoBackup).toEqual({ ran: false, error: 'backup boom' });
+		expect(errorSpy).toHaveBeenCalledWith('[scheduler] auto-backup failed', expect.any(Error));
+	} finally {
+		spy.mockRestore();
+		errorSpy.mockRestore();
+	}
+});
+
+test('runTick records auto-backup backoff without a second archive attempt', async () => {
+	const retryAfter = '2026-08-01T00:05:00.000Z';
+	const spy = vi.spyOn(autoBackup, 'runAutoBackupIfDue').mockResolvedValue({
+		ran: false,
+		reason: 'backoff',
+		retryAfter,
+		lastError: 'disk full'
+	});
+	try {
+		await runTick(new Date('2026-06-24T12:00:00.000Z'));
+		const run = getKit().selectFrom(schedulerRuns).executeSync()[0];
+		expect(run!.success).toBe(true);
+		const summary = JSON.parse(run!.summary_json as string);
+		expect(summary.autoBackup).toEqual({
+			ran: false,
+			reason: 'backoff',
+			retryAfter,
+			error: 'disk full'
+		});
+	} finally {
+		spy.mockRestore();
+	}
+});
+
+test('startScheduler does not unref its interval and stopScheduler drains it', async () => {
+	const unref = vi.fn();
+	const handle = { unref };
+	const intervalSpy = vi.spyOn(globalThis, 'setInterval').mockImplementation(() => handle as never);
+	const clearSpy = vi.spyOn(globalThis, 'clearInterval');
+	try {
+		startScheduler();
+		startScheduler();
+		expect(intervalSpy).toHaveBeenCalledTimes(1);
+		expect(unref).not.toHaveBeenCalled();
+		expect(isSchedulerRunning()).toBe(true);
+
+		let release!: () => void;
+		(runDueReminders as any).mockImplementationOnce(
+			() =>
+				new Promise<void>((resolve) => {
+					release = resolve;
+				})
+		);
+		const inflight = runTick(new Date('2026-06-24T12:00:00.000Z'));
+		const stopping = stopScheduler();
+		expect(isSchedulerRunning()).toBe(false);
+		expect(clearSpy).toHaveBeenCalledWith(handle);
+		// Jobs start on a microtask (`Promise.resolve().then(run)`), so the
+		// hang is not armed until the queue flushes.
+		await Promise.resolve();
+		release();
+		await expect(stopping).resolves.toEqual({ drained: true });
+		await expect(inflight).resolves.toBeUndefined();
+	} finally {
+		intervalSpy.mockRestore();
+		clearSpy.mockRestore();
+	}
+});
+
+test('stopScheduler reports drained false when the tick outlives the drain timeout', async () => {
+	(runDueReminders as any).mockImplementationOnce(() => new Promise(() => {}));
+	const inflight = runTick(new Date('2026-06-24T12:00:00.000Z'), { deadlineMs: 1000 });
+	try {
+		await expect(stopScheduler({ drainTimeoutMs: 30 })).resolves.toEqual({ drained: false });
+		expect(isSchedulerRunning()).toBe(false);
+	} finally {
+		await inflight;
 	}
 });

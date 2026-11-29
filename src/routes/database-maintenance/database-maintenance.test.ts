@@ -1,4 +1,5 @@
 import { test, expect, vi, beforeEach } from 'vitest';
+import { render } from 'svelte/server';
 import { eq, desc, type KitDatabase } from '@visorcraft/mongreldb-kit';
 import { resetRateLimit } from '$lib/server/rateLimit';
 
@@ -10,6 +11,7 @@ vi.mock('$lib/server/db', async () => {
 });
 
 import { load, actions } from './+page.server';
+import Page from './+page.svelte';
 import { makeUser, makeAdmin } from '../../../tests/helpers';
 import { auditLogs, users } from '$lib/server/db/mongrelSchema';
 
@@ -149,11 +151,18 @@ for (const action of ['gc', 'flush', 'doctor'] as MaintenanceAction[]) {
 }
 
 test('gc succeeds when confirmed', async () => {
+	const checkpoint = vi.spyOn(ctx.kit, 'checkpoint');
+	const compact = vi.spyOn(ctx.kit, 'compactAll');
+	const flush = vi.spyOn(ctx.kit, 'flushAsync');
 	const result = (await actions.gc(makeEvent('gc', true))) as any;
 	expect(result.success).toBe(true);
-	expect(result.result).toHaveProperty('compacted');
-	expect(result.result).toHaveProperty('skipped');
-	expect(result.result.checkpointed === true || result.result.vacuumed === true).toBe(true);
+	expect(result.result).toEqual({ tableCount: ctx.kit.tableNames().length, checkpointed: true });
+	expect(checkpoint).toHaveBeenCalledTimes(1);
+	expect(compact).not.toHaveBeenCalled();
+	expect(flush).not.toHaveBeenCalled();
+	checkpoint.mockRestore();
+	compact.mockRestore();
+	flush.mockRestore();
 });
 
 test('flush succeeds when confirmed', async () => {
@@ -178,8 +187,8 @@ test('check returns fail when kit.check throws', async () => {
 	spy.mockRestore();
 });
 
-test('gc returns fail when kit.compactAll throws', async () => {
-	const spy = vi.spyOn(ctx.kit, 'compactAll').mockImplementation(() => {
+test('gc returns fail when kit.checkpoint throws', async () => {
+	const spy = vi.spyOn(ctx.kit, 'checkpoint').mockImplementation(() => {
 		throw new Error('gc error');
 	});
 	const result = (await actions.gc(makeEvent('gc', true))) as any;
@@ -212,9 +221,9 @@ for (const action of ['check', 'gc', 'flush', 'doctor'] as MaintenanceAction[]) 
 	test(`${action} failure is audit logged`, async () => {
 		const admin = makeAdmin(ctx.kit);
 		const fn = actions[action] as (event: any) => Promise<unknown>;
-		const methodMap: Record<MaintenanceAction, 'check' | 'compactAll' | 'flushAsync' | 'doctor'> = {
+		const methodMap: Record<MaintenanceAction, 'check' | 'checkpoint' | 'flushAsync' | 'doctor'> = {
 			check: 'check',
-			gc: 'compactAll',
+			gc: 'checkpoint',
 			flush: 'flushAsync',
 			doctor: 'doctor'
 		};
@@ -308,8 +317,8 @@ for (const action of ['gc', 'flush', 'doctor'] as MaintenanceAction[]) {
 		expect(log.entity_type).toBe('settings');
 		const meta = JSON.parse(log.meta_json as string);
 		if (action === 'gc') {
-			expect(meta.compacted).toBe(result.result.compacted);
-			expect(meta.skipped).toBe(result.result.skipped);
+			expect(meta.checkpointed).toBe(true);
+			expect(meta.tableCount).toBe(result.result.tableCount);
 		} else if (action === 'flush') {
 			expect(meta.tableCount).toBe(result.result.tableCount);
 		} else {
@@ -318,3 +327,54 @@ for (const action of ['gc', 'flush', 'doctor'] as MaintenanceAction[]) {
 		}
 	});
 }
+
+function renderMaintenance(form: {
+	action: 'check' | 'doctor';
+	success: boolean;
+	result: { ok: boolean; tableCount?: number; issueTableCount?: number; quarantinedCount?: number };
+}) {
+	return render(Page, { props: { form } }).body;
+}
+
+test('check with a healthy result renders the success banner', () => {
+	const body = renderMaintenance({
+		action: 'check',
+		success: true,
+		result: { ok: true, tableCount: 12, issueTableCount: 0 }
+	});
+	expect(body).toContain('notice-success');
+	expect(body).not.toContain('notice-error');
+});
+
+test('check with integrity issues renders the error banner', () => {
+	const body = renderMaintenance({
+		action: 'check',
+		success: true,
+		result: { ok: false, tableCount: 12, issueTableCount: 2 }
+	});
+	expect(body).toContain('notice-error');
+	expect(body).not.toContain('notice-success');
+	expect(body).toContain('check reported integrity issues.');
+});
+
+test('doctor with a healthy result renders the success banner', () => {
+	const body = renderMaintenance({
+		action: 'doctor',
+		success: true,
+		result: { ok: true, quarantinedCount: 0 }
+	});
+	expect(body).toContain('notice-success');
+	expect(body).not.toContain('notice-error');
+});
+
+test('doctor with unresolved issues renders the error banner', () => {
+	const body = renderMaintenance({
+		action: 'doctor',
+		success: true,
+		result: { ok: false, quarantinedCount: 1 }
+	});
+	expect(body).toContain('notice-error');
+	expect(body).not.toContain('notice-success');
+	expect(body).toContain('doctor reported unresolved issues.');
+	expect(body).toContain('quarantined 1');
+});

@@ -100,6 +100,23 @@ export function closeDb(): void {
 	}
 }
 
+/**
+ * Flush all open memtables and close the singleton database handle, if one
+ * has been opened. Idempotent and safe when the database was never opened.
+ * If flushing fails, the handle is still closed so locks are released cleanly.
+ */
+export function flushAndCloseDb(): void {
+	const existing = getExistingDb();
+	if (!existing) return;
+	try {
+		existing.flush();
+	} catch (e) {
+		console.error('[db] flush during shutdown failed', e);
+	} finally {
+		closeDb();
+	}
+}
+
 export function getExistingDb(): KitDatabase | null {
 	return _kit;
 }

@@ -48,7 +48,23 @@ export interface SchedulerRunSummary {
 	reminders?: { processed: number; sent: number };
 	fareChecks?: { checked: number };
 	weatherCache?: { refreshed: number };
-	purges?: { sessions: number; challenges: number; oauth: { codes: number; tokens: number } };
+	emailProcessing?: { users: number; imported: number };
+	purges?: {
+		sessions?: number;
+		challenges?: number;
+		oauth?: { codes: number; tokens: number; clients?: number };
+		tripInvitations?: number;
+		passwordResetTokens?: number;
+	};
+	autoBackup?: {
+		ran: boolean;
+		file?: string;
+		pruned?: number;
+		reason?: 'backoff';
+		retryAfter?: string;
+		error?: string;
+	};
+	errors?: Record<string, string>;
 }
 
 export interface SchedulerRunRow {

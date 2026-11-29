@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
+import { kit } from './db';
 import { getDatabasePath } from './db/paths';
 import { getSettings, updateSettings } from './settings';
 import { createBackupArchive, type BackupVerificationResult } from './backupArchive';
@@ -20,6 +21,22 @@ export const AUTO_BACKUP_SUFFIX = '.mongreldb.tar.gz';
 export const AUTO_BACKUP_TEMP_SUFFIX = `${AUTO_BACKUP_SUFFIX}.tmp`;
 export const AUTO_BACKUP_SHA256_SUFFIX = `${AUTO_BACKUP_SUFFIX}.sha256`;
 export const AUTO_BACKUP_SHA256_TEMP_SUFFIX = `${AUTO_BACKUP_SHA256_SUFFIX}.tmp`;
+
+/** Consecutive auto-backup failures wait 5m, then 15m, then 60m (capped). */
+export const AUTO_BACKUP_BACKOFF_MS = [5 * 60_000, 15 * 60_000, 60 * 60_000] as const;
+
+let consecutiveFailures = 0;
+let backoffUntilMs: number | null = null;
+let lastAutoBackupError: string | null = null;
+let lastAutoBackupErrorAt: string | null = null;
+
+/** Test hook: clear backoff and the last auto-backup error. */
+export function resetAutoBackupStateForTests() {
+	consecutiveFailures = 0;
+	backoffUntilMs = null;
+	lastAutoBackupError = null;
+	lastAutoBackupErrorAt = null;
+}
 
 export function getAutoBackupDir(dbPath: string = getDatabasePath()): string {
 	return join(dirname(resolve(dbPath)), 'backups');
@@ -97,6 +114,10 @@ export interface AutoBackupStatus {
 	nextDueAt: string | null;
 	directory: string;
 	storedCount: number;
+	lastError: string | null;
+	lastErrorAt: string | null;
+	/** ISO time while a failure backoff window is open; otherwise null. */
+	nextRetryAt: string | null;
 }
 
 export function autoBackupStatus(
@@ -108,12 +129,17 @@ export function autoBackupStatus(
 	const lastRunAt = s.backupLastAutoAt;
 	const last = lastRunAt == null ? NaN : new Date(lastRunAt).getTime();
 	let nextDueAt: string | null = null;
+	let nextRetryAt: string | null = null;
 	if (s.backupAutoEnabled) {
 		if (lastRunAt == null || Number.isNaN(last) || last > now.getTime()) {
 			// Never ran yet, or the stamp is unparseable/future-dated: due on the next scheduler tick.
 			nextDueAt = now.toISOString();
 		} else {
 			nextDueAt = new Date(last + s.backupIntervalHours * 3_600_000).toISOString();
+		}
+		if (backoffUntilMs !== null && now.getTime() < backoffUntilMs) {
+			nextRetryAt = new Date(backoffUntilMs).toISOString();
+			if (nextDueAt === null || nextDueAt < nextRetryAt) nextDueAt = nextRetryAt;
 		}
 	}
 	return {
@@ -123,12 +149,16 @@ export function autoBackupStatus(
 		lastRunAt,
 		nextDueAt,
 		directory: dir,
-		storedCount: listAutoBackups(dir).length
+		storedCount: listAutoBackups(dir).length,
+		lastError: lastAutoBackupError,
+		lastErrorAt: lastAutoBackupErrorAt,
+		nextRetryAt
 	};
 }
 
 export type AutoBackupResult =
 	| { ran: false; reason: 'disabled' | 'not-due' }
+	| { ran: false; reason: 'backoff'; retryAfter: string; lastError: string | null }
 	| { ran: true; file: string; sha256: string; pruned: string[] };
 
 /**
@@ -140,9 +170,11 @@ export type AutoBackupResult =
  * `backupLastAutoAt` stamp is treated as due so backups resume.
  *
  * Each archive is written together with a `sha256sum`-compatible `.sha256`
- * sidecar, both renamed into place atomically. Throws on failure; the
- * scheduler wraps this in its per-maintenance try/catch so a backup failure
- * can never fail the tick.
+ * sidecar, both renamed into place atomically. `kit.checkpoint()` runs first
+ * so rotated WAL segments are reclaimed before the directory is packed.
+ * Throws on failure after arming exponential backoff; the scheduler wraps
+ * this so a backup failure can never fail the tick. Disabled, not-due, and
+ * in-backoff calls return without checkpointing.
  */
 export async function runAutoBackupIfDue(
 	now: Date = new Date(),
@@ -158,16 +190,30 @@ export async function runAutoBackupIfDue(
 	) {
 		return { ran: false, reason: 'not-due' };
 	}
+	const maxBackoffMs = AUTO_BACKUP_BACKOFF_MS[AUTO_BACKUP_BACKOFF_MS.length - 1];
+	if (
+		backoffUntilMs !== null &&
+		now.getTime() < backoffUntilMs &&
+		backoffUntilMs - now.getTime() <= maxBackoffMs
+	) {
+		return {
+			ran: false,
+			reason: 'backoff',
+			retryAfter: new Date(backoffUntilMs).toISOString(),
+			lastError: lastAutoBackupError
+		};
+	}
 
 	const dir = getAutoBackupDir(dbPath);
-	mkdirSync(dir, { recursive: true });
-	removeStaleAutoBackupTempFiles(dir);
 	const dest = join(dir, autoBackupFilename(now));
 	const tmp = join(dir, autoBackupFilename(now, AUTO_BACKUP_TEMP_SUFFIX));
 	const sidecarTmp = join(dir, autoBackupFilename(now, AUTO_BACKUP_SHA256_TEMP_SUFFIX));
 	const sidecar = `${dest}.sha256`;
 	let verified: BackupVerificationResult;
 	try {
+		mkdirSync(dir, { recursive: true });
+		removeStaleAutoBackupTempFiles(dir);
+		kit.checkpoint();
 		verified = await createBackupArchive(tmp, dbPath);
 		writeFileSync(sidecarTmp, `${verified.sha256}  ${basename(dest)}\n`);
 		renameSync(tmp, dest);
@@ -183,8 +229,17 @@ export async function runAutoBackupIfDue(
 		} catch {
 			// ignore best-effort cleanup failures
 		}
+		const delayMs = AUTO_BACKUP_BACKOFF_MS[Math.min(consecutiveFailures, AUTO_BACKUP_BACKOFF_MS.length - 1)];
+		consecutiveFailures += 1;
+		backoffUntilMs = now.getTime() + delayMs;
+		lastAutoBackupError = e instanceof Error ? e.message : String(e);
+		lastAutoBackupErrorAt = now.toISOString();
 		throw e;
 	}
+	consecutiveFailures = 0;
+	backoffUntilMs = null;
+	lastAutoBackupError = null;
+	lastAutoBackupErrorAt = null;
 	updateSettings({ backupLastAutoAt: now.toISOString() });
 	const pruned = pruneAutoBackups(dir, s.backupRetentionCount);
 	return { ran: true, file: dest, sha256: verified.sha256, pruned };

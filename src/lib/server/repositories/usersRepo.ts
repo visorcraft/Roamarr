@@ -190,3 +190,7 @@ export function deletePasswordResetTokensByUserId(userId: number): bigint {
 		.where(kitEq(passwordResetTokens.user_id, toBigInt(userId)))
 		.executeSync();
 }
+
+export function deleteExpiredPasswordResetTokens(now: string): bigint {
+	return kit.deleteFrom(passwordResetTokens).where(lt(passwordResetTokens.expires_at, now)).executeSync();
+}

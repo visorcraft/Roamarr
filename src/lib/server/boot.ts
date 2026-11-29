@@ -1,8 +1,17 @@
-import { kit } from './db';
-import { startScheduler } from './scheduler';
+import { kit, getExistingDb, closeDb } from './db';
+import { startScheduler, stopScheduler } from './scheduler';
 import { ensureDefaultBenefitTemplates } from './benefitTemplates';
 import { applyPendingRestore, cleanupRestoreOldDirectories } from './restore';
 import { validateSecretFormat } from './crypto';
+
+export type ShutdownOptions = {
+	drainTimeoutMs?: number;
+	exit?: (code: number) => void;
+};
+
+let shutdownPromise: Promise<void> | null = null;
+let sigtermHandler: (() => void) | null = null;
+let sigintHandler: (() => void) | null = null;
 
 export function requireSecret(secret: string | undefined) {
 	if (!secret) throw new Error('ROAMARR_SECRET is required to start Roamarr');
@@ -56,6 +65,8 @@ export function bootApp() {
 		cleanupRestoreOldDirectories();
 
 		ensureDefaultBenefitTemplates();
+		startScheduler();
+		registerShutdownHooks();
 		// Warm MiniLM/ONNX if admin previously enabled semantic search (non-blocking).
 		void import('./embeddings')
 			.then(async ({ getEmbeddingsConfig }) => {
@@ -66,8 +77,72 @@ export function bootApp() {
 				}
 			})
 			.catch((e) => console.error('[embeddings] warm-up failed', e));
-		startScheduler();
 	} catch (e) {
 		bootError = e instanceof Error ? e.message : String(e);
 	}
+}
+
+/**
+ * Stop the scheduler, flush and close the database, then optionally exit.
+ * Repeated and overlapping calls share one in-flight shutdown.
+ */
+export function gracefulShutdown(signal?: string, opts: ShutdownOptions = {}): Promise<void> {
+	if (shutdownPromise) return shutdownPromise;
+	shutdownPromise = (async () => {
+		if (signal) console.info(`[boot] received ${signal}, shutting down gracefully`);
+		try {
+			const { drained } = await stopScheduler({ drainTimeoutMs: opts.drainTimeoutMs });
+			if (!drained) console.warn('[boot] scheduler drain timed out');
+		} catch (e) {
+			console.error('[boot] scheduler shutdown failed', e);
+		}
+		try {
+			getExistingDb()?.flush();
+		} catch (e) {
+			console.error('[boot] flush during shutdown failed', e);
+		}
+		try {
+			closeDb();
+		} catch (e) {
+			console.error('[boot] close during shutdown failed', e);
+		}
+		if (opts.exit) opts.exit(0);
+	})();
+	return shutdownPromise;
+}
+
+/** Attach one SIGTERM and one SIGINT listener. Further calls do nothing. */
+export function registerShutdownHooks(opts: ShutdownOptions = {}): void {
+	if (sigtermHandler || sigintHandler) return;
+	const exit = opts.exit ?? ((code: number) => process.exit(code));
+	const drainTimeoutMs = opts.drainTimeoutMs;
+	sigtermHandler = () => {
+		void gracefulShutdown('SIGTERM', { drainTimeoutMs, exit });
+	};
+	sigintHandler = () => {
+		void gracefulShutdown('SIGINT', { drainTimeoutMs, exit });
+	};
+	process.on('SIGTERM', sigtermHandler);
+	process.on('SIGINT', sigintHandler);
+}
+
+/** Remove shutdown listeners registered by {@link registerShutdownHooks}. */
+export function unregisterShutdownHooks(): void {
+	if (sigtermHandler) {
+		process.off('SIGTERM', sigtermHandler);
+		sigtermHandler = null;
+	}
+	if (sigintHandler) {
+		process.off('SIGINT', sigintHandler);
+		sigintHandler = null;
+	}
+}
+
+/** Test hook: drop shutdown listeners and boot flags. */
+export function resetBootStateForTests(): void {
+	unregisterShutdownHooks();
+	shutdownPromise = null;
+	booted = false;
+	missingSecret = false;
+	bootError = undefined;
 }

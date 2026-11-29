@@ -15,7 +15,13 @@ if (!process.env.ROAMARR_SECRET) {
 }
 
 const { backfillMissingCityCoordinates } = await import('../src/lib/server/cityCoordsBackfill.ts');
-const result = backfillMissingCityCoordinates();
+const { flushAndCloseDb } = await import('../src/lib/server/db/index.ts');
+let result;
+try {
+	result = backfillMissingCityCoordinates();
+} finally {
+	flushAndCloseDb();
+}
 console.log(JSON.stringify(result, null, 2));
 if (result.cityDatabaseEmpty) {
 	console.error('City database is empty — import GeoNames under Configuration → Maps first.');

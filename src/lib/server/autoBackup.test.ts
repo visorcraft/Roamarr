@@ -18,8 +18,10 @@ import {
 	listAutoBackups,
 	pruneAutoBackups,
 	removeStaleAutoBackupTempFiles,
+	resetAutoBackupStateForTests,
 	runAutoBackupIfDue
 } from './autoBackup';
+import type { KitDatabase } from '@visorcraft/mongreldb-kit';
 import { getSettings, updateSettings } from './settings';
 
 let testRoot: string;
@@ -32,7 +34,12 @@ function makeDbDir(): string {
 	return freshPlainDbDir(join(testRoot, 'roamarr-db'));
 }
 
+function testKit(): KitDatabase {
+	return ctx.kit as KitDatabase;
+}
+
 beforeEach(() => {
+	resetAutoBackupStateForTests();
 	testRoot = join(tmpdir(), `roamarr-autobackup-test-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 	mkdirSync(testRoot, { recursive: true });
 	dbDir = makeDbDir();
@@ -240,4 +247,110 @@ test('a run exactly one interval after the last one is due', async () => {
 	const second = new Date('2026-08-02T06:00:00Z');
 	const result = await runAutoBackupIfDue(second, dbDir);
 	expect(result.ran).toBe(true);
+});
+
+test('checkpoint runs before the archive and is skipped unless a backup is written', async () => {
+	const kit = testKit();
+	const original = kit.checkpoint.bind(kit);
+	const spy = vi.spyOn(kit, 'checkpoint').mockImplementation(() => {
+		const dir = getAutoBackupDir(dbDir);
+		const finished = existsSync(dir)
+			? readdirSync(dir).filter((name) => name.endsWith('.mongreldb.tar.gz') && !name.endsWith('.tmp'))
+			: [];
+		expect(finished).toEqual([]);
+		original();
+	});
+	try {
+		await runAutoBackupIfDue(new Date('2026-08-01T00:00:00Z'), dbDir);
+		expect(spy).not.toHaveBeenCalled();
+
+		updateSettings({ backupAutoEnabled: true, backupLastAutoAt: null });
+		const ran = await runAutoBackupIfDue(new Date('2026-08-01T06:00:00Z'), dbDir);
+		expect(ran.ran).toBe(true);
+		expect(spy).toHaveBeenCalledTimes(1);
+
+		const notDue = await runAutoBackupIfDue(new Date('2026-08-01T07:00:00Z'), dbDir);
+		expect(notDue).toEqual({ ran: false, reason: 'not-due' });
+		expect(spy).toHaveBeenCalledTimes(1);
+
+		spy.mockImplementation(() => {
+			throw new Error('disk full');
+		});
+		await expect(runAutoBackupIfDue(new Date('2026-08-02T07:00:00Z'), dbDir)).rejects.toThrow('disk full');
+		const skipped = await runAutoBackupIfDue(new Date('2026-08-02T07:01:00Z'), dbDir);
+		expect(skipped).toMatchObject({ ran: false, reason: 'backoff', lastError: 'disk full' });
+		expect(spy).toHaveBeenCalledTimes(2);
+	} finally {
+		spy.mockRestore();
+		resetAutoBackupStateForTests();
+	}
+});
+
+test('repeated auto-backup failures back off for 5, 15, then 60 minutes', async () => {
+	updateSettings({ backupAutoEnabled: true });
+	const spy = vi.spyOn(testKit(), 'checkpoint').mockImplementation(() => {
+		throw new Error('disk full');
+	});
+	try {
+		const t0 = new Date('2026-08-01T00:00:00.000Z');
+		await expect(runAutoBackupIfDue(t0, dbDir)).rejects.toThrow('disk full');
+		const failed = autoBackupStatus(t0, dbDir);
+		expect(failed.lastError).toBe('disk full');
+		expect(failed.lastErrorAt).toBe(t0.toISOString());
+		const retry1 = new Date(t0.getTime() + 5 * 60_000).toISOString();
+		expect(failed.nextRetryAt).toBe(retry1);
+		expect(failed.nextDueAt).toBe(retry1);
+
+		const skipped = await runAutoBackupIfDue(new Date(t0.getTime() + 60_000), dbDir);
+		expect(skipped).toEqual({
+			ran: false,
+			reason: 'backoff',
+			retryAfter: retry1,
+			lastError: 'disk full'
+		});
+		expect(spy).toHaveBeenCalledTimes(1);
+
+		const t1 = new Date(t0.getTime() + 5 * 60_000);
+		await expect(runAutoBackupIfDue(t1, dbDir)).rejects.toThrow('disk full');
+		const retry2 = new Date(t1.getTime() + 15 * 60_000).toISOString();
+		expect(autoBackupStatus(t1, dbDir).nextRetryAt).toBe(retry2);
+
+		const t2 = new Date(t1.getTime() + 15 * 60_000);
+		await expect(runAutoBackupIfDue(t2, dbDir)).rejects.toThrow('disk full');
+		const retry3 = new Date(t2.getTime() + 60 * 60_000).toISOString();
+		expect(autoBackupStatus(t2, dbDir).nextRetryAt).toBe(retry3);
+
+		const t3 = new Date(t2.getTime() + 60 * 60_000);
+		await expect(runAutoBackupIfDue(t3, dbDir)).rejects.toThrow('disk full');
+		expect(autoBackupStatus(t3, dbDir).nextRetryAt).toBe(new Date(t3.getTime() + 60 * 60_000).toISOString());
+
+		spy.mockRestore();
+		const t4 = new Date(t3.getTime() + 60 * 60_000);
+		const ok = await runAutoBackupIfDue(t4, dbDir);
+		expect(ok.ran).toBe(true);
+		const cleared = autoBackupStatus(t4, dbDir);
+		expect(cleared.lastError).toBeNull();
+		expect(cleared.lastErrorAt).toBeNull();
+		expect(cleared.nextRetryAt).toBeNull();
+	} finally {
+		spy.mockRestore();
+		resetAutoBackupStateForTests();
+	}
+});
+
+test('a backwards clock jump past the max backoff allows another attempt', async () => {
+	updateSettings({ backupAutoEnabled: true });
+	const spy = vi.spyOn(testKit(), 'checkpoint').mockImplementation(() => {
+		throw new Error('disk full');
+	});
+	try {
+		const t0 = new Date('2026-08-01T00:00:00.000Z');
+		await expect(runAutoBackupIfDue(t0, dbDir)).rejects.toThrow('disk full');
+		const jumped = new Date(t0.getTime() - 2 * 60 * 60_000);
+		await expect(runAutoBackupIfDue(jumped, dbDir)).rejects.toThrow('disk full');
+		expect(spy).toHaveBeenCalledTimes(2);
+	} finally {
+		spy.mockRestore();
+		resetAutoBackupStateForTests();
+	}
 });

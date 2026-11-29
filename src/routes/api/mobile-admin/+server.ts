@@ -19,7 +19,10 @@ const publicUser = (user: ReturnType<typeof listUsers>[number]) => ({
 	id: Number(user.id), email: user.email, displayName: user.display_name ?? '', role: user.role,
 	disabled: user.disabled, mustResetPassword: user.must_reset_password, createdAt: user.created_at
 });
-const safe = (value: unknown) => JSON.parse(JSON.stringify(value, (_key, item) => typeof item === 'bigint' ? String(item) : item));
+const safe = (value: unknown) =>
+	value === undefined
+		? null
+		: JSON.parse(JSON.stringify(value, (_key, item) => (typeof item === 'bigint' ? String(item) : item)));
 
 export const GET: RequestHandler = ({ locals }) => {
 	requireAdmin(locals);
@@ -34,6 +37,7 @@ export const GET: RequestHandler = ({ locals }) => {
 		ntfyServerUrl: settings.ntfyServerUrl, ntfyTopic: settings.ntfyTopic, ntfyTokenSet: !!settings.ntfyToken,
 		backupAutoEnabled: autoBackup.enabled, backupIntervalHours: autoBackup.intervalHours,
 		backupRetentionCount: autoBackup.retentionCount, backupLastAutoAt: autoBackup.lastRunAt,
+		backupLastError: autoBackup.lastError,
 		backupStoredCount: autoBackup.storedCount,
 		mapsTileProvider: settings.mapsTileProvider, mapsTileUrl: settings.mapsTileUrl,
 		mapsTileAttribution: settings.mapsTileAttribution, mapsTileApiKeySet: !!settings.mapsTileApiKey,
@@ -125,9 +129,15 @@ export const POST: RequestHandler = async ({ request, locals, url, getClientAddr
 		if (!limit.allowed) throw error(429, 'Too many attempts. Try again later.');
 		if (action !== 'db-check' && body.confirm !== true) throw error(400, 'Confirmation required');
 		let result: unknown;
-		if (action === 'run-jobs') result = await runTick(new Date());
+		if (action === 'run-jobs') {
+			const tickResult = await runTick(new Date());
+			result = tickResult && typeof tickResult === 'object' && tickResult.skipped ? { skipped: true } : { skipped: false };
+		}
 		else if (action === 'db-check') result = kit.check();
-		else if (action === 'db-gc') result = kit.compactAll();
+		else if (action === 'db-gc') {
+			kit.checkpoint();
+			result = { tableCount: kit.tableNames().length, checkpointed: true };
+		}
 		else if (action === 'db-flush') {
 			const tableCount = kit.tableNames().length;
 			await kit.flushAsync();

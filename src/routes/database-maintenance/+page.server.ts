@@ -108,25 +108,12 @@ export const actions: Actions = {
 			});
 		}
 		try {
-			// compactAll merges sorted runs only. Vacuum then runs engine GC, which
-			// reaps obsolete runs and rotated WAL segments once all tables are durable
-			// (no memtable / mutable-run rows). That is what shrinks multi‑MB _wal/
-			// directories after GeoNames imports and long-lived write history.
-			const compactResult = kit.compactAll();
-			await kit.flushAsync();
-			const native = kit as typeof kit & { checkpoint?: () => void };
-			let checkpointed = false;
-			if (typeof native.checkpoint === 'function') {
-				native.checkpoint();
-				checkpointed = true;
-			} else {
-				await kit.vacuum();
-			}
+			// checkpoint() flushes memtables, compacts sorted runs, and drops
+			// rotated WAL segments. A separate compact or flush would repeat that work.
+			kit.checkpoint();
 			const result = {
-				compacted: Number(compactResult.compacted ?? 0),
-				skipped: Number(compactResult.skipped ?? 0),
-				checkpointed,
-				vacuumed: !checkpointed
+				tableCount: kit.tableNames().length,
+				checkpointed: true
 			};
 			logAudit(u.id, 'db_gc', 'settings', 1, result);
 			return { action: 'gc', success: true, result };

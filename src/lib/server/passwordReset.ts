@@ -31,6 +31,10 @@ export function validatePasswordResetToken(token: string) {
 	return row;
 }
 
+export function purgeExpiredPasswordResetTokens(): number {
+	return Number(usersRepo.deleteExpiredPasswordResetTokens(nowIso()));
+}
+
 export async function consumePasswordResetToken(token: string, newPassword: string) {
 	if (newPassword.length < 8 || Buffer.byteLength(newPassword, 'utf8') > 1024)
 		throw new Error('password must be 8–1024 bytes');

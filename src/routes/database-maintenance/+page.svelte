@@ -1,6 +1,5 @@
 <script lang="ts">
-	import { enhance } from '$app/forms';
-	import type { SubmitFunction } from '@sveltejs/kit';
+	import { enhance, type SubmitFunction } from '$app/forms';
 
 	type MaintenanceAction = 'check' | 'gc' | 'flush' | 'doctor';
 	type Operation = {
@@ -50,7 +49,7 @@
 			action: 'gc',
 			title: 'Garbage collect',
 			description:
-				'Compact sorted runs, then checkpoint. Checkpoint flushes memtables and drops rotated WAL segments so crash recovery stays small and backups shrink.',
+				'Checkpoint the live database: flush memtables, compact sorted runs, and drop rotated WAL segments so crash recovery stays small and backups shrink.',
 			badge: 'Operational',
 			badgeClass: 'badge-amber',
 			buttonClass: 'btn btn-primary',
@@ -118,7 +117,16 @@
 	<section class="card mt-6 p-5 sm:p-6" aria-live="polite">
 		<h2 class="section-title">Result</h2>
 		{#if form.success}
-			<p class="notice notice-success mt-2">{form.action} completed successfully.</p>
+			{@const reportedFailure =
+				(form.action === 'check' || form.action === 'doctor') &&
+				(form.result as { ok?: unknown } | null)?.ok === false}
+			{#if reportedFailure}
+				<p class="notice notice-error mt-2">
+					{form.action === 'check' ? 'check reported integrity issues.' : 'doctor reported unresolved issues.'}
+				</p>
+			{:else}
+				<p class="notice notice-success mt-2">{form.action} completed successfully.</p>
+			{/if}
 			{#if form.action === 'check' && form.result && typeof form.result === 'object'}
 				{@const r = form.result as { ok?: boolean; tableCount?: number; issueTableCount?: number }}
 				<p class="field-help mt-2">
@@ -129,6 +137,12 @@
 					{:else}
 						Integrity check failed — {r.issueTableCount ?? 0} table(s) with issues of {r.tableCount ?? '?'} total.
 					{/if}
+				</p>
+			{/if}
+			{#if form.action === 'doctor' && form.result && typeof form.result === 'object'}
+				{@const d = form.result as { ok?: boolean; quarantinedCount?: number }}
+				<p class="field-help mt-2">
+					Doctor {d.ok ? 'OK' : 'reported unresolved issues'} — ok {d.ok === true ? 'true' : 'false'}, quarantined {d.quarantinedCount ?? 0}.
 				</p>
 			{/if}
 			<code class="code-chip mt-2 block whitespace-pre-wrap">{JSON.stringify(form.result, null, 2)}</code>

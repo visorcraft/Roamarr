@@ -2,8 +2,8 @@
 	"schemaVersion": 1,
 	"source": {
 		"packageName": "roamarr",
-		"packageVersion": "0.58.1",
-		"lockfileSha256": "1f259f18e8b0bd878745718ce64b24f62ecd62e453c8d2bc165487d61c69fe29"
+		"packageVersion": "0.59.0",
+		"lockfileSha256": "c7fec8d24c938d0ddd93ea6907d6650e87c108a13764e320d78f335edf222796"
 	},
 	"projectLicense": {
 		"title": "Roamarr License",

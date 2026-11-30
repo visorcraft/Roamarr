@@ -300,9 +300,17 @@ export function createClient(userId: number | null, input: CreateClientInput): {
 	if (invalid.length > 0) {
 		throw new Error(`Unknown scope(s): ${invalid.join(', ')}`);
 	}
+	const isDynamic = userId == null;
 	const creator = userId != null ? getUserById(userId) : null;
 	const isAdminCreator = Boolean(creator && !creator.disabled && creator.role === 'admin');
-	const allowedScopes = isAdminCreator ? input.scopes : input.scopes.filter((scope) => !scope.startsWith('admin:'));
+	// Authenticated non-admin creators can never mint admin-scoped clients.
+	// Anonymous RFC 7591 dynamic registrations (e.g. native mobile apps) cannot
+	// know whether the authorizing user is an admin yet; /oauth/authorize enforces
+	// admin-only consent and claimDynamicClient strips admin:* for non-admins.
+	const allowedScopes =
+		isDynamic || isAdminCreator
+			? input.scopes
+			: input.scopes.filter((scope) => !scope.startsWith('admin:'));
 	if (allowedScopes.length === 0) {
 		throw new Error('At least one scope is required');
 	}
@@ -324,8 +332,22 @@ export function createClient(userId: number | null, input: CreateClientInput): {
 }
 
 export function claimDynamicClient(clientId: string, userId: number): void {
+	const existing = kit
+		.selectFrom(oauthClients)
+		.where(kitAnd(kitEq(oauthClients.client_id, clientId), kitIsNull(oauthClients.created_by_user_id)))
+		.executeSync()[0];
+	if (!existing) return;
+	const claimer = getUserById(userId);
+	const isAdmin = Boolean(claimer && !claimer.disabled && claimer.role === 'admin');
+	const parsedScopes = JSON.parse(existing.scopes as string) as Scope[];
+	const nextScopes = isAdmin
+		? parsedScopes
+		: parsedScopes.filter((scope) => !scope.startsWith('admin:'));
 	const updated = kit.updateTable(oauthClients)
-		.set({ created_by_user_id: BigInt(userId) })
+		.set({
+			created_by_user_id: BigInt(userId),
+			scopes: JSON.stringify(nextScopes)
+		})
 		.where(kitAnd(kitEq(oauthClients.client_id, clientId), kitIsNull(oauthClients.created_by_user_id)))
 		.executeSync();
 	if (updated.length > 0) logAudit(userId, 'oauth_client_claim', 'oauth_client', 0, { clientId });

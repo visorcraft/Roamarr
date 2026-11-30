@@ -174,12 +174,13 @@ describe('oauth routes', () => {
 			expect(body.redirect_uris).toEqual(['https://app.example/cb']);
 		});
 
-		test('mixed scope strips admin scopes and returns the remainder', async () => {
+		test('explicit admin scopes are retained on dynamic registration for consent-time enforcement', async () => {
 			const response = await registerPost({
 				request: new Request('http://localhost/oauth/register', {
 					method: 'POST', headers: { 'content-type': 'application/json' },
 					body: JSON.stringify({
-						redirect_uris: ['https://app.example/cb'],
+						redirect_uris: ['com.visorcraft.roamarr.mobile://oauth'],
+						token_endpoint_auth_method: 'none',
 						scope: 'trips:read admin:write segments:read admin:read'
 					})
 				}),
@@ -187,26 +188,8 @@ describe('oauth routes', () => {
 			} as any);
 			expect(response.status).toBe(201);
 			const body = await response.json();
-			expect(body.scope).toBe('trips:read segments:read');
-			expect(getClient(body.client_id)?.scopes).toEqual(['trips:read', 'segments:read']);
-		});
-
-		test('admin-only scope is rejected', async () => {
-			const response = await registerPost({
-				request: new Request('http://localhost/oauth/register', {
-					method: 'POST', headers: { 'content-type': 'application/json' },
-					body: JSON.stringify({
-						redirect_uris: ['https://app.example/cb'],
-						scope: 'admin:read admin:write'
-					})
-				}),
-				getClientAddress: () => '127.0.0.1'
-			} as any);
-			expect(response.status).toBe(400);
-			expect(await response.json()).toMatchObject({
-				error: 'invalid_client_metadata',
-				error_description: 'At least one scope is required'
-			});
+			expect(body.scope).toBe('trips:read admin:write segments:read admin:read');
+			expect(getClient(body.client_id)?.scopes).toEqual(['trips:read', 'admin:write', 'segments:read', 'admin:read']);
 		});
 
 		test('accepts client_secret_basic and rejects a custom-scheme redirect', async () => {

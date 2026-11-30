@@ -43,7 +43,8 @@ export const POST: RequestHandler = async ({ request, getClientAddress }) => {
 		return failure('invalid_client_metadata', 'Only response_type code is supported');
 
 	const availableScopes = getAvailableScopes();
-	const requestedScopes = typeof body.scope === 'string' ? body.scope.split(/\s+/).filter(Boolean) : [...availableScopes];
+	const defaultScopes = availableScopes.filter((scope) => !scope.startsWith('admin:'));
+	const requestedScopes = typeof body.scope === 'string' ? body.scope.split(/\s+/).filter(Boolean) : defaultScopes;
 	if (requestedScopes.length === 0 || requestedScopes.some((scope) => !availableScopes.includes(scope as Scope)))
 		return failure('invalid_client_metadata', 'scope contains an unsupported value');
 

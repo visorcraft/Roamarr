@@ -12,6 +12,7 @@ vi.mock('$lib/server/db', async () => {
 import { oauthClients, oauthCodes, oauthTokens } from './db/mongrelSchema';
 import {
 	createClient,
+	claimDynamicClient,
 	getClient,
 	deleteClient,
 	createAuthorizationCode,
@@ -447,19 +448,12 @@ describe('oauth', () => {
 	});
 
 	describe('createClient admin scopes', () => {
-		test('strips admin scopes for non-admin, disabled, and anonymous creators', () => {
+		test('strips admin scopes for non-admin and disabled creators', () => {
 			expect(createClient(userId, {
 				clientName: 'User',
 				redirectUris: ['https://app.example/cb'],
 				scopes: ['trips:read', 'admin:read', 'admin:write']
 			}).client.scopes).toEqual(['trips:read']);
-
-			expect(createClient(null, {
-				clientName: 'Dynamic',
-				redirectUris: ['https://app.example/cb'],
-				scopes: ['segments:read', 'admin:write', 'trips:read'],
-				isPublic: true
-			}).client.scopes).toEqual(['segments:read', 'trips:read']);
 
 			const disabledAdmin = makeUser(ctx.kit, { role: 'admin', disabled: true });
 			expect(createClient(disabledAdmin.id, {
@@ -469,17 +463,34 @@ describe('oauth', () => {
 			}).client.scopes).toEqual(['trips:read']);
 		});
 
+		test('dynamic clients keep explicitly requested admin scopes until claimDynamicClient filters by role', () => {
+			const forUser = createClient(null, {
+				clientName: 'Dynamic user',
+				redirectUris: ['https://app.example/cb'],
+				scopes: ['segments:read', 'admin:write', 'trips:read', 'admin:read'],
+				isPublic: true
+			}).client;
+			expect(forUser.scopes).toEqual(['segments:read', 'admin:write', 'trips:read', 'admin:read']);
+
+			claimDynamicClient(forUser.clientId, userId);
+			expect(getClient(forUser.clientId)?.scopes).toEqual(['segments:read', 'trips:read']);
+
+			const admin = makeUser(ctx.kit, { role: 'admin' });
+			const forAdmin = createClient(null, {
+				clientName: 'Dynamic admin',
+				redirectUris: ['https://app.example/cb'],
+				scopes: ['trips:read', 'admin:read', 'admin:write'],
+				isPublic: true
+			}).client;
+			claimDynamicClient(forAdmin.clientId, admin.id);
+			expect(getClient(forAdmin.clientId)?.scopes).toEqual(['trips:read', 'admin:read', 'admin:write']);
+		});
+
 		test('rejects an admin-only scope list when the creator cannot hold it', () => {
 			expect(() => createClient(userId, {
 				clientName: 'Admin only',
 				redirectUris: ['https://app.example/cb'],
 				scopes: ['admin:read', 'admin:write']
-			})).toThrow('At least one scope is required');
-			expect(() => createClient(null, {
-				clientName: 'Admin only dynamic',
-				redirectUris: ['https://app.example/cb'],
-				scopes: ['admin:read'],
-				isPublic: true
 			})).toThrow('At least one scope is required');
 		});
 

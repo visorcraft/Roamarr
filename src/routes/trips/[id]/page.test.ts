@@ -52,7 +52,7 @@ test('expense deletion is confirmed in the shared dialog and named per row', () 
 	expect(form, 'expected the deleteExpense form').not.toBe('');
 	expect(form).toContain('<input type="hidden" name="expenseId" value={e.id} />');
 	expect(form).toMatch(
-		/<ConfirmButton\s+type="submit"\s+class="icon-button icon-button-sm"\s+aria-label=\{`Delete expense \$\{e\.description\}`\}\s+message=\{`Delete expense \$\{e\.description\}\? This cannot be undone\.`\}\s*>/
+		/<ConfirmButton\s+type="submit"\s+class="icon-button icon-button-sm icon-button-danger"\s+aria-label=\{`Delete expense \$\{e\.description\}`\}\s+message=\{`Delete expense \$\{e\.description\}\? This cannot be undone\.`\}\s*>/
 	);
 	expect(form).toContain('<Icon name="close" class="h-3.5 w-3.5" /></ConfirmButton>');
 	// The one-tap delete control and native confirm() must not come back.

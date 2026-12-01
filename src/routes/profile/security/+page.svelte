@@ -1,8 +1,11 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import ConfirmButton from '$lib/components/ConfirmButton.svelte';
 	import CopyButton from '$lib/components/CopyButton.svelte';
+	import Icon from '$lib/components/Icon.svelte';
+	import PasswordStrength from '$lib/components/PasswordStrength.svelte';
 	import SecurityTabs from '$lib/components/SecurityTabs.svelte';
 	import TextField from '$lib/components/TextField.svelte';
 	import { startRegistration as webauthnRegister } from '@simplewebauthn/browser';
@@ -13,16 +16,24 @@
 	let { data, form } = $props();
 
 	const mcpPage = $derived(page.url.pathname === '/profile/mcp-clients');
-	const activeTab = $derived(mcpPage ? 'api-clients' : page.url.searchParams.get('tab') ?? 'password');
+	const activeTab = $derived.by(() => {
+		if (mcpPage) return 'api-clients';
+		const tab = page.url.searchParams.get('tab');
+		return tab === 'password' || tab === '2fa' || tab === 'passkeys' ? tab : 'password';
+	});
 	const tfa = $derived(data.state);
 	const backupCodes = $derived(form?.backupCodes as string[] | undefined);
 	const passwordError = $derived(form?.errors ? form.error : undefined);
 	const passwordErrors = $derived(form?.errors ?? {});
 
 	let submittingProfile = $state(false);
+	let newPassword = $state('');
 	let disablePassword = $state('');
 	let regenToken = $state('');
 	let savedAck = $state(false);
+	let submitting2fa = $state(false);
+	let submittingPasskey = $state(false);
+	let submittingClient = $state(false);
 
 	$effect(() => {
 		if (backupCodes) {
@@ -78,6 +89,7 @@
 			? { clientId: form.clientId as string, clientSecret: (form.clientSecret as string | null) ?? null }
 			: null
 	);
+	const activeTokens = $derived(data.tokens.filter((t) => !t.revoked));
 </script>
 
 <header class="page-header">
@@ -118,15 +130,20 @@
 				class="sm:col-span-2 sm:max-w-[calc(50%-0.5rem)]"
 				errors={passwordErrors}
 			/>
-			<TextField
-				name="newPassword"
-				label="New password"
-				type="password"
-				required
-				disabled={submittingProfile}
-				autocomplete="new-password"
-				errors={passwordErrors}
-			/>
+			<div class="flex flex-col">
+				<TextField
+					name="newPassword"
+					label="New password"
+					type="password"
+					required
+					disabled={submittingProfile}
+					autocomplete="new-password"
+					value={newPassword}
+					oninput={(e: Event) => (newPassword = (e.currentTarget as HTMLInputElement).value)}
+					errors={passwordErrors}
+				/>
+				<PasswordStrength password={newPassword} />
+			</div>
 			<TextField
 				name="confirmPassword"
 				label="Confirm new password"
@@ -165,15 +182,7 @@
 						<input type="checkbox" bind:checked={savedAck} class="checkbox" />
 						I saved these backup codes
 					</label>
-					<a
-						href="/profile/security?tab=2fa"
-						class="btn btn-primary mt-3 inline-block"
-						class:opacity-50={!savedAck}
-						class:pointer-events-none={!savedAck}
-						aria-disabled={!savedAck}
-					>
-						Done
-					</a>
+					<button type="button" class="btn btn-primary mt-3" disabled={!savedAck} aria-disabled={!savedAck} onclick={() => goto('/profile/security?tab=2fa')}>Done</button>
 				</div>
 			{/if}
 
@@ -186,7 +195,7 @@
 							<label class="label" for="regenToken">Current code</label>
 							<input id="regenToken" name="token" bind:value={regenToken} class="input" inputmode="numeric" placeholder="123456" />
 						</div>
-						<ConfirmButton class="btn btn-ghost btn-ghost-warning" message="Regenerate backup codes? Old codes will stop working.">Regenerate</ConfirmButton>
+						<ConfirmButton class="btn btn-secondary" message="Regenerate backup codes? Old codes will stop working.">Regenerate</ConfirmButton>
 					</form>
 				</details>
 
@@ -218,18 +227,22 @@
 						<input type="checkbox" bind:checked={savedAck} class="checkbox" />
 						I saved these backup codes
 					</label>
-					<a
-						href="/profile/security?tab=2fa"
-						class="btn btn-primary mt-3 inline-block"
-						class:opacity-50={!savedAck}
-						class:pointer-events-none={!savedAck}
-						aria-disabled={!savedAck}
-					>
-						Done
-					</a>
+					<button type="button" class="btn btn-primary mt-3" disabled={!savedAck} aria-disabled={!savedAck} onclick={() => goto('/profile/security?tab=2fa')}>Done</button>
 				</div>
 			{:else}
-				<form method="POST" action="?/enable" class="space-y-4">
+				<form
+				method="POST"
+				action="?/enable"
+				class="space-y-4"
+				use:enhance={() => {
+					submitting2fa = true;
+					return async ({ update }) => {
+						await update();
+						submitting2fa = false;
+					};
+				}}
+				aria-busy={submitting2fa}
+			>
 					<p class="text-sm">
 						Scan this QR code with your authenticator app (Google Authenticator, Authy, etc.), or enter the secret manually.
 					</p>
@@ -261,7 +274,7 @@
 	<section class="card mt-6 p-5 sm:p-6">
 		<h2 class="section-title mb-4">Register a new passkey</h2>
 		{#if !data.available}
-			<p class="text-sm text-amber-400">Passkeys require the ORIGIN environment variable to be set.</p>
+			<p class="notice notice-warning text-sm">Passkeys require the ORIGIN environment variable to be set.</p>
 		{:else}
 			<div class="space-y-4">
 				<div class="field">
@@ -303,7 +316,7 @@
 						</div>
 						{#if editingId !== pk.id}
 							<div class="flex gap-1">
-								<button type="button" class="btn btn-primary btn-sm" onclick={() => { editingId = pk.id; }}>Rename</button>
+								<button type="button" class="btn btn-secondary btn-sm" onclick={() => { editingId = pk.id; }}>Rename</button>
 								<form method="POST" action="?/deletePasskey">
 									<input type="hidden" name="id" value={pk.id} />
 									<ConfirmButton class="btn btn-danger btn-sm" message="Delete this passkey?">Delete</ConfirmButton>
@@ -319,23 +332,23 @@
 	<section class="card mt-6 p-5 sm:p-6">
 		<div class="flex flex-wrap items-start justify-between gap-4">
 			<div>
-				<h2 class="section-title">MCP Clients</h2>
+				<h2 class="section-title">Connect an MCP client</h2>
 				<p class="field-help mt-1">Connect Claude Desktop, Open WebUI, or another OAuth-capable MCP application to Roamarr.</p>
 			</div>
-			{#if mcpSetup === null}<button class="btn btn-primary" onclick={() => (mcpSetup = 'choose')}>Setup MCP Client</button>{:else}<button class="btn btn-ghost" onclick={() => (mcpSetup = null)}>Close setup</button>{/if}
+			{#if mcpSetup === null}<button type="button" class="btn btn-primary" onclick={() => (mcpSetup = 'choose')}>Setup MCP Client</button>{:else}<button type="button" class="btn btn-ghost" onclick={() => (mcpSetup = null)}>Close setup</button>{/if}
 		</div>
 
 		{#if mcpSetup === 'choose'}
 			<div class="mt-5 grid gap-3 sm:grid-cols-3">
-				<button class="card p-4 text-left transition hover:border-brand" onclick={() => (mcpSetup = 'claude')}>
+				<button type="button" class="choice-card text-left" onclick={() => (mcpSetup = 'claude')}>
 					<span class="section-title block">Claude Desktop</span>
 					<span class="field-help mt-1 block">Automatic OAuth setup using Connectors.</span>
 				</button>
-				<button class="card p-4 text-left transition hover:border-brand" onclick={() => (mcpSetup = 'open-webui')}>
+				<button type="button" class="choice-card text-left" onclick={() => (mcpSetup = 'open-webui')}>
 					<span class="section-title block">Open WebUI</span>
 					<span class="field-help mt-1 block">Automatic OAuth 2.1 registration.</span>
 				</button>
-				<button class="card p-4 text-left transition hover:border-brand" onclick={() => (mcpSetup = 'other')}>
+				<button type="button" class="choice-card text-left" onclick={() => (mcpSetup = 'other')}>
 					<span class="section-title block">Other</span>
 					<span class="field-help mt-1 block">Create credentials for another MCP client.</span>
 				</button>
@@ -346,9 +359,9 @@
 			<div class="mt-5 border-t pt-5" style="border-color: var(--theme-line)">
 				<div class="flex items-center justify-between gap-3">
 					<h3 class="subsection-title">{mcpSetup === 'claude' ? 'Connect Claude Desktop' : 'Connect Open WebUI'}</h3>
-					<button class="btn btn-ghost btn-sm" onclick={() => (mcpSetup = 'choose')}>Back</button>
+					<button type="button" class="btn btn-ghost btn-sm" onclick={() => (mcpSetup = 'choose')}>Back</button>
 				</div>
-				<div class="mt-4 flex items-center gap-2 rounded-lg bg-surface2 p-3">
+				<div class="mt-4 flex items-center gap-2 rounded-lg border border-line bg-surface2 p-3">
 					<code class="min-w-0 flex-1 break-all text-sm">{data.mcpUrl}</code>
 					<CopyButton text={data.mcpUrl} class="btn btn-ghost btn-sm shrink-0" />
 				</div>
@@ -359,7 +372,7 @@
 						<li>Enter a name such as <strong>Roamarr</strong> and paste the MCP URL above.</li>
 						<li>Add the connector, select <strong>Connect</strong>, then approve access in Roamarr.</li>
 					</ol>
-					<p class="notice mt-4">Remote connectors require a Claude Pro, Max, Team, or Enterprise plan. Do not add this remote server through <code>claude_desktop_config.json</code>.</p>
+					<p class="notice notice-info mt-4">Remote connectors require a Claude Pro, Max, Team, or Enterprise plan. Do not add this remote server through <code>claude_desktop_config.json</code>.</p>
 				{:else}
 					<ol class="mt-4 list-decimal space-y-2 pl-5 text-sm text-muted">
 						<li>In Open WebUI, open <strong>Admin Settings → External Tools</strong>.</li>
@@ -367,7 +380,7 @@
 						<li>Paste the MCP URL above and select <strong>OAuth 2.1</strong>.</li>
 						<li>Register and save the client. Enable it from a chat, then approve access in Roamarr.</li>
 					</ol>
-					<p class="notice mt-4">Keep Open WebUI's <code>WEBUI_SECRET_KEY</code> stable so it can decrypt stored OAuth credentials after restarts.</p>
+					<p class="notice notice-info mt-4">Keep Open WebUI's <code>WEBUI_SECRET_KEY</code> stable so it can decrypt stored OAuth credentials after restarts.</p>
 				{/if}
 			</div>
 		{/if}
@@ -380,23 +393,41 @@
 			<dl class="mt-3 space-y-2">
 				<div>
 					<dt class="label">Client ID</dt>
-					<dd class="mt-0.5 break-all rounded-md bg-surface2 px-3 py-1.5 font-mono text-sm text-ink">{created.clientId}</dd>
+					<dd class="mt-0.5 flex items-center gap-2 rounded-md border border-line bg-surface2 px-3 py-1.5">
+					<code class="min-w-0 flex-1 break-all font-mono text-sm text-ink">{created.clientId}</code>
+					<CopyButton text={created.clientId} class="btn btn-ghost btn-sm shrink-0" />
+				</dd>
 				</div>
 				<div>
 					<dt class="label">Client Secret</dt>
 					{#if created.clientSecret}
-						<dd class="mt-0.5 break-all rounded-md bg-surface2 px-3 py-1.5 font-mono text-sm text-ink">{created.clientSecret}</dd>
+						<dd class="mt-0.5 flex items-center gap-2 rounded-md border border-line bg-surface2 px-3 py-1.5">
+						<code class="min-w-0 flex-1 break-all font-mono text-sm text-ink">{created.clientSecret}</code>
+						<CopyButton text={created.clientSecret} class="btn btn-ghost btn-sm shrink-0" />
+					</dd>
 					{:else}
 						<dd class="mt-0.5 text-sm text-muted">Public client — authenticates with PKCE, no secret.</dd>
 					{/if}
 				</div>
 			</dl>
-			<button class="btn btn-primary mt-3" onclick={() => (dismissed = true)}>I saved them</button>
+			<button type="button" class="btn btn-primary mt-3" onclick={() => (dismissed = true)}>I saved them</button>
 		</section>
 	{:else if mcpSetup === 'other'}
 		<section class="card mt-6 p-5 sm:p-6">
-			<div class="mb-4 flex items-center justify-between gap-3"><h2 class="section-title">Create another MCP client</h2><button class="btn btn-ghost btn-sm" onclick={() => (mcpSetup = 'choose')}>Back</button></div>
-			<form method="POST" action="?/createClient" class="space-y-4">
+			<div class="mb-4 flex items-center justify-between gap-3"><h2 class="section-title">Create another MCP client</h2><button type="button" class="btn btn-ghost btn-sm" onclick={() => (mcpSetup = 'choose')}>Back</button></div>
+			<form
+			method="POST"
+			action="?/createClient"
+			class="space-y-4"
+			use:enhance={() => {
+				submittingClient = true;
+				return async ({ update }) => {
+					await update();
+					submittingClient = false;
+				};
+			}}
+			aria-busy={submittingClient}
+		>
 				<div class="field">
 					<label class="label" for="clientName">Client name</label>
 					<input id="clientName" name="clientName" bind:value={clientName} placeholder="e.g. Claude Desktop" class="input" />
@@ -414,7 +445,7 @@
 						<li>Hosted application: <code>https://app.example.com/oauth/callback</code></li>
 						<li>LM Studio: <code>http://127.0.0.1:33389/mcp-oauth-callback</code></li>
 					</ul>
-					<textarea id="redirectUris" name="redirectUris" bind:value={redirectUris} rows="3" placeholder="http://localhost:3000/callback" class="input"></textarea>
+					<textarea id="redirectUris" name="redirectUris" bind:value={redirectUris} rows="3" placeholder="http://localhost:3000/callback" class="textarea"></textarea>
 				</div>
 				<div class="field">
 					<span class="label">Scopes</span>
@@ -444,7 +475,7 @@
 					<span class="text-muted"> — uses PKCE only, no secret (for apps that can't store one)</span>
 				</label>
 				<div class="flex justify-end">
-					<button class="btn btn-primary">Create client</button>
+					<button class="btn btn-primary" class:btn-loading={submittingClient} disabled={submittingClient}>Create client</button>
 				</div>
 			</form>
 		</section>
@@ -463,10 +494,9 @@
 								Scopes: {c.scopes.join(', ') || 'none'}
 							</div>
 							{#if c.requiresReauth}
-								<p class="mt-2 text-sm text-amber-400">
-									⚠ Needs re-authorization: Roamarr's OAuth scopes changed.
-									Have the client re-run the consent flow to refresh its
-									granted scopes, then tokens will work again.
+								<p class="notice notice-warning mt-2 flex items-start gap-2 text-sm">
+									<Icon name="warning" class="mt-0.5 h-4 w-4 shrink-0" />
+									<span>Needs re-authorization: Roamarr's OAuth scopes changed. Have the client re-run the consent flow to refresh its granted scopes, then tokens will work again.</span>
 								</p>
 							{/if}
 						</div>
@@ -480,11 +510,11 @@
 		{:else}<p class="empty-text">No MCP clients connected yet.</p>{/if}
 	</section>
 
-	{#if data.tokens.length}
+	{#if activeTokens.length}
 		<section class="card mt-6 p-5 sm:p-6">
 			<h2 class="section-title mb-4">Active tokens</h2>
 			<ul class="list-stack">
-				{#each data.tokens.filter((t) => !t.revoked) as t (t.id)}
+				{#each activeTokens as t (t.id)}
 					<li class="list-item flex items-start gap-3">
 						<div class="min-w-0 flex-1">
 							<div class="list-title font-mono text-sm">{t.clientId}</div>

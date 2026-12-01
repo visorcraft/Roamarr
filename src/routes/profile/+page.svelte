@@ -18,7 +18,7 @@
 
 <ProfileTabs />
 
-{#if form?.error}<p class="notice notice-error mt-6">{form.error}</p>{/if}
+{#if form?.error}<p class="notice notice-error mt-6" role="alert">{form.error}</p>{/if}
 
 <section class="card mt-6 p-5 sm:p-6">
 	<form
@@ -32,6 +32,7 @@
 			};
 		}}
 		class="grid gap-4 sm:grid-cols-2"
+		aria-busy={submittingProfile}
 	>
 		<div class="field">
 			<label class="label" for="displayName">Display name</label>

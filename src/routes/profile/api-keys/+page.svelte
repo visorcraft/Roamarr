@@ -68,7 +68,7 @@
 	<section class="notice notice-warning mt-6 p-5">
 		<h2 class="section-title mb-2">Save your API key</h2>
 		<p class="field-help">Copy it now — this token won't be shown again. Roamarr stores only its hash.</p>
-		<div class="mt-3 flex items-center gap-2 rounded-lg bg-surface2 p-3">
+		<div class="mt-3 flex items-center gap-2 rounded-lg border border-line bg-surface2 p-3">
 			<code class="min-w-0 flex-1 break-all font-mono text-sm text-ink">{created.token}</code>
 			<CopyButton text={created.token} class="btn btn-ghost btn-sm shrink-0" />
 		</div>
@@ -131,7 +131,7 @@
 			</div>
 		</div>
 		<div class="flex justify-end">
-			<button type="submit" class="btn btn-primary" disabled={submitting} class:btn-loading={submitting}>{submitting ? 'Creating…' : 'Create key'}</button>
+			<button type="submit" class="btn btn-primary" disabled={submitting} class:btn-loading={submitting}>Create key</button>
 		</div>
 	</form>
 </section>
@@ -146,13 +146,14 @@
 						{#if editingId === key.id}
 							<form method="POST" action="?/rename" class="flex items-center justify-end gap-2">
 								<input type="hidden" name="id" value={key.id} />
-								<input name="name" value={key.name} class="input min-w-0 flex-1" placeholder="Name" />
+								<input name="name" value={key.name} aria-label="API key name" class="input min-w-0 flex-1" placeholder="Name" />
+								<button type="button" class="btn btn-ghost btn-sm" onclick={() => (editingId = null)}>Cancel</button>
 								<button class="btn btn-primary btn-sm">Save</button>
 							</form>
 						{:else}
 							<div class="list-title">
 								{key.name}
-								{#if key.revoked}<span class="meta">· revoked</span>{/if}
+								{#if key.revoked}<span class="badge badge-slate badge-compact ml-2">Revoked</span>{/if}
 							</div>
 							<div class="meta mt-0.5" title={key.scopes.join(', ')}>Scopes: {humanize(key.scopes)}</div>
 							<div class="meta mt-0.5">
@@ -164,7 +165,7 @@
 					</div>
 					{#if !key.revoked && editingId !== key.id}
 						<div class="flex gap-1">
-							<button type="button" class="btn btn-primary btn-sm" onclick={() => { editingId = key.id; }}>Rename</button>
+							<button type="button" class="btn btn-secondary btn-sm" onclick={() => { editingId = key.id; }}>Rename</button>
 							<form method="POST" action="?/revoke">
 								<input type="hidden" name="id" value={key.id} />
 								<ConfirmButton class="btn btn-danger btn-sm" message="Revoke this API key? Scripts using it will stop working immediately.">Revoke</ConfirmButton>

@@ -22,7 +22,7 @@
 	const title = $derived(isCountry ? 'Visited countries' : 'Visited U.S. states');
 	const noun = $derived(isCountry ? 'country' : 'U.S. state');
 	const plural = $derived(isCountry ? 'countries' : 'U.S. states');
-	const listLabel = $derived(isCountry ? 'Country List' : 'State List');
+	const listLabel = $derived(isCountry ? 'Country list' : 'State list');
 	const visitedCodes = $derived(new Set<string>(data.visitedCodes));
 	const tableRows = $derived((data.tableRows ?? data.rows) as Record<string, unknown>[]);
 	const editingRow = $derived(tableRows.find((row) => row.code === editingCode));
@@ -67,7 +67,7 @@
 			name: 'Source',
 			sort: true,
 			formatter: (_cell: unknown, row: Record<string, unknown>) =>
-				html(`<span style="color: var(--theme-readable)">${escapeHtml(row.source)}</span>`)
+				html(`<span style="color: var(--theme-ink)">${escapeHtml(sourceLabel(row.source))}</span>`)
 		}
 	]);
 
@@ -95,6 +95,14 @@
 		}
 		const qs = search.toString();
 		return qs ? `${pageHref}?${qs}` : pageHref;
+	}
+
+	function sourceLabel(source: unknown): string {
+		const value = String(source ?? '');
+		const lower = value.toLowerCase();
+		if (lower === 'manual') return 'Manual';
+		if (lower === 'trip') return 'Trip';
+		return value;
 	}
 
 	function compareValue(row: Record<string, unknown>, key: string) {
@@ -229,7 +237,7 @@
 	<div class="ml-auto flex flex-wrap items-center gap-3">
 		<form method="POST" action="?/toggleAutoMark">
 			<input type="hidden" name="returnTo" value={data.currentPath} />
-			<button class="btn btn-ghost {data.autoMarkVisited ? 'text-brand' : ''}">
+			<button class="btn btn-ghost {data.autoMarkVisited ? 'text-[var(--theme-brand-readable)]' : ''}" aria-pressed={data.autoMarkVisited}>
 				Auto-mark: {data.autoMarkVisited ? 'ON' : 'OFF'}
 			</button>
 		</form>
@@ -240,16 +248,16 @@
 	</div>
 </header>
 
-{#if form?.error}<p class="notice notice-error mt-4">{form.error}</p>{/if}
+{#if form?.error}<p class="notice notice-error mt-6" role="alert">{form.error}</p>{/if}
 
-<div class="tab-list visited-tab-list mt-6">
-	<a href={href({ tab: null, page: null })} class="tab-link {data.tab === 'visits' ? 'tab-link-active' : ''}">Visits</a>
-	<a href={href({ tab: 'list', page: null })} class="tab-link {data.tab === 'list' ? 'tab-link-active' : ''}">{listLabel}</a>
-</div>
+<nav class="tab-list visited-tab-list mt-6" aria-label="{title} views">
+	<a href={href({ tab: null, page: null })} class="tab-link {data.tab === 'visits' ? 'tab-link-active' : ''}" aria-current={data.tab === 'visits' ? 'page' : undefined}>Visits</a>
+	<a href={href({ tab: 'list', page: null })} class="tab-link {data.tab === 'list' ? 'tab-link-active' : ''}" aria-current={data.tab === 'list' ? 'page' : undefined}>{listLabel}</a>
+</nav>
 
 {#if data.tab === 'visits'}
 	<section class="card visited-tab-panel p-5 sm:p-6">
-		{#if tableError}<p class="notice notice-error mb-4">{tableError}</p>{/if}
+		{#if tableError}<p class="notice notice-error mt-6" role="alert">{tableError}</p>{/if}
 
 		{#if adding}
 			<form method="POST" action="?/mark" class="mb-5 grid gap-3 sm:grid-cols-4">
@@ -272,8 +280,8 @@
 					<input type="date" name="lastVisitedOn" value={data.today} class="input" />
 				</label>
 				<div class="flex items-center justify-end gap-2 sm:col-span-4">
-					<button type="button" class="btn btn-ghost" onclick={() => (adding = false)}>Cancel</button>
-					<button class="btn btn-primary">Save visit</button>
+					<button type="button" class="btn btn-ghost btn-sm" onclick={() => (adding = false)}>Cancel</button>
+					<button class="btn btn-primary btn-sm">Save visit</button>
 				</div>
 			</form>
 		{/if}
@@ -308,7 +316,7 @@
 			actions={tableActions}
 			filters={dateFilters}
 			getRowId={(row) => row.code}
-			addLabel="Add Visit"
+			addLabel="Add visit"
 			onadd={!adding ? startAdding : undefined}
 			emptyMessage={`No visited ${plural} found.`}
 			onaction={handleTableAction}

@@ -1,8 +1,9 @@
 <script lang="ts">
+	import ConfirmButton from '$lib/components/ConfirmButton.svelte';
 	import { useDateFormat } from '$lib/dateFormatContext.svelte';
 	import ProfileTabs from '$lib/components/ProfileTabs.svelte';
 
-	let { data } = $props();
+	let { data, form } = $props();
 	const { formatDateTime } = useDateFormat();
 </script>
 
@@ -14,6 +15,8 @@
 </header>
 
 <ProfileTabs />
+
+{#if form?.error}<p class="notice notice-error mt-6" role="alert">{form.error}</p>{/if}
 
 <section class="card mt-6 p-5 sm:p-6">
 	{#if data.sessions.length}
@@ -34,7 +37,11 @@
 					</div>
 					<form method="POST" action="?/revokeSession" class="ml-auto flex justify-end">
 						<input type="hidden" name="id" value={s.id} />
-						<button type="submit" class="btn btn-danger">Revoke</button>
+						<ConfirmButton
+							class="btn btn-danger btn-sm"
+							confirmLabel="Revoke"
+							message={s.current ? 'Revoke your current session? You will be signed out immediately.' : 'Revoke this session? That device will be signed out.'}
+						>Revoke</ConfirmButton>
 					</form>
 				</li>
 			{/each}

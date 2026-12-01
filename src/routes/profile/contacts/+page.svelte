@@ -13,7 +13,7 @@
 
 <header class="page-header">
 	<div>
-		<h1 class="page-title">Emergency Contacts</h1>
+		<h1 class="page-title">Emergency contacts</h1>
 		<p class="page-subtitle">People to reach in case of an emergency.</p>
 	</div>
 </header>
@@ -42,6 +42,7 @@
 							}}
 							class="grid gap-3 sm:grid-cols-2"
 							oninput={() => (dirtyContactIds[contact.id] = true)}
+							aria-busy={editingSubmitting}
 						>
 							<input type="hidden" name="id" value={contact.id} />
 							<div class="field">
@@ -108,14 +109,15 @@
 							<div class="flex items-center gap-2">
 								<button
 									type="button"
-									class="icon-button"
+									class="btn btn-secondary btn-sm"
 									onclick={() => {
 										editingContactId = contact.id;
 										dirtyContactIds[contact.id] = false;
 									}}
 									aria-label={`Edit ${contact.name}`}
 								>
-									<Icon name="edit" class="h-4 w-4" />
+									<Icon name="edit" class="h-3.5 w-3.5" />
+									Edit
 								</button>
 								<form method="POST" action="?/deleteEmergencyContact" class="inline">
 									<input type="hidden" name="id" value={contact.id} />
@@ -152,9 +154,10 @@
 			};
 		}}
 		class="mt-6 grid gap-3 border-t border-line pt-5 sm:grid-cols-2"
+		aria-busy={addingSubmitting}
 	>
 		<div class="field sm:col-span-2">
-			<h3 class="subsection-title">Add emergency contact</h3>
+			<h2 class="section-title">Add emergency contact</h2>
 		</div>
 		<div class="field">
 			<label class="label" for="ec-name">Name</label>

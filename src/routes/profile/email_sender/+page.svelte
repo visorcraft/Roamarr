@@ -1,17 +1,31 @@
 <script lang="ts">
+	import { enhance } from '$app/forms';
 	import { untrack } from 'svelte';
 	import EmailProcessingTabs from '$lib/components/EmailProcessingTabs.svelte';
 	let { data, form } = $props();
 	const config = $derived(data.config);
 	let useImapForSmtp = $state(untrack(() => data.config?.useImapForSmtp ?? true));
+	let submitting = $state(false);
 </script>
 
 <header class="page-header"><div><h1 class="page-title">Email Settings</h1><p class="page-subtitle">Import travel confirmations and control notification delivery.</p></div></header>
 <EmailProcessingTabs />
-{#if form?.error}<p class="notice notice-error mt-4">{form.error}</p>{/if}
+{#if form?.error}<p class="notice notice-error mt-6" role="alert">{form.error}</p>{/if}
 
 {#if data.allowUserSmtp}
-	<form method="POST" action="?/save" class="mt-6">
+	<form
+		method="POST"
+		action="?/save"
+		class="mt-6"
+		use:enhance={() => {
+			submitting = true;
+			return async ({ update }) => {
+				await update();
+				submitting = false;
+			};
+		}}
+		aria-busy={submitting}
+	>
 		<input type="hidden" name="section" value="sender" />
 		<section class="card p-5 sm:p-6">
 			<h2 class="section-title">SMTP settings for email notifications</h2>
@@ -28,7 +42,7 @@
 			{:else if config?.smtpPasswordSet}
 				<label class="checkbox-label mt-2 text-xs"><input type="checkbox" name="clearSmtpPassword" class="checkbox" />Clear stored password</label>
 			{/if}
-			<div class="mt-6 flex justify-end gap-2"><button class="btn btn-ghost" formaction="?/testEmail">Send test email</button><button class="btn btn-primary">Save</button></div>
+			<div class="mt-6 flex justify-end gap-2"><button class="btn btn-ghost" formaction="?/testEmail" class:btn-loading={submitting} disabled={submitting}>Send test email</button><button class="btn btn-primary" class:btn-loading={submitting} disabled={submitting}>Save</button></div>
 		</section>
 	</form>
-{:else}<p class="notice mt-6">Per-user SMTP is disabled. Global outbound email settings will be used.</p>{/if}
+{:else}<p class="notice notice-info mt-6">Per-user SMTP is disabled. Global outbound email settings will be used.</p>{/if}

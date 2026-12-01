@@ -354,7 +354,7 @@ test('check with integrity issues renders the error banner', () => {
 	});
 	expect(body).toContain('notice-error');
 	expect(body).not.toContain('notice-success');
-	expect(body).toContain('check reported integrity issues.');
+	expect(body).toContain('Check integrity reported integrity issues.');
 });
 
 test('doctor with a healthy result renders the success banner', () => {
@@ -375,6 +375,6 @@ test('doctor with unresolved issues renders the error banner', () => {
 	});
 	expect(body).toContain('notice-error');
 	expect(body).not.toContain('notice-success');
-	expect(body).toContain('doctor reported unresolved issues.');
+	expect(body).toContain('Doctor reported unresolved issues.');
 	expect(body).toContain('quarantined 1');
 });

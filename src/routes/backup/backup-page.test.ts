@@ -73,7 +73,7 @@ test('shows restore status and its cancel form only when a restore is pending', 
 		props: { data: { autoBackup, pendingRestore: { stagedAt, hasAttachments: true } }, form: null } as any
 	});
 	expect(body).toContain('The restore will be applied on the next restart.');
-	expect(body).toContain(`<time datetime="${stagedAt}">${stagedAt}</time>`);
+	expect(body).toContain(`<time datetime="${stagedAt}">2026-11-29 12:00 PM</time>`);
 	expect(body).toContain('Attachments included.');
 	expect(body).toMatch(/<form method="POST" action="\?\/cancelRestore"/);
 	expect(body).toContain('Cancel pending restore');
@@ -93,12 +93,12 @@ test('shows run-now and stored backup controls with themed styling', () => {
 	const { body } = render(BackupPage, {
 		props: { data: { autoBackup, storedBackups }, form: { error: 'An automatic backup is already in progress.' } } as any
 	});
-	expect(body).toMatch(/<form method="POST" action="\?\/runAutoBackupNow"/);
+	expect(body).toMatch(/formaction="\?\/runAutoBackupNow"/);
 	expect(body).toContain('Run backup now');
 	expect(body).toContain('Stored automatic backups');
 	expect(body).toContain(`>${name}</th>`);
 	expect(body).toContain('1.5 KB');
-	expect(body).toContain(`<time datetime="${createdAt}">${createdAt}</time>`);
+	expect(body).toContain(`<time datetime="${createdAt}">2026-11-29 12:00 PM</time>`);
 	expect(body).toContain('.sha256 present');
 	expect(body).toContain(`href="/backup/stored?file=${encodeURIComponent(name)}" download`);
 	expect(body).toMatch(/<form method="POST" action="\?\/deleteAutoBackup"/);

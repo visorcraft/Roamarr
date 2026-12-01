@@ -10,7 +10,7 @@
 	];
 </script>
 
-<nav class="tab-list visited-tab-list" aria-label={m.admin_email_tabs_label()}>
+<nav class="tab-list visited-tab-list mt-6" aria-label={m.admin_email_tabs_label()}>
 	{#each tabs as tab}
 		<a href="/general/email?section={tab.id}" aria-current={active === tab.id ? 'page' : undefined} class="tab-link {active === tab.id ? 'tab-link-active' : ''}">{tab.label()}</a>
 	{/each}

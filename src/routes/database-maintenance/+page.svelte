@@ -23,6 +23,7 @@
 	} = $props();
 
 	let busyAction = $state<MaintenanceAction | null>(null);
+	let confirmChecked = $state<Record<string, boolean>>({});
 
 	function enhanceAction(action: MaintenanceAction): SubmitFunction {
 		return () => {
@@ -78,35 +79,39 @@
 			confirmLabel: 'Yes, doctor may drop or quarantine corrupt runs'
 		}
 	];
+
+	const resultOp = $derived(operations.find((o) => o.action === form?.action) ?? null);
 </script>
 
-<header>
-	<h1 class="page-title">Database Maintenance</h1>
-	<p class="page-subtitle">Run integrity checks and operational tasks on the database.</p>
+<header class="page-header">
+	<div>
+		<h1 class="page-title">Database Maintenance</h1>
+		<p class="page-subtitle">Run integrity checks and operational tasks on the database.</p>
+	</div>
 </header>
 
 <section class="mt-6 grid gap-4 sm:grid-cols-2">
 	{#each operations as op (op.action)}
-		<form method="POST" action="?/{op.action}" class="card p-5" use:enhance={enhanceAction(op.action)}>
+		<form method="POST" action="?/{op.action}" class="card flex flex-col p-5 sm:p-6" use:enhance={enhanceAction(op.action)} aria-busy={busyAction === op.action}>
 			<div class="flex items-start justify-between gap-3">
 				<h2 class="section-title">{op.title}</h2>
 				<span class="badge {op.badgeClass}">{op.badge}</span>
 			</div>
 			<p class="field-help mt-2">{op.description}</p>
 			{#if op.confirmLabel}
-				<label class="checkbox-label mt-4 block">
-					<input type="checkbox" name="confirmMaintenance" value={op.action} class="checkbox" />
-					{op.confirmLabel}
+				<label class="checkbox-label mt-4 items-start gap-3">
+					<input type="checkbox" name="confirmMaintenance" value={op.action} class="checkbox mt-0.5" bind:checked={confirmChecked[op.action]} />
+					<span>{op.confirmLabel}</span>
 				</label>
 			{/if}
-			<div class="mt-4">
+			<div class="mt-auto pt-4">
 				<button
 					type="submit"
 					class="{op.buttonClass} w-full sm:w-auto"
-					disabled={busyAction === op.action}
-					aria-busy={busyAction === op.action}
+					class:btn-loading={busyAction === op.action}
+					disabled={busyAction === op.action || Boolean(op.confirmLabel && !confirmChecked[op.action])}
 				>
-					{busyAction === op.action ? 'Running...' : op.runLabel}
+					{op.runLabel}
 				</button>
 			</div>
 		</form>
@@ -121,11 +126,11 @@
 				(form.action === 'check' || form.action === 'doctor') &&
 				(form.result as { ok?: unknown } | null)?.ok === false}
 			{#if reportedFailure}
-				<p class="notice notice-error mt-2">
-					{form.action === 'check' ? 'check reported integrity issues.' : 'doctor reported unresolved issues.'}
+				<p class="notice notice-error mt-2" role="alert">
+					{resultOp?.title ?? form.action} reported {form.action === 'check' ? 'integrity issues' : 'unresolved issues'}.
 				</p>
 			{:else}
-				<p class="notice notice-success mt-2">{form.action} completed successfully.</p>
+				<p class="notice notice-success mt-2">{resultOp?.title ?? form.action} completed successfully.</p>
 			{/if}
 			{#if form.action === 'check' && form.result && typeof form.result === 'object'}
 				{@const r = form.result as { ok?: boolean; tableCount?: number; issueTableCount?: number }}
@@ -145,9 +150,9 @@
 					Doctor {d.ok ? 'OK' : 'reported unresolved issues'} — ok {d.ok === true ? 'true' : 'false'}, quarantined {d.quarantinedCount ?? 0}.
 				</p>
 			{/if}
-			<code class="code-chip mt-2 block whitespace-pre-wrap">{JSON.stringify(form.result, null, 2)}</code>
+			<pre class="md-code-block mt-2">{JSON.stringify(form.result, null, 2)}</pre>
 		{:else}
-			<p class="notice notice-error mt-2">{form.error}</p>
+			<p class="notice notice-error mt-2" role="alert">{form.error}</p>
 		{/if}
 	</section>
 {/if}

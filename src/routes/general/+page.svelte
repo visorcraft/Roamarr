@@ -3,6 +3,8 @@
 	import { onMount } from 'svelte';
 	import TimezoneSelect from '$lib/components/TimezoneSelect.svelte';
 	import AdminEmailTabs from '$lib/components/AdminEmailTabs.svelte';
+	import ConfirmButton from '$lib/components/ConfirmButton.svelte';
+	import CopyButton from '$lib/components/CopyButton.svelte';
 	import {
 		DATE_FORMAT_OPTIONS,
 		DATETIME_FORMAT_OPTIONS,
@@ -23,7 +25,7 @@
 		maps: 'Choose map tiles, location data, and display settings.',
 		email: 'Configure outgoing email, inbox processing, and AI parsing.',
 		webhook: 'Send signed notifications to an external webhook.',
-		oauth: 'Manage MCP client access and OAuth registration.'
+		oauth: 'Manage MCP client access, OAuth registration, and SSO sign-in (OIDC).'
 	}[tab]);
 	let globalAiAuthMode = $state<'token' | 'oauth'>('token');
 	let globalImapEnabled = $state(true);
@@ -70,15 +72,26 @@
 	let tileApiKey = $state(initialTiles.apiKey);
 	let selectedPlaceSearchProvider = $state(initialTiles.placeSearchProvider);
 	let placeSearchGoogleApiKey = $state(initialTiles.placeSearchGoogleApiKey);
-	let mapAction = $state('');
+	let busyAction = $state('');
+
+	const actionOf = (submitter: Element | null): string =>
+		submitter?.getAttribute('formaction') ?? submitter?.closest('form')?.getAttribute('action') ?? '';
+
+	const enhanceForm: NonNullable<Parameters<typeof enhance>[1]> = ({ submitter }) => {
+		busyAction = actionOf(submitter);
+		return async ({ update }) => {
+			await update();
+			busyAction = '';
+		};
+	};
 
 	const enhanceMaps: NonNullable<Parameters<typeof enhance>[1]> = ({ submitter }) => {
-		mapAction = submitter?.getAttribute('formaction') ?? '?/saveMaps';
+		busyAction = actionOf(submitter);
 		return async ({ update }) => {
 			await update();
 			tileApiKey = data.mapSettings.mapsTileApiKey ?? '';
 			placeSearchGoogleApiKey = data.mapSettings.placeSearchGoogleApiKey ?? '';
-			mapAction = '';
+			busyAction = '';
 		};
 	};
 
@@ -90,12 +103,14 @@
 
 </script>
 
-<header>
-	<h1 class="page-title">{pageTitle}</h1>
-	<p class="page-subtitle">{pageSubtitle}</p>
+<header class="page-header">
+	<div>
+		<h1 class="page-title">{pageTitle}</h1>
+		<p class="page-subtitle">{pageSubtitle}</p>
+	</div>
 </header>
 
-{#if form?.error}<p class="notice notice-error mt-4">{form.error}</p>{/if}
+{#if form?.error}<p class="notice notice-error mt-4" role="alert">{form.error}</p>{/if}
 
 {#if tab === 'general'}
 <section class="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
@@ -126,7 +141,7 @@
 	<div class="space-y-6">
 
 		{#if tab === 'general'}
-			<form method="POST" action="?/saveGeneral" class="space-y-6">
+			<form method="POST" action="?/saveGeneral" class="space-y-6" use:enhance={enhanceForm} aria-busy={busyAction === '?/saveGeneral'}>
 				<section class="card p-5 sm:p-6">
 					<h2 class="section-title">General</h2>
 					<div class="settings-rows">
@@ -276,17 +291,17 @@
 					</div>
 
 					<div class="mt-6 flex justify-end">
-						<button class="btn btn-primary">Save general settings</button>
+						<button class="btn btn-primary" class:btn-loading={busyAction === '?/saveGeneral'} disabled={!!busyAction}>Save general settings</button>
 					</div>
 				</section>
 			</form>
 
-			<form method="POST" action="?/saveEmbeddings" class="space-y-6">
+			<form method="POST" action="?/saveEmbeddings" class="space-y-6" use:enhance={enhanceForm} aria-busy={busyAction === '?/saveEmbeddings' || busyAction === '?/reindexEmbeddings'}>
 				<section class="card p-5 sm:p-6">
 					<h2 class="section-title">Semantic search (ANN)</h2>
 					<p class="mt-1 text-sm muted">
 						Optional local MiniLM embeddings via ONNX Runtime. When enabled, Roamarr downloads
-						<code>sentence-transformers/all-MiniLM-L6-v2</code> (ONNX) from Hugging Face Hub and
+						<code class="md-code-inline">sentence-transformers/all-MiniLM-L6-v2</code> (ONNX) from Hugging Face Hub and
 						indexes trips and segments for contextual search with MongrelDB ANN. Disabled by default.
 					</p>
 					<div class="settings-rows mt-4">
@@ -332,85 +347,93 @@
 									<p class="label">Model ready</p>
 									<p class="field-help">Last successful load / reindex time.</p>
 								</div>
-								<span class="code-chip">{s.embeddings.readyAt}</span>
+								<span class="code-chip">{formatDateTime(s.embeddings.readyAt)}</span>
 							</div>
 						{/if}
 					</div>
 					<div class="mt-6 flex justify-end gap-2">
-						<button class="btn btn-primary" name="intent" value="save">Save semantic search</button>
 						{#if s.embeddings?.enabled}
-							<button class="btn btn-secondary" name="intent" value="reindex" formaction="?/reindexEmbeddings">
+							<button class="btn btn-secondary" name="intent" value="reindex" formaction="?/reindexEmbeddings" class:btn-loading={busyAction === '?/reindexEmbeddings'} disabled={!!busyAction}>
 								Reindex now
 							</button>
 						{/if}
+						<button class="btn btn-primary" name="intent" value="save" class:btn-loading={busyAction === '?/saveEmbeddings'} disabled={!!busyAction}>Save semantic search</button>
 					</div>
 				</section>
 			</form>
 		{/if}
 
 		{#if tab === 'maps'}
-			<form method="POST" action="?/saveMaps" enctype="multipart/form-data" class="space-y-6" use:enhance={enhanceMaps} aria-busy={!!mapAction}>
-				<section class="card p-5 sm:p-6">
-					<h2 class="section-title">Maps</h2>
-					<p class="mt-1 text-sm muted">
-						Show a 2D map of the next upcoming city on each trip page, plus a 3D globe you can open
-						from it. City data comes from GeoNames; the Earth texture from NASA; borders from Natural Earth.
-					</p>
+			<section class="card p-5 sm:p-6">
+				<h2 class="section-title">Maps</h2>
+				<p class="mt-1 text-sm muted">
+					Show a 2D map of the next upcoming city on each trip page, plus a 3D globe you can open
+					from it. City data comes from GeoNames; the Earth texture from NASA; borders from Natural Earth.
+				</p>
 
-					{#if m.mapsEnabled}
-						<p class="notice notice-success mt-4">Maps are enabled.</p>
-						<ul class="mt-3 space-y-1 text-sm muted">
-							<li>
-								City database: {m.cityCount.toLocaleString()} cities
-								{#if m.mapsGeonamesImportedAt}(imported {formatDateTime(m.mapsGeonamesImportedAt)}){/if}
-							</li>
-							<li>
-								Earth texture:
-								{#if m.textureReady}
-									ready{#if m.textureImportedAt} (downloaded {formatDateTime(m.textureImportedAt)}){/if}
-								{:else}
-									<span class="text-[var(--theme-readable-warning)]">Not downloaded. Use “Re-import textures”.</span>
-								{/if}
-							</li>
-							<li>Country borders: bundled (Natural Earth, public domain)</li>
-						</ul>
-						<div class="mt-4 flex flex-wrap gap-3">
-							<button class="btn btn-primary" class:btn-loading={mapAction === '?/reimportCities'} disabled={!!mapAction} type="submit" formaction="?/reimportCities">Re-import city database</button>
-							<button class="btn btn-primary" class:btn-loading={mapAction === '?/reimportTexture'} disabled={!!mapAction} type="submit" formaction="?/reimportTexture">Re-import textures</button>
-							<button class="btn btn-secondary" class:btn-loading={mapAction === '?/disableMaps'} disabled={!!mapAction} type="submit" formaction="?/disableMaps">Disable Maps</button>
-						</div>
-					{:else}
-						<p class="notice mt-4">
-							{#if m.cityCount > 0 || m.textureReady}
-								Maps are disabled. Some data is already downloaded ({m.cityCount.toLocaleString()} cities{#if m.textureReady}, texture ready{/if}).
-								Re-enabling re-checks and fetches anything missing.
+				{#if m.mapsEnabled}
+					<p class="notice notice-success mt-4">Maps are enabled.</p>
+					<ul class="mt-3 space-y-1 text-sm muted">
+						<li>
+							City database: {m.cityCount.toLocaleString()} cities
+							{#if m.mapsGeonamesImportedAt}(imported {formatDateTime(m.mapsGeonamesImportedAt)}){/if}
+						</li>
+						<li>
+							Earth texture:
+							{#if m.textureReady}
+								ready{#if m.textureImportedAt} (downloaded {formatDateTime(m.textureImportedAt)}){/if}
 							{:else}
-								Maps are not set up yet. Enabling downloads the city database and Earth texture.
+								<span class="text-[var(--theme-readable-warning)]">Not downloaded. Use “Re-import textures”.</span>
 							{/if}
-						</p>
-						<button class="btn btn-primary mt-4" class:btn-loading={mapAction === '?/enableMaps'} disabled={!!mapAction} type="submit" formaction="?/enableMaps">Enable Maps</button>
-						<p class="mt-4 text-sm muted">
-							Automatic download not working? Download
-							<a
-								class="link"
-								href="https://download.geonames.org/export/dump/cities1000.zip"
-								target="_blank"
-								rel="noopener">cities1000.zip</a>
-							and upload it below.
-						</p>
-						<div class="mt-3 flex flex-wrap items-end gap-3">
-							<div class="field">
-								<label class="label" for="cities1000">cities1000.zip</label>
-								<input id="cities1000" name="cities1000" type="file" accept=".zip" class="input" />
-							</div>
-							<button class="btn btn-primary" class:btn-loading={mapAction === '?/importGeonames'} disabled={!!mapAction} type="submit" formaction="?/importGeonames">Import from file</button>
-						</div>
-					{/if}
-					<p class="mt-4 text-xs text-readable-faint">
-						Map data © <a class="underline" href="https://www.geonames.org/" target="_blank" rel="noopener">GeoNames.org</a>, CC-BY 4.0.
-						Tile provider attribution is shown on each map.
+						</li>
+						<li>Country borders: bundled (Natural Earth, public domain)</li>
+					</ul>
+					<div class="mt-4 flex flex-wrap gap-3">
+						<form method="POST" action="?/reimportCities" use:enhance={enhanceMaps} aria-busy={busyAction === '?/reimportCities'}>
+							<button class="btn btn-secondary" type="submit" class:btn-loading={busyAction === '?/reimportCities'} disabled={!!busyAction}>Re-import city database</button>
+						</form>
+						<form method="POST" action="?/reimportTexture" use:enhance={enhanceMaps} aria-busy={busyAction === '?/reimportTexture'}>
+							<button class="btn btn-secondary" type="submit" class:btn-loading={busyAction === '?/reimportTexture'} disabled={!!busyAction}>Re-import textures</button>
+						</form>
+						<form method="POST" action="?/disableMaps" use:enhance={enhanceMaps} aria-busy={busyAction === '?/disableMaps'}>
+							<ConfirmButton type="submit" class="btn btn-secondary" message="Disable maps? The city database and Earth texture are kept." confirmLabel="Disable Maps">Disable Maps</ConfirmButton>
+						</form>
+					</div>
+				{:else}
+					<p class="notice notice-info mt-4">
+						{#if m.cityCount > 0 || m.textureReady}
+							Maps are disabled. Some data is already downloaded ({m.cityCount.toLocaleString()} cities{#if m.textureReady}, texture ready{/if}).
+							Re-enabling re-checks and fetches anything missing.
+						{:else}
+							Maps are not set up yet. Enabling downloads the city database and Earth texture.
+						{/if}
 					</p>
+					<form method="POST" action="?/enableMaps" use:enhance={enhanceMaps} aria-busy={busyAction === '?/enableMaps'}>
+						<button class="btn btn-primary mt-4" type="submit" class:btn-loading={busyAction === '?/enableMaps'} disabled={!!busyAction}>Enable Maps</button>
+					</form>
+					<p class="mt-4 text-sm muted">
+						Automatic download not working? Download
+						<a
+							class="link"
+							href="https://download.geonames.org/export/dump/cities1000.zip"
+							target="_blank"
+							rel="noopener">cities1000.zip</a>
+						and upload it below.
+					</p>
+					<form method="POST" action="?/importGeonames" enctype="multipart/form-data" use:enhance={enhanceMaps} aria-busy={busyAction === '?/importGeonames'} class="mt-3 flex flex-wrap items-end gap-3">
+						<div class="field">
+							<label class="label" for="cities1000">cities1000.zip</label>
+							<input id="cities1000" name="cities1000" type="file" accept=".zip" class="input" />
+						</div>
+						<button class="btn btn-secondary" type="submit" class:btn-loading={busyAction === '?/importGeonames'} disabled={!!busyAction}>Import from file</button>
+					</form>
+				{/if}
+				<p class="mt-4 text-xs text-readable-faint">
+					Map data © <a class="link" href="https://www.geonames.org/" target="_blank" rel="noopener">GeoNames.org</a>, CC-BY 4.0.
+					Tile provider attribution is shown on each map.
+				</p>
 
+				<form method="POST" action="?/saveMaps" class="space-y-6" use:enhance={enhanceMaps} aria-busy={busyAction === '?/saveMaps'}>
 					<div class="mt-6 border-t border-(--theme-line) pt-6">
 						<h3 class="subsection-title mb-4">Map tiles</h3>
 						<div class="settings-rows">
@@ -419,11 +442,19 @@
 									<label class="label" for="mapsTileProvider">Provider</label>
 									<p class="field-help">Tile provider used for maps on trip pages.</p>
 								</div>
-								<select id="mapsTileProvider" name="mapsTileProvider" bind:value={selectedProvider} class="input" required>
-									{#each tileProviders as provider}
-										<option value={provider.value}>{provider.label}</option>
-									{/each}
-								</select>
+								<div>
+									<select id="mapsTileProvider" name="mapsTileProvider" bind:value={selectedProvider} class="input" required>
+										{#each tileProviders as provider}
+											<option value={provider.value}>{provider.label}</option>
+										{/each}
+									</select>
+									{#if !apiKeyVisible && m.mapsTileApiKey}
+										<label class="checkbox-label mt-2 text-xs">
+											<input type="checkbox" name="clearMapsTileApiKey" class="checkbox" />
+											Clear the stored key
+										</label>
+									{/if}
+								</div>
 							</div>
 
 							{#if apiKeyVisible}
@@ -432,24 +463,22 @@
 										<label class="label" for="mapsTileApiKey">API key</label>
 										<p class="field-help">Required by this provider for map tiles.</p>
 									</div>
-									<input
-										id="mapsTileApiKey"
-										name="mapsTileApiKey"
-										type="password"
-										bind:value={tileApiKey}
-										placeholder="API key"
-										class="input"
-									/>
-								</div>
-							{/if}
-
-							{#if m.mapsTileApiKey}
-								<div class="settings-row">
 									<div>
-										<label class="label" for="clearMapsTileApiKey">Clear API key</label>
-										<p class="field-help">Remove the stored map tile API key.</p>
+										<input
+											id="mapsTileApiKey"
+											name="mapsTileApiKey"
+											type="password"
+											bind:value={tileApiKey}
+											placeholder="API key"
+											class="input"
+										/>
+										{#if m.mapsTileApiKey}
+											<label class="checkbox-label mt-2 text-xs">
+												<input type="checkbox" name="clearMapsTileApiKey" class="checkbox" />
+												Clear the stored key
+											</label>
+										{/if}
 									</div>
-									<input id="clearMapsTileApiKey" name="clearMapsTileApiKey" type="checkbox" class="checkbox" />
 								</div>
 							{/if}
 
@@ -507,49 +536,48 @@
 										<label class="label" for="placeSearchGoogleApiKey">Google Places API key</label>
 										<p class="field-help">Required for Google Places. Stored encrypted; leave the masked value unchanged to keep the saved key.</p>
 									</div>
-									<input
-										id="placeSearchGoogleApiKey"
-										name="placeSearchGoogleApiKey"
-										type="password"
-										bind:value={placeSearchGoogleApiKey}
-										placeholder="API key"
-										class="input"
-										autocomplete="off"
-									/>
-								</div>
-								{#if data.mapSettings.placeSearchGoogleApiKey}
-									<div class="settings-row">
-										<div>
-											<label class="label" for="clearPlaceSearchGoogleApiKey">Clear API key</label>
-											<p class="field-help">Remove the stored Google Places API key.</p>
-										</div>
-										<input id="clearPlaceSearchGoogleApiKey" name="clearPlaceSearchGoogleApiKey" type="checkbox" class="checkbox" />
+									<div>
+										<input
+											id="placeSearchGoogleApiKey"
+											name="placeSearchGoogleApiKey"
+											type="password"
+											bind:value={placeSearchGoogleApiKey}
+											placeholder="API key"
+											class="input"
+											autocomplete="off"
+										/>
+										{#if data.mapSettings.placeSearchGoogleApiKey}
+											<label class="checkbox-label mt-2 text-xs">
+												<input type="checkbox" name="clearPlaceSearchGoogleApiKey" class="checkbox" />
+												Clear the stored key
+											</label>
+										{/if}
 									</div>
-								{/if}
+								</div>
 							{/if}
 						</div>
 					</div>
 
 					<div class="mt-6 flex justify-end">
-						<button class="btn btn-primary" class:btn-loading={mapAction === '?/saveMaps'} disabled={!!mapAction}>Save map settings</button>
+						<button class="btn btn-primary" class:btn-loading={busyAction === '?/saveMaps'} disabled={!!busyAction}>Save map settings</button>
 					</div>
-				</section>
-			</form>
+				</form>
+			</section>
 		{/if}
 
 		{#if tab === 'email'}
-			<form method="POST" action="?/saveEmail" class="space-y-6">
-				<AdminEmailTabs active={emailTab} />
+			<AdminEmailTabs active={emailTab} />
+			<form method="POST" action="?/saveEmail" class="space-y-6" use:enhance={enhanceForm} aria-busy={busyAction === '?/saveEmail' || busyAction === '?/testEmail'}>
 				<input type="hidden" name="section" value={emailTab} />
 				{#if emailTab === 'access'}
 				<section class="card p-5 sm:p-6">
 					<h2 class="section-title">Per-user email settings</h2>
 					<div class="settings-rows mt-4">
-						<div class="settings-row"><div><label class="checkbox-label" for="allowUserImap"><input id="allowUserImap" name="allowUserImap" type="checkbox" class="checkbox" checked={s.allowUserImap} />Allow Per-User IMAP</label><p class="field-help mt-1">Users may configure their own inbox monitoring connection.</p></div></div>
-						<div class="settings-row"><div><label class="checkbox-label" for="allowUserSmtp"><input id="allowUserSmtp" name="allowUserSmtp" type="checkbox" class="checkbox" checked={s.allowUserSmtp} />Allow Per-User SMTP</label><p class="field-help mt-1">Users may configure their own server for notifications sent to themselves.</p></div></div>
-						<div class="settings-row"><div><label class="checkbox-label" for="allowUserParsingProviders"><input id="allowUserParsingProviders" name="allowUserParsingProviders" type="checkbox" class="checkbox" checked={s.allowUserParsingProviders} />Allow Per-User Parsing Providers</label><p class="field-help mt-1">Users may override the global parsing provider.</p></div></div>
+						<div class="settings-row"><div class="sm:col-span-2"><label class="checkbox-label" for="allowUserImap"><input id="allowUserImap" name="allowUserImap" type="checkbox" class="checkbox" checked={s.allowUserImap} />Allow Per-User IMAP</label><p class="field-help mt-1">Users may configure their own inbox monitoring connection.</p></div></div>
+						<div class="settings-row"><div class="sm:col-span-2"><label class="checkbox-label" for="allowUserSmtp"><input id="allowUserSmtp" name="allowUserSmtp" type="checkbox" class="checkbox" checked={s.allowUserSmtp} />Allow Per-User SMTP</label><p class="field-help mt-1">Users may configure their own server for notifications sent to themselves.</p></div></div>
+						<div class="settings-row"><div class="sm:col-span-2"><label class="checkbox-label" for="allowUserParsingProviders"><input id="allowUserParsingProviders" name="allowUserParsingProviders" type="checkbox" class="checkbox" checked={s.allowUserParsingProviders} />Allow Per-User Parsing Providers</label><p class="field-help mt-1">Users may override the global parsing provider.</p></div></div>
 					</div>
-					<div class="mt-6 flex justify-end"><button class="btn btn-primary">Save email settings</button></div>
+					<div class="mt-6 flex justify-end"><button class="btn btn-primary" class:btn-loading={busyAction === '?/saveEmail'} disabled={!!busyAction}>Save email settings</button></div>
 				</section>
 				{/if}
 
@@ -621,8 +649,8 @@
 					</div>
 
 					<div class="mt-6 flex flex-wrap justify-end gap-2">
-						<button class="btn btn-ghost" type="submit" formaction="?/testEmail">Send test email</button>
-						<button class="btn btn-primary">Save email settings</button>
+						<button class="btn btn-ghost" type="submit" formaction="?/testEmail" class:btn-loading={busyAction === '?/testEmail'} disabled={!!busyAction}>Send test email</button>
+						<button class="btn btn-primary" class:btn-loading={busyAction === '?/saveEmail'} disabled={!!busyAction}>Save email settings</button>
 					</div>
 				</section>
 				{/if}
@@ -632,7 +660,7 @@
 					<h2 class="section-title">Global Email Inbox (IMAP)</h2>
 					<p class="field-help mt-1">Monitors one shared inbox. Mail is assigned only when its sender exactly matches an enabled Roamarr user.</p>
 					<div class="settings-rows mt-4">
-						<div class="settings-row"><div><label class="checkbox-label" for="globalImapEnabled"><input id="globalImapEnabled" name="globalImapEnabled" type="checkbox" class="checkbox" bind:checked={globalImapEnabled} />Enable global inbox processing</label></div></div>
+						<div class="settings-row"><div class="sm:col-span-2"><label class="checkbox-label" for="globalImapEnabled"><input id="globalImapEnabled" name="globalImapEnabled" type="checkbox" class="checkbox" bind:checked={globalImapEnabled} />Enable global inbox processing</label></div></div>
 						{#if globalImapEnabled}
 						<div class="settings-row"><label class="label" for="globalImapHost">IMAP host</label><input id="globalImapHost" name="globalImapHost" class="input" value={s.globalImapHost ?? ''} /></div>
 						<div class="settings-row"><label class="label" for="globalImapPort">IMAP port</label><input id="globalImapPort" name="globalImapPort" type="number" min="1" max="65535" step="1" class="input" value={s.globalImapPort ?? ''} placeholder="993" /></div>
@@ -653,8 +681,8 @@
 						<div class="settings-row"><label class="label" for="globalImapMailbox">Mailbox</label><input id="globalImapMailbox" name="globalImapMailbox" class="input" value={s.globalImapMailbox} /></div>
 						{/if}
 					</div>
-					{#if globalImapEnabled && s.globalImapLastPolledAt}<p class="field-help mt-3">Last checked: {s.globalImapLastPolledAt}. {s.globalImapLastError ? `Error: ${s.globalImapLastError}` : 'No error.'}</p>{/if}
-					<div class="mt-6 flex justify-end"><button class="btn btn-primary">Save email settings</button></div>
+					{#if globalImapEnabled && s.globalImapLastPolledAt}<p class="field-help mt-3">Last checked: {formatDateTime(s.globalImapLastPolledAt)}. {s.globalImapLastError ? `Error: ${s.globalImapLastError}` : 'No error.'}</p>{/if}
+					<div class="mt-6 flex justify-end"><button class="btn btn-primary" class:btn-loading={busyAction === '?/saveEmail'} disabled={!!busyAction}>Save email settings</button></div>
 				</section>
 				{/if}
 
@@ -664,8 +692,8 @@
 					<p class="field-help mt-1">Optional AI parsing for all inboxes. API base URL, model, and one authentication method are required when enabled.</p>
 					<label class="checkbox-label mt-4" for="globalAiEnabled"><input id="globalAiEnabled" name="globalAiEnabled" type="checkbox" class="checkbox" checked={s.globalAiEnabled} />Use an OpenAI-compatible API</label>
 					<div class="settings-rows mt-4">
-						<div class="settings-row"><div><label class="label" for="globalAiBaseUrl">API base URL <span aria-hidden="true">*</span></label><p class="field-help">Provider root ending before <code>/chat/completions</code>. Example: <code>https://api.minimax.io/v1</code>.</p></div><input id="globalAiBaseUrl" name="globalAiBaseUrl" type="url" class="input" value={s.globalAiBaseUrl ?? ''} /></div>
-						<div class="settings-row"><div><label class="label" for="globalAiModel">Model <span aria-hidden="true">*</span></label><p class="field-help">Exact provider model ID, such as <code>MiniMax-M2.7</code>.</p></div><input id="globalAiModel" name="globalAiModel" class="input" value={s.globalAiModel ?? ''} /></div>
+						<div class="settings-row"><div><label class="label" for="globalAiBaseUrl">API base URL <span aria-hidden="true">*</span></label><p class="field-help">Provider root ending before <code class="md-code-inline">/chat/completions</code>. Example: <code class="md-code-inline">https://api.minimax.io/v1</code>.</p></div><input id="globalAiBaseUrl" name="globalAiBaseUrl" type="url" class="input" value={s.globalAiBaseUrl ?? ''} /></div>
+						<div class="settings-row"><div><label class="label" for="globalAiModel">Model <span aria-hidden="true">*</span></label><p class="field-help">Exact provider model ID, such as <code class="md-code-inline">MiniMax-M2.7</code>.</p></div><input id="globalAiModel" name="globalAiModel" class="input" value={s.globalAiModel ?? ''} /></div>
 						<div class="settings-row items-start"><div><span class="label">Authentication <span aria-hidden="true">*</span></span><p class="field-help">Choose the credential type issued by your provider.</p></div><div class="space-y-2"><label class="checkbox-label"><input bind:group={globalAiAuthMode} name="globalAiAuthMode" type="radio" value="token" />API/Subscription Key</label><label class="checkbox-label"><input bind:group={globalAiAuthMode} name="globalAiAuthMode" type="radio" value="oauth" />OAuth Credentials</label></div></div>
 						{#if globalAiAuthMode === 'token'}
 						<div class="settings-row"><div><label class="label" for="globalAiToken">API/Subscription Key</label><p class="field-help">API key or subscription key issued by the provider.</p></div><div><input id="globalAiToken" name="globalAiToken" type="password" class="input" value={s.globalAiToken} />{#if s.globalAiToken}<label class="checkbox-label mt-2 text-xs"><input type="checkbox" name="clearGlobalAiToken" class="checkbox" />Clear stored key</label>{/if}</div></div>
@@ -676,14 +704,14 @@
 						<div class="settings-row"><div><label class="label" for="globalAiScope">OAuth scope</label><p class="field-help">Optional. Leave blank unless the provider documents a required scope.</p></div><input id="globalAiScope" name="globalAiScope" class="input" value={s.globalAiScope ?? ''} /></div>
 						{/if}
 					</div>
-					<div class="mt-6 flex justify-end"><button class="btn btn-primary">Save email settings</button></div>
+					<div class="mt-6 flex justify-end"><button class="btn btn-primary" class:btn-loading={busyAction === '?/saveEmail'} disabled={!!busyAction}>Save email settings</button></div>
 				</section>
 				{/if}
 			</form>
 		{/if}
 
 		{#if tab === 'webhook'}
-			<form method="POST" action="?/saveWebhook" class="space-y-6">
+			<form method="POST" action="?/saveWebhook" class="space-y-6" use:enhance={enhanceForm} aria-busy={busyAction === '?/saveWebhook' || busyAction === '?/testNotification'}>
 				<section class="card p-5 sm:p-6">
 					<h2 class="section-title">Webhook</h2>
 					<div class="settings-rows">
@@ -706,7 +734,7 @@
 
 				<section class="card p-5 sm:p-6">
 					<h2 class="section-title">ntfy</h2>
-					<p class="mt-1 text-sm muted">Publish notifications to an <a href="https://ntfy.sh" target="_blank" rel="noopener noreferrer">ntfy</a> topic. Leave the topic empty to disable this channel.</p>
+					<p class="mt-1 text-sm muted">Publish notifications to an <a class="link" href="https://ntfy.sh" target="_blank" rel="noopener noreferrer">ntfy</a> topic. Leave the topic empty to disable this channel.</p>
 					<div class="settings-rows">
 						<div class="settings-row">
 							<div>
@@ -740,41 +768,40 @@
 								<label class="label" for="ntfyToken">Access token</label>
 								<p class="field-help">Optional Bearer token for protected topics. Stored encrypted.</p>
 							</div>
-							<input
-								id="ntfyToken"
-								name="ntfyToken"
-								type="password"
-								value={s.ntfyToken ?? ''}
-								autocomplete="off"
-								class="input"
-							/>
-						</div>
-						{#if s.ntfyToken}
-							<div class="settings-row">
-								<div>
-									<label class="label" for="clearNtfyToken">Clear token</label>
-									<p class="field-help">Remove the stored access token.</p>
-								</div>
-								<input id="clearNtfyToken" name="clearNtfyToken" type="checkbox" class="checkbox" />
+							<div>
+								<input
+									id="ntfyToken"
+									name="ntfyToken"
+									type="password"
+									value={s.ntfyToken ?? ''}
+									autocomplete="off"
+									class="input"
+								/>
+								{#if s.ntfyToken}
+									<label class="checkbox-label mt-2 text-xs">
+										<input id="clearNtfyToken" type="checkbox" name="clearNtfyToken" class="checkbox" />
+										Clear the stored token
+									</label>
+								{/if}
 							</div>
-						{/if}
+						</div>
+					</div>
+
+					<div class="mt-6 flex flex-wrap justify-end gap-2">
+						<button class="btn btn-ghost" type="submit" formaction="?/testNotification" class:btn-loading={busyAction === '?/testNotification'} disabled={!!busyAction}>Send test notification</button>
+						<button class="btn btn-primary" class:btn-loading={busyAction === '?/saveWebhook'} disabled={!!busyAction}>Save webhook settings</button>
 					</div>
 				</section>
-
-				<div class="mt-6 flex flex-wrap justify-end gap-2">
-					<button class="btn btn-ghost" type="submit" formaction="?/testNotification">Send test notification</button>
-					<button class="btn btn-primary">Save webhook settings</button>
-				</div>
 			</form>
 		{/if}
 
 		{#if tab === 'oauth'}
-			<form method="POST" action="?/saveOauth" class="space-y-6">
+			<form method="POST" action="?/saveOauth" class="space-y-6" use:enhance={enhanceForm} aria-busy={busyAction === '?/saveOauth'}>
 				<section class="card p-5 sm:p-6">
 					<h2 class="section-title">MCP Clients</h2>
 					<p class="mt-1 text-sm muted">
 						Controls which OAuth clients may connect to Roamarr's MCP server. When the allow-list is empty, users can register and authorize any OAuth client. When it
-						contains one or more client IDs, only those clients may be authorized.
+						contains one or more client IDs, only those clients may be authorized. SSO sign-in (OIDC) is configured in the card below.
 					</p>
 					<label class="checkbox-label mt-4" for="allowUserMcpClients"><input id="allowUserMcpClients" name="allowUserMcpClients" type="checkbox" class="checkbox" bind:checked={allowUserMcpClients} />Allow users to set up MCP Clients</label>
 					<label class="checkbox-label mt-3 items-start" for="allowMcpPii">
@@ -795,7 +822,7 @@
 								id="oauthClientAllowList"
 								name="oauthClientAllowList"
 								rows="4"
-								class="input font-mono"
+								class="textarea font-mono"
 								value={(s.oauthClientAllowList ?? []).join('\n')}
 							></textarea>
 						</div>
@@ -803,19 +830,22 @@
 					{/if}
 
 					<div class="mt-6 flex justify-end">
-						<button class="btn btn-primary">Save settings</button>
+						<button class="btn btn-primary" class:btn-loading={busyAction === '?/saveOauth'} disabled={!!busyAction}>Save settings</button>
 					</div>
 				</section>
 			</form>
 
-			<form method="POST" action="?/saveOidc" class="space-y-6">
+			<form method="POST" action="?/saveOidc" class="space-y-6" use:enhance={enhanceForm} aria-busy={busyAction === '?/saveOidc'}>
 				<section class="card p-5 sm:p-6">
 					<h2 class="section-title">Single Sign-On (OIDC)</h2>
 					<p class="mt-1 text-sm muted">
 						Let users sign in with an external OpenID Connect provider (Authentik, Keycloak, Google, …).
 						Register this redirect URI with the provider:
-						<code class="font-mono">{data.oidcRedirectUri}</code>
 					</p>
+					<div class="mt-3 flex items-center gap-2">
+						<code class="md-code-inline min-w-0 flex-1 break-all">{data.oidcRedirectUri}</code>
+						<CopyButton text={data.oidcRedirectUri} class="btn btn-ghost btn-sm shrink-0" />
+					</div>
 					<label class="checkbox-label mt-4" for="oidcEnabled">
 						<input id="oidcEnabled" name="oidcEnabled" type="checkbox" class="checkbox" checked={s.oidcEnabled} />
 						Enable SSO sign-in
@@ -871,7 +901,7 @@
 					</p>
 
 					<div class="mt-6 flex justify-end">
-						<button class="btn btn-primary">Save SSO settings</button>
+						<button class="btn btn-primary" class:btn-loading={busyAction === '?/saveOidc'} disabled={!!busyAction}>Save SSO settings</button>
 					</div>
 				</section>
 			</form>

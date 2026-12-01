@@ -11,7 +11,6 @@ const expectedMessages: Record<string, string> = {
 	segment_new_back_to_trip: 'Back to x',
 	segment_new_title: 'Add x',
 	segment_new_subtitle: 'Fill in the details below.',
-	segment_new_back: 'Back',
 	segment_new_documents_label: 'Documents (optional)',
 	segment_new_documents_hint: 'Attach PDFs or images such as QR codes, vouchers, or booking confirmations (JPEG, PNG, WebP, or PDF, max 10\u00a0MB each).',
 	segment_new_save: 'Save',
@@ -43,10 +42,10 @@ test('shell renders catalog strings and preserves attributes', () => {
 	expect(body).toContain('Fill in the details below.');
 	expect(body).toContain('Documents (optional)');
 	expect(body.replaceAll('&nbsp;', '\u00a0')).toContain('max 10\u00a0MB each).');
-	expect(body.match(/>Back<\/a>/g)).toHaveLength(2);
-	expect(body.match(/>Cancel<\/a>/g)).toHaveLength(1);
+	expect(body).not.toContain('>Back</a>');
+	expect(body.match(/<button[^>]*>[\s\S]*?Cancel[\s\S]*?<\/button>/g)).toHaveLength(1);
 	expect(body.match(/>Save<\/button>/g)).toHaveLength(1);
-	expect(body).toContain('href="/trips/7/segments/new"');
+	expect(body).toContain('href="/trips/7"');
 	expect(body).toContain('id="segment-documents"');
 	expect(body).toContain('name="documents"');
 	expect(body).toContain('accept="image/jpeg,image/png,image/webp,application/pdf,.gpx,application/gpx+xml"');

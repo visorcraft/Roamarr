@@ -162,61 +162,63 @@
 	}
 </script>
 
-<div class="field relative">
+<div class="field">
 	<label class="label" for={name}>City</label>
-	<input
-		id={name}
-		{name}
-		type="text"
-		role="combobox"
-		class="input {errors[name] ? 'input-error' : ''}"
-		autocomplete="off"
-		aria-autocomplete="list"
-		aria-expanded={open ? 'true' : 'false'}
-		aria-controls={open ? listboxId : undefined}
-		aria-activedescendant={open && activeIndex >= 0 ? comboboxOptionId(name, activeIndex) : undefined}
-		aria-invalid={errors[name] ? 'true' : undefined}
-		aria-describedby={errors[name] ? `${name}-error` : undefined}
-		{disabled}
-		value={inputValue}
-		oninput={(e) => onInput(e.currentTarget.value)}
-		onkeydown={onKeydown}
-		onblur={onBlur}
-		onfocus={onFocus}
-	/>
+	<div class="relative">
+		<input
+			id={name}
+			{name}
+			type="text"
+			role="combobox"
+			class="input {errors[name] ? 'input-error' : ''}"
+			autocomplete="off"
+			aria-autocomplete="list"
+			aria-expanded={open ? 'true' : 'false'}
+			aria-controls={open ? listboxId : undefined}
+			aria-activedescendant={open && activeIndex >= 0 ? comboboxOptionId(name, activeIndex) : undefined}
+			aria-invalid={errors[name] ? 'true' : undefined}
+			aria-describedby={errors[name] ? `${name}-error` : undefined}
+			{disabled}
+			value={inputValue}
+			oninput={(e) => onInput(e.currentTarget.value)}
+			onkeydown={onKeydown}
+			onblur={onBlur}
+			onfocus={onFocus}
+		/>
+		{#if open}
+			<ul
+				id={listboxId}
+				role="listbox"
+				aria-label="City suggestions"
+				class="absolute top-full left-0 z-20 mt-1 max-h-48 w-full overflow-auto rounded-md border border-line bg-[var(--theme-panel-solid)]"
+			>
+				{#each suggestions as city, i (city.geonameId ?? `${city.name}|${city.admin1Code ?? ''}|${city.lat}|${city.lng}`)}
+					<li
+						id={comboboxOptionId(name, i)}
+						role="option"
+						aria-selected={i === activeIndex ? 'true' : 'false'}
+					>
+						<button
+							type="button"
+							tabindex="-1"
+							class="flex w-full flex-col px-3 py-2 text-left hover:bg-[var(--theme-option-hover)] {i === activeIndex
+								? 'bg-[var(--theme-option-selected)] text-[var(--theme-strong)]'
+								: ''}"
+							onmouseenter={() => (activeIndex = i)}
+							onmousedown={(e) => e.preventDefault()}
+							onclick={() => selectCity(city)}
+						>
+							<span class="{i === activeIndex ? 'text-[var(--theme-strong)]' : 'text-ink'}">{city.name}</span>
+							{#if !admin1Code?.trim() && (city.admin1Name || city.admin1Code)}
+								<span class="text-xs text-readable"> · {city.admin1Name || city.admin1Code}</span>
+							{/if}
+						</button>
+					</li>
+				{/each}
+			</ul>
+		{/if}
+	</div>
 	<input type="hidden" id={latName} name={latName} value={latValue} />
 	<input type="hidden" id={lngName} name={lngName} value={lngValue} />
 	{#if errors[name]}<p class="field-error" id={`${name}-error`}>{errors[name]}</p>{/if}
-	{#if open}
-		<ul
-			id={listboxId}
-			role="listbox"
-			aria-label="City suggestions"
-			class="absolute z-20 mt-1 max-h-48 w-full overflow-auto rounded-md bg-surface shadow-lg ring-1 ring-[var(--theme-line)]"
-		>
-			{#each suggestions as city, i (city.geonameId ?? `${city.name}|${city.admin1Code ?? ''}|${city.lat}|${city.lng}`)}
-				<li
-					id={comboboxOptionId(name, i)}
-					role="option"
-					aria-selected={i === activeIndex ? 'true' : 'false'}
-				>
-					<button
-						type="button"
-						tabindex="-1"
-						class="w-full px-3 py-2 text-left text-ink hover:bg-surface2 {i === activeIndex
-							? 'bg-surface2'
-							: ''}"
-						onmouseenter={() => (activeIndex = i)}
-						onmousedown={(e) => e.preventDefault()}
-						onclick={() => selectCity(city)}
-					>
-						<span>{city.name}</span>
-						{#if !admin1Code?.trim() && (city.admin1Name || city.admin1Code)}
-							<span class="text-muted"> · {city.admin1Name || city.admin1Code}</span>
-						{/if}
-					</button>
-				</li>
-			{/each}
-		</ul>
-	{/if}
 </div>

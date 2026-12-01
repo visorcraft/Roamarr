@@ -101,12 +101,12 @@ test('picker page keeps a valid date on every type link and drops it when absent
 	expect(withoutDate).not.toContain('?date=');
 });
 
-test('both Back links keep the selected date and omit it when none is set', () => {
+test('the single back link omits the date query and points at the trip page', () => {
 	const withDate = render(NewFlightSegmentPage, { props: pageProps('flight', 'Flight', PREFILL_DATE) }).body;
-	expect(withDate.match(/href="\/trips\/1\/segments\/new\?date=2026-07-12"/g)).toHaveLength(2);
+	expect(withDate.match(/href="\/trips\/1\/segments\/new/g)).toBeNull();
 
 	const withoutDate = render(NewFlightSegmentPage, { props: pageProps('flight', 'Flight', null) }).body;
-	expect(withoutDate.match(/href="\/trips\/1\/segments\/new"/g)).toHaveLength(2);
+	expect(withoutDate.match(/href="\/trips\/1\/segments\/new/g)).toBeNull();
 	expect(withoutDate).not.toContain('?date=');
 });
 

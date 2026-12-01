@@ -1,7 +1,9 @@
 <script lang="ts">
 	import CancelButton from '$lib/components/CancelButton.svelte';
 	import TextField from '$lib/components/TextField.svelte';
+	import TextAreaField from '$lib/components/TextAreaField.svelte';
 	import SelectField from '$lib/components/SelectField.svelte';
+	import { enhance } from '$app/forms';
 	import TimezoneSelect from '$lib/components/TimezoneSelect.svelte';
 	import CityAutocomplete from './CityAutocomplete.svelte';
 	import Admin1Select from '$lib/components/Admin1Select.svelte';
@@ -68,9 +70,23 @@
 	let countryCode = $derived(s.countryCode ?? '');
 	let admin1Code = $derived(s.admin1Code ?? '');
 	let isDirty = $state(false);
+	let submitting = $state(false);
 </script>
 
-<form method="POST" action={`/trips/${tripId}/segments?/update`} class="trip-timeline-card grid gap-4 sm:grid-cols-2" oninput={() => (isDirty = true)}>
+<form
+	method="POST"
+	action={`/trips/${tripId}/segments?/update`}
+	class="trip-timeline-card grid gap-4 sm:grid-cols-2"
+	use:enhance={() => {
+		submitting = true;
+		return async ({ update }) => {
+			await update();
+			submitting = false;
+		};
+	}}
+	aria-busy={submitting}
+	oninput={() => (isDirty = true)}
+	>
 	<input type="hidden" name="segmentId" value={s.id} />
 	<TextField name="title" id={fid('title')} label={m.plan_title_label()} value={s.title} required {errors} />
 	<TextField name="localStart" id={fid('localStart')} label={hotel ? m.segment_edit_checkin_label() : flight ? m.segment_edit_departure_label() : pickupDropoff ? m.segment_edit_pickup_label() : m.segment_edit_starts_label()} type="datetime-local" value={toDatetimeLocal(s.startAt, s.startTz)} required {errors} />
@@ -85,21 +101,19 @@
 		<TimezoneSelect id={fid('endTz')} name="endTz" value={s.endTz ?? s.startTz} class="input {errors.endTz ? 'input-error' : ''}" />
 		{#if errors.endTz}<p class="field-error">{errors.endTz}</p>{/if}
 	</div>
-	<div class="field">
-		<label class="label" for={fid('countryCode')}>{m.plan_country_label()}</label>
-		<select
-			id={fid('countryCode')}
-			name="countryCode"
-			class="input {errors.countryCode ? 'input-error' : ''}"
-			bind:value={countryCode}
-		>
-			<option value="">{m.plan_country_placeholder()}</option>
-			{#each COUNTRIES as c (c.code)}
-				<option value={c.code}>{c.name}</option>
-			{/each}
-		</select>
-		{#if errors.countryCode}<p class="field-error">{errors.countryCode}</p>{/if}
-	</div>
+	<SelectField
+		name="countryCode"
+		id={fid('countryCode')}
+		label={m.plan_country_label()}
+		value={countryCode}
+		onchange={(event: Event & { currentTarget: HTMLSelectElement }) => (countryCode = event.currentTarget.value)}
+		{errors}
+	>
+		<option value="">{m.plan_country_placeholder()}</option>
+		{#each COUNTRIES as c (c.code)}
+			<option value={c.code}>{c.name}</option>
+		{/each}
+	</SelectField>
 	<Admin1Select
 		{countryCode}
 		name="admin1Code"
@@ -147,7 +161,7 @@
 	</SelectField>
 	<TextField name="paymentDueDate" id={fid('paymentDueDate')} label={m.segment_edit_payment_due_label()} type="date" value={s.paymentDueDate ?? ''} {errors} />
 	{#if s.id != null}
-		<details class="panel-subtle sm:col-span-2" open={documents.length > 0}>
+		<details class="subpanel sm:col-span-2" open={documents.length > 0}>
 			<summary class="cursor-pointer font-semibold">{m.segment_edit_attached_files_section()}</summary>
 			<div class="mt-3 space-y-3">
 				<p class="text-sm text-muted">{m.segment_edit_attached_files_hint()}</p>
@@ -183,21 +197,25 @@
 			</div>
 		</details>
 	{/if}
-	<details class="panel-subtle sm:col-span-2" open={Boolean(errors.detailsJson)}>
+	<details class="subpanel sm:col-span-2" open={Boolean(errors.detailsJson)}>
 		<summary class="cursor-pointer font-semibold">{m.segment_edit_more_details_section()}</summary>
-		<div class="field mt-3">
-			<label class="label" for={fid('detailsJson')}>{m.segment_edit_stored_data_label()}</label>
-			<p class="mb-2 text-sm text-muted">{m.segment_edit_stored_data_hint()}</p>
-			<textarea id={fid('detailsJson')} name="detailsJson" class="input h-20 font-mono text-xs {errors.detailsJson ? 'input-error' : ''}">{s.detailsJson ?? ''}</textarea>
-			{#if errors.detailsJson}<p class="field-error">{errors.detailsJson}</p>{/if}
-		</div>
+		<TextAreaField
+			name="detailsJson"
+			id={fid('detailsJson')}
+			label={m.segment_edit_stored_data_label()}
+			hint={m.segment_edit_stored_data_hint()}
+			value={s.detailsJson ?? ''}
+			rows={4}
+			class="mt-3"
+			{errors}
+		/>
 	</details>
 	{#if cards?.length}
 		<CardSelect {cards} name="cardId" value={s.cardId} {errors} class="sm:col-span-2" />
 	{/if}
 	<div class="flex justify-end gap-2 sm:col-span-2">
 		<CancelButton dirty={isDirty} onConfirm={onCancel}>{m.common_cancel()}</CancelButton>
-		<button class="btn btn-primary">{m.segment_new_save()}</button>
+		<button class="btn btn-primary" disabled={submitting} class:btn-loading={submitting} aria-busy={submitting}>{m.segment_new_save()}</button>
 	</div>
 </form>
 {#if s.id != null}

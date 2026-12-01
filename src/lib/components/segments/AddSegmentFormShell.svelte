@@ -1,5 +1,8 @@
 <script lang="ts">
 	import { setContext, type Snippet } from 'svelte';
+	import { enhance } from '$app/forms';
+	import { goto } from '$app/navigation';
+	import CancelButton from '$lib/components/CancelButton.svelte';
 	import CardSelect from '$lib/components/CardSelect.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 	import type { SegmentFormTrip } from '$lib/server/segmentNewPage';
@@ -47,12 +50,8 @@
 	};
 	setContext(SEGMENT_CITY_DEFAULTS_KEY, cityDefaults);
 
-	const pickerHref = $derived.by(() => {
-		const selectedDate = (trip as SegmentFormTrip).selectedDate;
-		return selectedDate
-			? `/trips/${trip.id}/segments/new?date=${encodeURIComponent(selectedDate)}`
-			: `/trips/${trip.id}/segments/new`;
-	});
+	let isDirty = $state(false);
+	let submitting = $state(false);
 </script>
 
 <header class="page-header">
@@ -64,12 +63,25 @@
 		<h1 class="page-title">{m.segment_new_title({ label: label.toLowerCase() })}</h1>
 		<p class="page-subtitle">{m.segment_new_subtitle()}</p>
 	</div>
-	<a href={pickerHref} class="btn btn-ghost">{m.segment_new_back()}</a>
 </header>
 
 <section class="card mt-6 p-5 sm:p-6">
-	<form method="POST" enctype="multipart/form-data" class="grid gap-4 sm:grid-cols-2">
-		{#if form?.error}<p class="notice notice-error sm:col-span-2">{form.error}</p>{/if}
+	<form
+		method="POST"
+		enctype="multipart/form-data"
+		class="grid gap-4 sm:grid-cols-2"
+		use:enhance={() => {
+			submitting = true;
+			return async ({ update }) => {
+				await update();
+				submitting = false;
+			};
+		}}
+		aria-busy={submitting}
+		oninput={() => (isDirty = true)}
+		onchange={() => (isDirty = true)}
+	>
+		{#if form?.error}<p class="notice notice-error sm:col-span-2" role="alert">{form.error}</p>{/if}
 
 		{@render children()}
 
@@ -79,7 +91,6 @@
 
 		<div class="field sm:col-span-2">
 			<label class="label" for="segment-documents">{m.segment_new_documents_label()}</label>
-			<p class="mb-2 text-sm text-muted">{m.segment_new_documents_hint()}</p>
 			<input
 				id="segment-documents"
 				name="documents"
@@ -88,13 +99,13 @@
 				accept="image/jpeg,image/png,image/webp,application/pdf,.gpx,application/gpx+xml"
 				class="input"
 			/>
+			<p class="field-help">{m.segment_new_documents_hint()}</p>
 		</div>
 
 		<div class="form-actions sm:col-span-2">
-			<a href={pickerHref} class="btn btn-ghost">{m.segment_new_back()}</a>
 			<div class="flex flex-wrap gap-2">
-				<a href={`/trips/${trip.id}`} class="btn btn-ghost">{m.common_cancel()}</a>
-				<button class="btn btn-primary">{m.segment_new_save()}</button>
+				<CancelButton dirty={isDirty} onConfirm={() => goto(`/trips/${trip.id}`)}>{m.common_cancel()}</CancelButton>
+				<button class="btn btn-primary" disabled={submitting} class:btn-loading={submitting} aria-busy={submitting}>{m.segment_new_save()}</button>
 			</div>
 		</div>
 	</form>

@@ -377,7 +377,7 @@ describe('CityAutocomplete', () => {
 		expect(listbox()).toBeNull();
 	});
 
-	it('listbox uses the theme line token', async () => {
+	it('listbox uses the panel and border tokens', async () => {
 		mountAutocomplete();
 		type('par');
 		await vi.advanceTimersByTimeAsync(150);
@@ -386,8 +386,9 @@ describe('CityAutocomplete', () => {
 		await flushLookup();
 		const box = listbox();
 		expect(box).not.toBeNull();
-		expect(box!.className).toContain('ring-[var(--theme-line)]');
-		expect(box!.className).not.toContain('ring-white');
+		expect(box!.className).toContain('border-line');
+		expect(box!.className).toContain('bg-[var(--theme-panel-solid)]');
+		expect(box!.className).toContain('top-full');
 	});
 
 	it('ignores Enter while an IME composition is in progress', async () => {

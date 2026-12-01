@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { html } from 'gridjs';
 	import { goto } from '$app/navigation';
+	import Icon from '$lib/components/Icon.svelte';
 	import { page } from '$app/state';
 	import GridTable, { type FetchOpts, type GridFilter } from '$lib/components/GridTable.svelte';
 	import { buildTableQuery } from '$lib/tableParams';
@@ -80,7 +81,7 @@
 			name: 'Action',
 			sort: false,
 			formatter: (_cell: unknown, row: Record<string, unknown>) =>
-				html(`<span class="font-mono text-xs" style="color: var(--theme-readable)">${escapeHtml(row.action)}</span>`)
+				html(`<span class="font-mono text-xs" style="color: var(--theme-ink)">${escapeHtml(row.action)}</span>`)
 		}
 	];
 
@@ -99,12 +100,9 @@
 		<h1 class="page-title">Audit Logs</h1>
 		<p class="page-subtitle">Security-relevant events across the instance.</p>
 	</div>
+	<a href={exportQuery()} class="btn btn-primary" data-sveltekit-reload><Icon name="export" class="h-4 w-4" />Export CSV</a>
 </header>
 
 <section class="card mt-6 p-5 sm:p-6">
-	<div class="mb-3 flex flex-wrap items-center justify-between gap-3">
-		<span></span>
-		<a href={exportQuery()} class="btn btn-primary" data-sveltekit-reload>Export CSV</a>
-	</div>
 	<GridTable bind:this={grid} {columns} {fetchData} {filters} {actions} emptyMessage="No audit events match." onaction={handleAction} onquerychange={handleQueryChange} />
 </section>

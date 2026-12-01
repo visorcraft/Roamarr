@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { goto } from '$app/navigation';
+	import Icon from '$lib/components/Icon.svelte';
 	import { useDateFormat } from '$lib/dateFormatContext.svelte';
 
 	let { data } = $props();
@@ -23,6 +23,7 @@
 
 <header class="page-header">
 	<div>
+		<a href="/audit-logs" class="back-link"><Icon name="back" class="h-4 w-4" />Back to audit log</a>
 		<h1 class="page-title">Audit log entry</h1>
 		<p class="page-subtitle">
 			{log.action} · {log.entityType}#{log.entityId} · {formatDateTime(log.createdAt)}
@@ -61,15 +62,9 @@
 			{#each metaEntries(log.meta) as { key, value } (key)}
 				<div class="settings-row">
 					<p class="label">{key}</p>
-					<pre class="meta-strong whitespace-pre-wrap">{formatValue(value)}</pre>
+					<pre class="md-code-block overflow-x-auto">{formatValue(value)}</pre>
 				</div>
 			{/each}
 		</div>
 	{/if}
-
-	<div class="mt-6 flex flex-wrap justify-end gap-2">
-		<button class="btn btn-ghost" type="button" onclick={() => goto('/audit-logs')}>
-			Back to audit log
-		</button>
-	</div>
 </section>

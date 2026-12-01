@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { enhance } from '$app/forms';
+	import Icon from '$lib/components/Icon.svelte';
 	import TextField from '$lib/components/TextField.svelte';
 	import SelectField from '$lib/components/SelectField.svelte';
 	import CancelButton from '$lib/components/CancelButton.svelte';
@@ -19,6 +20,7 @@
 
 <header class="page-header">
 	<div>
+		<a href="/fare-providers" class="back-link"><Icon name="back" class="h-4 w-4" />Back to fare providers</a>
 		<h1 class="page-title">Add fare provider account</h1>
 		<p class="page-subtitle">Connect a provider account to power fare watching.</p>
 	</div>
@@ -64,6 +66,8 @@
 		<TextField
 			name="apiKey"
 			label="API key"
+			type="password"
+			autocomplete="off"
 			value={(form?.values?.apiKey as string | undefined) ?? ''}
 			placeholder="API key"
 			class="sm:col-span-2"

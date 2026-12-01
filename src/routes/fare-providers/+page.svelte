@@ -29,7 +29,7 @@
 			sort: true,
 			formatter: (_cell: unknown, row: Record<string, unknown>) =>
 				html(
-					`<span style="color: var(--theme-readable)">${escapeHtml(providerLabel.get(String(row.providerKey)) || String(row.providerKey))}</span>`
+					`<span style="color: var(--theme-ink)">${escapeHtml(providerLabel.get(String(row.providerKey)) || String(row.providerKey))}</span>`
 				)
 		},
 		{
@@ -38,8 +38,8 @@
 			sort: true,
 			formatter: (_cell: unknown, row: Record<string, unknown>) =>
 				row.enabled
-					? html('<span style="color: var(--theme-readable)">Enabled</span>')
-					: html('<span style="color: var(--theme-readable-faint)">Disabled</span>')
+					? html('<span class="badge badge-compact badge-green">Enabled</span>')
+					: html('<span class="badge badge-compact badge-slate">Disabled</span>')
 		}
 	];
 
@@ -93,9 +93,9 @@
 	</div>
 </header>
 
-<section class="card mt-8 p-5 sm:p-6">
+<section class="card mt-6 p-5 sm:p-6">
 	{#if testResult}
-		<p class="notice {testResult.success ? 'notice-success' : 'notice-error'} mb-4 text-sm">
+		<p class="notice {testResult.success ? 'notice-success' : 'notice-error'} mb-4 text-sm" role="alert">
 			{testResult.message}
 		</p>
 	{/if}

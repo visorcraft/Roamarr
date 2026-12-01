@@ -33,8 +33,8 @@
 			sort: true,
 			formatter: (_cell: unknown, row: Record<string, unknown>) =>
 				row.role === 'admin'
-					? html('<span style="color: var(--theme-readable)">Admin</span>')
-					: html('<span style="color: var(--theme-readable-muted)">User</span>')
+					? html('<span class="badge badge-compact badge-brand">Admin</span>')
+					: html('<span class="badge badge-compact badge-slate">User</span>')
 		},
 		{
 			id: 'status',
@@ -43,17 +43,17 @@
 			formatter: (_cell: unknown, row: Record<string, unknown>) => {
 				const parts: string[] = [];
 				if (row.disabled) {
-					parts.push('<span style="color: var(--theme-danger, #b91c1c)">Disabled</span>');
+					parts.push('<span class="badge badge-compact badge-red">Disabled</span>');
 				} else {
-					parts.push('<span style="color: var(--theme-readable)">Active</span>');
+					parts.push('<span class="badge badge-compact badge-green">Active</span>');
 				}
 				if (row.mustResetPassword) {
-					parts.push('<span style="color: var(--theme-warn, #b45309)">Password reset required</span>');
+					parts.push('<span class="badge badge-compact badge-amber">Password reset required</span>');
 				}
 				if (row.twoFactorEnabled) {
-					parts.push('<span style="color: var(--theme-readable)">2FA enabled</span>');
+					parts.push('<span class="badge badge-compact badge-slate">2FA enabled</span>');
 				}
-				return html(parts.join(', '));
+				return html(`<span class="inline-flex flex-wrap items-center gap-1.5">${parts.join('')}</span>`);
 			}
 		},
 		{
@@ -108,25 +108,15 @@
 	</div>
 </header>
 
-<section class="card mt-8 p-5 sm:p-6">
+<section class="card mt-6 p-5 sm:p-6">
 	{#if form?.error}
-		<div class="notice notice-error mb-4">
+		<div class="notice notice-error mb-4" role="alert">
 			{form.error}
 		</div>
 	{/if}
 
-	{#if form?.success && form?.generatedPassword}
-		<div class="notice notice-success mb-4">
-			<p>Created account for <strong>{form.email}</strong>.</p>
-			<p class="mt-1">
-				Temporary password: <code class="code-chip">{form.generatedPassword}</code>
-			</p>
-			<p class="field-help mt-1">The user must change this password on first sign-in.</p>
-		</div>
-	{/if}
-
 	{#if deleteError}
-		<div class="notice notice-error mb-4">
+		<div class="notice notice-error mb-4" role="alert">
 			{deleteError}
 		</div>
 	{/if}

@@ -143,11 +143,11 @@
 			formatter: (_cell: unknown, row: Record<string, unknown>) => {
 				if (row.finishedAt) {
 					if (row.success) {
-						return html('<span class="whitespace-nowrap" style="color: var(--theme-success, #15803d)">OK</span>');
+						return html('<span class="badge badge-compact badge-green whitespace-nowrap">OK</span>');
 					}
-					return html('<span class="whitespace-nowrap" style="color: var(--theme-danger, #b91c1c)">Failed</span>');
+					return html('<span class="badge badge-compact badge-red whitespace-nowrap">Failed</span>');
 				}
-				return html('<span class="whitespace-nowrap" style="color: var(--theme-warn, #b45309)">Running</span>');
+				return html('<span class="badge badge-compact badge-amber whitespace-nowrap">Running</span>');
 			}
 		},
 		{
@@ -158,7 +158,7 @@
 				const message = row.errorMessage;
 				if (message) {
 					return html(
-						`<code class="code-chip px-2 py-1" style="color: var(--theme-danger-text)">${escapeHtml(String(message))}</code>`
+						`<code class="code-chip px-2 py-1" style="color: var(--theme-readable-danger)">${escapeHtml(String(message))}</code>`
 					);
 				}
 				return '';
@@ -179,8 +179,8 @@
 		<p class="page-subtitle">Recent scheduler ticks for reminders, fare checks and session cleanup.</p>
 	</div>
 	<form method="POST" action="?/runNow" use:enhance={enhanceRunNow}>
-		<button class="btn btn-primary" disabled={running} aria-busy={running}>
-			{running ? 'Running...' : 'Run scheduler now'}
+		<button class="btn btn-primary" disabled={running} aria-busy={running} class:btn-loading={running}>
+			Run scheduler now
 		</button>
 	</form>
 </header>
@@ -189,6 +189,6 @@
 	<p class="notice notice-error mt-4" role="alert">{form.error}</p>
 {/if}
 
-<section class="card mt-8 p-5 sm:p-6">
+<section class="card mt-6 p-5 sm:p-6">
 	<GridTable {columns} {fetchData} filters={dateFilters} emptyMessage="No scheduler runs recorded yet." />
 </section>

@@ -586,5 +586,5 @@ test('preview SSR renders selection and duplicate details with an empty confirm 
 	});
 	expect(body).toMatch(/<th>\s*<input\b[^>]*type="checkbox"[^>]*aria-label="Select all places"/);
 	expect(body).toMatch(/<span[^>]*>Within 50 m of an existing place<\/span>/);
-	expect(body).toMatch(/<input\b[^>]*type="hidden"[^>]*name="rows"[^>]*value=""/);
+	expect(body).toMatch(/<input\b[^>]*type="hidden"[^>]*name="rows"[^>]*value="\[\]"/);
 });

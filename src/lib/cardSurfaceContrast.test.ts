@@ -63,7 +63,7 @@ test('notifications page uses theme tokens', () => {
 });
 
 test('TripCard uses theme tokens', () => {
-	expect(tripCard.match(/text-\[var\(--theme-muted\)\]/g)?.length).toBe(3);
+	expect(tripCard.match(/text-\[var\(--theme-readable-muted\)\]/g)?.length).toBe(3);
 	expect(tripCard).not.toMatch(/text-slate-/);
 });
 
@@ -77,14 +77,14 @@ test('dashboard uses theme tokens', () => {
 });
 
 test('public share page uses theme tokens', () => {
-	expect(share).toContain('class="text-xs font-medium tracking-wide text-brand uppercase"');
+	expect(share).toContain('class="text-xs font-medium tracking-wide text-[var(--theme-brand-readable)] uppercase"');
 	expect(share).toContain(`<Icon name="location" class="h-4 w-4 shrink-0 text-muted" />`);
 	expect(share).toContain('<span class="font-mono text-xs text-muted">');
 	expect(share).not.toMatch(/text-(?:slate|indigo)-\d/);
 });
 
 test('trip edit page themes its status hint', () => {
-	expect(tripEdit).toContain('<p class="mt-1 text-sm text-muted">Dates in your timezone show this trip as');
+	expect(tripEdit).toMatch(/hint=\{[^}]*Dates in your timezone show this trip as/);
 	expect(tripEdit).not.toMatch(/text-slate-/);
 });
 

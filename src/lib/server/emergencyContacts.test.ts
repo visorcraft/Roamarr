@@ -689,7 +689,7 @@ test('trip people tab source has an owner-only emergency contacts share section'
 	const section = people.slice(0, people.indexOf("activeTab === 'notes'"));
 	const peopleTitle = section.indexOf('trip-modern-panel-title">People');
 	const peopleClose = section.indexOf('</section>', peopleTitle);
-	const emergency = section.indexOf('Emergency Contacts');
+	const emergency = section.indexOf('Emergency contacts');
 	expect(peopleClose).toBeGreaterThan(peopleTitle);
 	expect(emergency).toBeGreaterThan(peopleClose);
 	expect(section).toContain('{#if data.owner === true}');

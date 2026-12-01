@@ -183,7 +183,7 @@ test('EmailProcessingTabs renders its labels and landmark label from the catalog
 
 test('AdminEmailTabs renders its labels and landmark label from the catalog', () => {
 	const { body } = render(AdminEmailTabs, { props: { active: 'access' } });
-	expect(body).toContain('<nav class="tab-list visited-tab-list" aria-label="Email configuration">');
+	expect(body).toContain('<nav class="tab-list visited-tab-list mt-6" aria-label="Email configuration">');
 	const anchors = anchorTexts(body);
 	expect(anchors.map((a) => a.text)).toEqual(['User Access', 'Inbound Emails', 'AI Parsing', 'Outbound Emails']);
 	expect(anchors.map((a) => a.href)).toEqual([

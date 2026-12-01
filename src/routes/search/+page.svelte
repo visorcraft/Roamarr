@@ -35,6 +35,7 @@
 		data: { trips: SearchTrip[]; hits?: SearchHit[]; semantic?: boolean; q?: string };
 	} = $props();
 	const hitCount = $derived(data.hits?.length ?? 0);
+	const entityLabel = (type: string) => type.charAt(0).toUpperCase() + type.slice(1);
 	const tripCount = $derived(data.trips.length);
 	const hasResults = $derived(tripCount > 0 || hitCount > 0);
 </script>
@@ -65,12 +66,12 @@
 {#if data.hits && hitCount > 0}
 	<section class="mt-6">
 		<h2 class="section-title">Matching items</h2>
-		<ul class="card panel-list mt-3 overflow-hidden">
+		<ul class="card panel-list mt-3 p-3 sm:p-4">
 			{#each data.hits as h (`${h.entityType}-${h.entityId}`)}
 				<li>
 					<a href={h.href} class="row-link block px-4 py-3">
 						<div class="flex items-center gap-2">
-							<span class="badge badge-slate">{h.entityType}</span>
+							<span class="badge badge-slate">{entityLabel(h.entityType)}</span>
 							<span class="font-medium">{h.title}</span>
 						</div>
 						{#if h.body}
@@ -84,11 +85,14 @@
 {/if}
 
 {#if tripCount > 0}
-	<div class="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-		{#each data.trips as t (t.id)}
-			<TripCard trip={t} />
-		{/each}
-	</div>
+	<section class="mt-6">
+		<h2 class="section-title">Trips</h2>
+		<div class="mt-3 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+			{#each data.trips as t (t.id)}
+				<TripCard trip={t} />
+			{/each}
+		</div>
+	</section>
 {/if}
 
 {#if data.q && !hasResults}

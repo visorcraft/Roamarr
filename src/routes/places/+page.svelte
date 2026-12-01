@@ -406,7 +406,7 @@
 	</div>
 </header>
 
-<section class="card mt-6 p-4 sm:p-5">
+<section class="card mt-6 p-5 sm:p-6">
 	<form method="GET" action="/places" class="flex flex-wrap items-end gap-3">
 		<div class="field min-w-48 flex-1">
 			<label class="label" for="places-q">Search</label>
@@ -420,24 +420,24 @@
 				<option value="visited">Visited</option>
 			</select>
 		</div>
-		<label class="flex items-center gap-2 pb-2 text-sm">
-			<input type="checkbox" name="favorite" value="1" checked={data.filters.favorite} />
+		<label class="checkbox-label pb-2">
+			<input type="checkbox" name="favorite" value="1" class="checkbox" checked={data.filters.favorite} />
 			Favorites only
 		</label>
 		{#if data.filters.categoryId != null}
 			<input type="hidden" name="category" value={data.filters.categoryId} />
 		{/if}
-		<button type="submit" class="btn btn-secondary btn-sm"><Icon name="search" class="h-4 w-4" />Filter</button>
+		<button type="submit" class="btn btn-secondary"><Icon name="search" class="h-4 w-4" />Filter</button>
 	</form>
 	<div class="mt-3 flex flex-wrap gap-2">
 		<a
 			href={filterHref({ category: '' })}
-			class="badge badge-compact {data.filters.categoryId == null ? 'badge-green' : 'badge-slate'}"
+			class="badge badge-compact {data.filters.categoryId == null ? 'badge-brand' : 'badge-slate'}"
 		>All categories</a>
 		{#each data.categories as c (c.id)}
 			<a
 				href={filterHref({ category: String(c.id) })}
-				class="badge badge-compact {data.filters.categoryId === c.id ? 'badge-green' : 'badge-slate'}"
+				class="badge badge-compact {data.filters.categoryId === c.id ? 'badge-brand' : 'badge-slate'}"
 			>
 				<span class="inline-block h-2 w-2 rounded-full" style:background-color={c.color}></span>
 				{c.name}
@@ -458,20 +458,20 @@
 	</section>
 {/if}
 
-<section class="card mt-6 p-4 sm:p-5">
-	{#if form?.error && !isSavePlaceAction(form)}
-		<div class="notice notice-error mb-4">{form.error}</div>
-	{/if}
-	{#if data.places.length === 0}
-		<EmptyState
-			message={emptyMessage}
-			actionHref={hasActiveFilters ? '/places' : undefined}
-			actionLabel={hasActiveFilters ? 'Clear filters' : 'Add place'}
-			onAction={hasActiveFilters ? undefined : openCreate}
-		>
-			{#snippet icon()}<Icon name="location" class="h-6 w-6" />{/snippet}
-		</EmptyState>
-	{:else}
+{#if form?.error && !isSavePlaceAction(form)}
+	<div class="notice notice-error mt-6" role="alert">{form.error}</div>
+{/if}
+{#if data.places.length === 0}
+	<EmptyState
+		message={emptyMessage}
+		actionHref={hasActiveFilters ? '/places' : undefined}
+		actionLabel={hasActiveFilters ? 'Clear filters' : 'Add place'}
+		onAction={hasActiveFilters ? undefined : openCreate}
+	>
+		{#snippet icon()}<Icon name="location" class="h-6 w-6" />{/snippet}
+	</EmptyState>
+{:else}
+	<section class="card mt-6 p-5 sm:p-6">
 		<ul class="divide-y divide-(--theme-line)">
 			{#each data.places as place (place.id)}
 				{@const category = place.categoryId != null ? categoryById.get(place.categoryId) : undefined}
@@ -500,7 +500,7 @@
 								</span>
 							{/if}
 							<span class="badge badge-compact {place.status === 'visited' ? 'badge-green' : 'badge-slate'}">
-								{place.status}
+								{place.status === 'visited' ? 'Visited' : 'Planned'}
 							</span>
 							{#if category}<span class="badge badge-compact badge-slate">{category.name}</span>{/if}
 							{#if place.durationMin != null}
@@ -510,8 +510,8 @@
 								<span class="badge badge-compact badge-slate">{place.priceCents === 0 ? 'Free' : (place.priceCents / 100).toFixed(2)}</span>
 							{/if}
 						</div>
-						{#if place.address}<p class="truncate text-sm opacity-75">{place.address}</p>{/if}
-						{#if place.description}<MarkdownText text={place.description} class="mt-1 text-sm opacity-75" />{/if}
+						{#if place.address}<p class="truncate muted">{place.address}</p>{/if}
+						{#if place.description}<MarkdownText text={place.description} class="mt-1 muted" />{/if}
 					</div>
 					<div class="flex items-center gap-2">
 						{#if place.lat != null && place.lng != null}
@@ -562,13 +562,13 @@
 								<input type="hidden" name="id" value={place.id} />
 								<input type="hidden" name="returnTo" value={currentReturnTo} />
 								<ConfirmButton
-									class="btn btn-ghost btn-sm"
+									class="btn btn-ghost btn-sm btn-ghost-danger"
 									title="Remove GPX track"
 									aria-label={`Remove GPX track for ${place.name}`}
 									message={`Remove the GPX track from ${place.name}?`}
 									confirmLabel="Remove"
 								>
-									<Icon name="close" class="h-4 w-4" />
+									<Icon name="close" class="h-3.5 w-3.5" /><span class="text-xs font-semibold">GPX</span>
 								</ConfirmButton>
 							</form>
 						{:else}
@@ -591,14 +591,14 @@
 						<form method="POST" action="?/toggleFavorite" use:enhance={enhancePreserve}>
 							<input type="hidden" name="id" value={place.id} />
 							<input type="hidden" name="returnTo" value={currentReturnTo} />
-							<button type="submit" class="btn btn-ghost btn-sm" aria-label={`Favorite ${place.name}`} aria-pressed={place.favorite} title={place.favorite ? 'Remove from favorites' : 'Add to favorites'}>
-								<Icon name="star" class="h-4 w-4" />
+							<button type="submit" class="btn btn-ghost btn-sm {place.favorite ? 'text-[var(--theme-readable-warning)]' : ''}" aria-label={`Favorite ${place.name}`} aria-pressed={place.favorite} title={place.favorite ? 'Remove from favorites' : 'Add to favorites'}>
+								<Icon name="star" class={`h-4 w-4 ${place.favorite ? 'fill-current' : ''}`} />
 							</button>
 						</form>
 						<form method="POST" action="?/toggleVisited" use:enhance={enhancePreserve}>
 							<input type="hidden" name="id" value={place.id} />
 							<input type="hidden" name="returnTo" value={currentReturnTo} />
-							<button type="submit" class="btn btn-ghost btn-sm" aria-label={`Visited ${place.name}`} aria-pressed={place.status === 'visited'} title={place.status === 'visited' ? 'Mark as planned' : 'Mark as visited'}>
+							<button type="submit" class="btn btn-ghost btn-sm {place.status === 'visited' ? 'text-[var(--theme-readable-success)]' : ''}" aria-label={`Visited ${place.name}`} aria-pressed={place.status === 'visited'} title={place.status === 'visited' ? 'Mark as planned' : 'Mark as visited'}>
 								<Icon name="check" class="h-4 w-4" />
 							</button>
 						</form>
@@ -609,7 +609,7 @@
 							<input type="hidden" name="id" value={place.id} />
 							<input type="hidden" name="returnTo" value={currentReturnTo} />
 							<ConfirmButton
-								class="btn btn-ghost btn-sm"
+								class="icon-button icon-button-danger"
 								title="Delete place"
 								aria-label={`Delete ${place.name}`}
 								message={`Delete ${place.name}? This cannot be undone.`}
@@ -640,16 +640,16 @@
 								<div class="mb-3 space-y-2">
 									{#each groupLinksByDomain(data.linksByPlace[place.id]) as [domain, links] (domain)}
 										<div>
-											<p class="text-xs font-semibold uppercase tracking-wide opacity-60">{domain}</p>
+											<p class="text-xs font-semibold uppercase tracking-wide muted">{domain}</p>
 											<ul class="mt-1 space-y-1">
 												{#each links as link (link.id)}
 													<li class="flex flex-wrap items-center gap-2 text-sm">
 														<a href={link.url} target="_blank" rel="noopener noreferrer" class="link">{link.label}</a>
-														{#if link.notes}<span class="opacity-60">— {link.notes}</span>{/if}
+														{#if link.notes}<span class="muted">— {link.notes}</span>{/if}
 														<span class="flex items-center gap-1">
 															<button
 																type="button"
-																class="btn btn-ghost btn-sm"
+																class="icon-button icon-button-sm"
 																title="Edit link"
 																aria-label={`Edit link ${link.label ?? ''}`}
 																onclick={() => startEditLink(place.id, link)}
@@ -661,7 +661,7 @@
 																<input type="hidden" name="linkId" value={link.id} />
 																<input type="hidden" name="returnTo" value={currentReturnTo} />
 																<ConfirmButton
-																	class="btn btn-ghost btn-sm"
+																	class="btn btn-ghost btn-sm btn-ghost-danger"
 																	title="Delete link"
 																	aria-label={`Delete link ${link.label ?? ''}`}
 																	message={`Delete link ${link.label}?`}
@@ -678,7 +678,7 @@
 									{/each}
 								</div>
 							{:else}
-								<p class="mb-3 text-sm opacity-60">No links yet.</p>
+								<p class="mb-3 text-sm muted">No links yet.</p>
 							{/if}
 							{#key editing?.linkId}
 								<form method="POST" action="?/saveLink" class="flex flex-wrap items-end gap-2" use:enhance={enhanceSaveLink}>
@@ -721,9 +721,9 @@
 										/>
 									</div>
 									{#if editing}
-										<button type="button" class="btn btn-ghost btn-sm" onclick={() => (editingLink = null)}>Cancel</button>
+										<button type="button" class="btn btn-ghost" onclick={() => (editingLink = null)}>Cancel</button>
 									{/if}
-									<button type="submit" class="btn btn-secondary btn-sm">
+									<button type="submit" class="btn btn-secondary">
 										<Icon name="plus" class="h-4 w-4" />{editing ? 'Save link' : 'Add link'}
 									</button>
 								</form>
@@ -733,11 +733,11 @@
 				</li>
 			{/each}
 		</ul>
-	{/if}
-</section>
+	</section>
+{/if}
 
-<section class="card mt-6 p-4 sm:p-5">
-	<h2 class="mb-3 text-base font-semibold">Categories</h2>
+<section class="card mt-6 p-5 sm:p-6">
+	<h2 class="section-title mb-3">Categories</h2>
 	<ul class="mb-4 flex flex-wrap gap-2">
 		{#each data.categories as c (c.id)}
 			<li>
@@ -765,8 +765,8 @@
 							aria-label={`Category color for ${c.name}`}
 							bind:value={editingCategory.color}
 						/>
-						<button type="submit" class="btn btn-secondary btn-sm">Save</button>
 						<button type="button" class="btn btn-ghost btn-sm" onclick={() => (editingCategory = null)}>Cancel</button>
+						<button type="submit" class="btn btn-secondary btn-sm">Save</button>
 					</form>
 				{:else}
 					<span class="badge badge-compact badge-slate flex items-center gap-1.5">
@@ -774,7 +774,7 @@
 						{c.name}
 						<button
 							type="button"
-							class="btn btn-ghost btn-sm"
+							class="icon-button icon-button-sm"
 							title="Edit category"
 							aria-label={`Edit category ${c.name}`}
 							onclick={() => (editingCategory = { id: c.id, name: c.name, color: c.color })}
@@ -785,7 +785,7 @@
 							<input type="hidden" name="id" value={c.id} />
 							<input type="hidden" name="returnTo" value={currentReturnTo} />
 							<ConfirmButton
-								class="btn btn-ghost btn-sm"
+								class="icon-button icon-button-sm icon-button-danger"
 								title="Delete category"
 								aria-label={`Delete category ${c.name}`}
 								message={`Delete category ${c.name}? Places in it are kept but unlinked.`}
@@ -809,13 +809,13 @@
 			<label class="label" for="category-color">Color</label>
 			<input id="category-color" name="color" type="color" class="input h-9 w-16 p-1" value="#2f9e44" />
 		</div>
-		<button type="submit" class="btn btn-secondary btn-sm"><Icon name="plus" class="h-4 w-4" />Add category</button>
+		<button type="submit" class="btn btn-secondary"><Icon name="plus" class="h-4 w-4" />Add category</button>
 	</form>
 </section>
 
 <Modal bind:open={dialogOpen} title={formState.id ? 'Edit place' : 'Add place'}>
 	{#key formState.id}
-		<form method="POST" action="?/savePlace" class="grid gap-4 sm:grid-cols-2" use:enhance={enhanceSavePlace}>
+		<form id="place-form" method="POST" action="?/savePlace" class="grid gap-4 sm:grid-cols-2" use:enhance={enhanceSavePlace}>
 			<input type="hidden" name="returnTo" value={currentReturnTo} />
 			{#if formState.id}<input type="hidden" name="id" value={formState.id} />{/if}
 			{#if savePlaceError}
@@ -838,12 +838,12 @@
 							}
 						}}
 					/>
-					<button type="button" class="btn btn-secondary btn-sm" onclick={runSearch} disabled={searching}>
+					<button type="button" class="btn btn-secondary" onclick={runSearch} disabled={searching}>
 						{searching ? 'Searching…' : 'Search'}
 					</button>
 				</div>
 				{#if searchError}<p class="field-error">{searchError}</p>{/if}
-			{#if searchWarning}<p class="field-help">{searchWarning}</p>{/if}
+					{#if searchWarning}<p class="field-help">{searchWarning}</p>{/if}
 				{#if searchResults.length > 0}
 					<ul class="mt-2 max-h-40 overflow-y-auto rounded-md border border-(--theme-line)">
 						{#each searchResults as r, i (`${r.displayName}:${r.lat}:${r.lng}:${i}`)}
@@ -854,7 +854,7 @@
 									onclick={() => applyResult(r)}
 								>
 									<span class="font-medium">{r.name}</span>
-									<span class="block truncate opacity-75">{r.displayName}</span>
+									<span class="block truncate muted">{r.displayName}</span>
 								</button>
 							</li>
 						{/each}
@@ -891,21 +891,25 @@
 			<TextField name="address" label="Address" placeholder="Street, area, or landmark" value={formState.address} maxlength="300" errors={fieldErrors} class="sm:col-span-2" />
 
 			{#if formState.id != null && formState.hasLinkedCity}
-				<label class="flex items-center gap-2 text-sm sm:col-span-2">
-					<input type="checkbox" name="clearCity" value="1" bind:checked={formState.clearCity} />
+				<label class="checkbox-label sm:col-span-2">
+					<input type="checkbox" name="clearCity" value="1" class="checkbox" bind:checked={formState.clearCity} />
 					Clear linked city
 				</label>
 			{/if}
 
-			<div class="field">
-				<label class="label" for="place-country">Country (for city lookup)</label>
-				<select id="place-country" name="countryCode" class="input" bind:value={formState.countryCode} disabled={formState.clearCity}>
-					<option value="">None</option>
-					{#each COUNTRIES as c (c.code)}
-						<option value={c.code}>{c.name}</option>
-					{/each}
-				</select>
-			</div>
+			<SelectField
+				name="countryCode"
+				label="Country (for city lookup)"
+				value={formState.countryCode}
+				onchange={(event: Event & { currentTarget: HTMLSelectElement }) => (formState.countryCode = event.currentTarget.value)}
+				disabled={formState.clearCity}
+				errors={fieldErrors}
+			>
+				<option value="">None</option>
+				{#each COUNTRIES as c (c.code)}
+					<option value={c.code}>{c.name}</option>
+				{/each}
+			</SelectField>
 
 			<CityAutocomplete
 				countryCode={formState.countryCode || undefined}
@@ -927,15 +931,15 @@
 
 			<TextAreaField name="description" label="Notes" rows={3} placeholder="Opening hours, tips, booking links…" hint="Markdown supported" value={formState.description} errors={fieldErrors} class="sm:col-span-2" />
 
-			<label class="flex items-center gap-2 text-sm sm:col-span-2">
-				<input type="checkbox" name="favorite" checked={formState.favorite} />
+			<label class="checkbox-label sm:col-span-2">
+				<input type="checkbox" name="favorite" class="checkbox" checked={formState.favorite} />
 				Favorite
 			</label>
 
-			<div class="flex justify-end gap-2 sm:col-span-2">
-				<button type="button" class="btn btn-ghost" onclick={() => (dialogOpen = false)}>Cancel</button>
-				<button type="submit" class="btn btn-primary">{formState.id ? 'Save changes' : 'Add place'}</button>
-			</div>
 		</form>
 	{/key}
+	{#snippet actions()}
+		<button type="button" class="btn btn-ghost" onclick={() => (dialogOpen = false)}>Cancel</button>
+		<button type="submit" form="place-form" class="btn btn-primary">{formState.id ? 'Save changes' : 'Add place'}</button>
+	{/snippet}
 </Modal>

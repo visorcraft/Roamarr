@@ -1,8 +1,11 @@
 <script lang="ts">
+	import { enhance } from '$app/forms';
 	import Icon from '$lib/components/Icon.svelte';
 	import type { PageData, ActionData } from './$types';
 
 	let { data, form }: { data: PageData; form?: ActionData } = $props();
+	let previewSubmitting = $state(false);
+	let confirmSubmitting = $state(false);
 
 	type PreviewRow = {
 		index: number;
@@ -21,7 +24,6 @@
 	const preview = $derived((form?.preview ?? null) as PreviewRow[] | null);
 	let skipDuplicates = $state(true);
 	let included = $state<Set<number>>(new Set());
-	let rowsInput = $state<HTMLInputElement>();
 	const allIncluded = $derived(!!preview?.length && included.size === preview.length);
 
 	$effect(() => {
@@ -44,8 +46,8 @@
 		// The effect above re-derives `included` from the new flag.
 	}
 
-	function rowsJson(): string {
-		return JSON.stringify(
+	const rowsValue = $derived(
+		JSON.stringify(
 			(preview ?? []).filter((r) => included.has(r.index)).map((r) => ({
 				name: r.name,
 				lat: r.lat,
@@ -55,28 +57,37 @@
 				sourceUrl: r.sourceUrl ?? null,
 				categoryGuess: r.categoryGuess ?? null
 			}))
-		);
-	}
-
-	function submitRows() {
-		if (rowsInput) rowsInput.value = rowsJson();
-	}
+		)
+	);
 
 	const duplicateCount = $derived(preview ? preview.filter((r) => r.duplicate).length : 0);
 </script>
 
 <header class="page-header">
 	<div>
+		<a href="/places" class="back-link"><Icon name="back" class="h-4 w-4" />Back to places</a>
 		<h1 class="page-title">Import places</h1>
 		<p class="page-subtitle">
 			Import saved places from Google Takeout (CSV), KML/KMZ, GeoJSON, or pasted Google Maps links.
 		</p>
 	</div>
-	<a href="/places" class="btn btn-ghost">Back</a>
 </header>
 
 <section class="card mt-6 p-5 sm:p-6">
-	<form method="POST" action="?/preview" enctype="multipart/form-data" class="grid gap-4">
+	<form
+		method="POST"
+		action="?/preview"
+		enctype="multipart/form-data"
+		class="grid gap-4"
+		aria-busy={previewSubmitting}
+		use:enhance={() => {
+			previewSubmitting = true;
+			return async ({ update }) => {
+				await update();
+				previewSubmitting = false;
+			};
+		}}
+	>
 		<div class="field">
 			<label class="label" for="file">File</label>
 			<input
@@ -86,7 +97,7 @@
 				accept=".csv,.kml,.kmz,.geojson,.json,.txt"
 				class="input"
 			/>
-			<p class="mt-1 text-sm opacity-60">
+			<p class="field-help mt-1">
 				Google Takeout “Saved” CSV, KML/KMZ, or a GeoJSON FeatureCollection. Up to 20 MB and
 				10,000 rows.
 			</p>
@@ -96,13 +107,13 @@
 			<textarea
 				id="urlList"
 				name="urlList"
-				class="input"
+				class="textarea"
 				rows="4"
 				placeholder="https://www.google.com/maps/place/… (one per line)"
 			></textarea>
 		</div>
 		<div class="flex flex-wrap gap-2">
-			<button type="submit" class="btn btn-primary">
+			<button type="submit" class="btn btn-primary" disabled={previewSubmitting} class:btn-loading={previewSubmitting}>
 				<Icon name="import" class="h-4 w-4" />Preview import
 			</button>
 		</div>
@@ -115,16 +126,16 @@
 
 {#if preview}
 	<section class="card mt-6 p-5 sm:p-6">
-		<h2 class="text-base font-semibold">
+		<h2 class="section-title">
 			Preview — {preview.length} row{preview.length === 1 ? '' : 's'} from {form?.sourceName}
 		</h2>
-		<p class="mt-1 text-sm opacity-75">
+		<p class="mt-1 muted">
 			{duplicateCount} possible duplicate{duplicateCount === 1 ? '' : 's'} detected
 			(exact name or within 50 m of an existing place).
 		</p>
 
 		{#if form?.parseWarnings?.length}
-			<div class="notice notice-info mt-3">
+			<div class="notice notice-warning mt-3">
 				<p class="font-semibold">{form.parseWarnings.length} parse warning(s):</p>
 				<ul class="mt-1 list-inside list-disc text-sm">
 					{#each form.parseWarnings.slice(0, 20) as w}
@@ -144,6 +155,7 @@
 						<th>
 							<input
 								type="checkbox"
+								class="checkbox"
 								aria-label="Select all places"
 								checked={allIncluded}
 								indeterminate={included.size > 0 && !allIncluded}
@@ -165,6 +177,7 @@
 							<td>
 								<input
 									type="checkbox"
+									class="checkbox"
 									checked={included.has(row.index)}
 									onchange={() => toggleRow(row.index)}
 									aria-label={`Include ${row.name}`}
@@ -172,7 +185,7 @@
 							</td>
 							<td>
 								<span class="font-medium">{row.name}</span>
-								{#if row.address}<span class="block text-sm opacity-75">{row.address}</span>{/if}
+								{#if row.address}<span class="block muted">{row.address}</span>{/if}
 								{#if row.sourceUrl}
 									<a href={row.sourceUrl} target="_blank" rel="noopener noreferrer" class="link text-sm">Source link</a>
 								{/if}
@@ -181,16 +194,16 @@
 								{#if row.lat != null && row.lng != null}
 									{row.lat.toFixed(5)}, {row.lng.toFixed(5)}
 								{:else}
-									<span class="opacity-60">—</span>
+									<span class="muted">—</span>
 								{/if}
 							</td>
 							<td class="text-sm">
 								{#if row.duplicate}
 									<span class="badge badge-compact badge-amber">Duplicate</span>
-									{#if row.duplicateReason}<span class="block opacity-75">{row.duplicateReason}</span>{/if}
+									{#if row.duplicateReason}<span class="block muted">{row.duplicateReason}</span>{/if}
 								{/if}
 								{#each row.warnings as w}
-									<span class="block opacity-75">{w}</span>
+									<span class="block muted">{w}</span>
 								{/each}
 							</td>
 						</tr>
@@ -199,8 +212,20 @@
 			</table>
 		</div>
 
-		<form method="POST" action="?/confirm" onsubmit={submitRows} class="mt-4 flex flex-wrap items-end gap-3">
-			<input type="hidden" name="rows" bind:this={rowsInput} value="" />
+		<form
+			method="POST"
+			action="?/confirm"
+			class="mt-4 flex flex-wrap items-end gap-3"
+			aria-busy={confirmSubmitting}
+			use:enhance={() => {
+				confirmSubmitting = true;
+				return async ({ update }) => {
+					await update();
+					confirmSubmitting = false;
+				};
+			}}
+		>
+			<input type="hidden" name="rows" value={rowsValue} />
 			<input type="hidden" name="skipDuplicates" value={skipDuplicates ? 'true' : 'false'} />
 			<div class="field">
 				<label class="label" for="categoryId">Assign category</label>
@@ -211,25 +236,28 @@
 					{/each}
 				</select>
 			</div>
-			<label class="flex items-center gap-2 pb-2 text-sm">
+			<label class="checkbox-label pb-2">
 				<input
 					type="checkbox"
+					class="checkbox"
 					checked={skipDuplicates}
 					onchange={toggleSkipDuplicates}
 				/>
 				Skip duplicates
 			</label>
-			<button type="submit" class="btn btn-primary" disabled={included.size === 0}>
-				Import {included.size} place{included.size === 1 ? '' : 's'}
-			</button>
-			<a href="/places/import" class="btn btn-ghost">Start over</a>
+			<div class="ml-auto flex flex-wrap items-center gap-2">
+				<a href="/places/import" class="btn btn-ghost">Start over</a>
+				<button type="submit" class="btn btn-primary" disabled={included.size === 0 || confirmSubmitting} class:btn-loading={confirmSubmitting}>
+					Import {included.size} place{included.size === 1 ? '' : 's'}
+				</button>
+			</div>
 		</form>
 	</section>
 {/if}
 
 {#if form?.imported}
 	<section class="card mt-6 p-5 sm:p-6">
-		<div class="notice {form.imported.errors.length ? 'notice-info' : 'notice-success'}">
+		<div class="notice {form.imported.errors.length ? 'notice-warning' : 'notice-success'}">
 			<p>
 				Imported {form.imported.created} place{form.imported.created === 1 ? '' : 's'}
 				{#if form.imported.skippedDuplicates > 0}

@@ -74,7 +74,7 @@
 		{@render children()}
 
 		{#if cards?.length}
-			<CardSelect {cards} name="cardId" errors={form?.errors} />
+			<CardSelect {cards} name="cardId" errors={form?.errors} class="sm:col-span-2" />
 		{/if}
 
 		<div class="field sm:col-span-2">

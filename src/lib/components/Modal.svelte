@@ -100,10 +100,7 @@
 		flex-direction: column;
 		max-height: calc(100dvh - 2rem);
 		overflow: hidden;
-		border-radius: 0.75rem;
-		box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.35);
-		background: var(--theme-surface, #fff);
-		color: var(--theme-ink, inherit);
+		border-radius: 0.5rem;
 	}
 	.modal-head {
 		display: flex;

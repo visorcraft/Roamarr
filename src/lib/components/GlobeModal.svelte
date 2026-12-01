@@ -133,10 +133,10 @@
 		if (e.target === dialogEl) requestClose();
 	}}
 >
-	<div class="card globe-modal">
+	<div class="modal-panel globe-modal">
 		<div class="globe-modal-head">
 			<h2 class="section-title" id={titleId}>{cityName}</h2>
-			<button class="btn btn-secondary" type="button" onclick={requestClose} aria-label="Close globe"><Icon name="close" class="h-4 w-4" /></button>
+			<button type="button" class="icon-button -mr-1 h-8 w-8 shrink-0" onclick={requestClose} aria-label="Close"><Icon name="close" class="h-4 w-4" /></button>
 		</div>
 		<div class="globe-modal-stage" bind:this={container}>
 			{#if loading}
@@ -170,6 +170,7 @@
 	}
 	.globe-dialog::backdrop {
 		background: rgba(0, 0, 0, 0.7);
+		backdrop-filter: blur(2px);
 	}
 	.globe-modal {
 		width: 100%;
@@ -183,7 +184,7 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: 1rem;
-		padding: 0.6rem 0.9rem;
+		padding: 1rem 1.25rem;
 		border-bottom: 1px solid var(--theme-line);
 	}
 	.globe-modal-stage {
@@ -218,8 +219,9 @@
 		background: var(--theme-surface);
 	}
 	.globe-modal-readout {
-		padding: 0.5rem 0.9rem;
+		padding: 1rem 1.25rem;
 		font-size: 0.85rem;
 		border-top: 1px solid var(--theme-line);
+		color: var(--theme-readable-muted);
 	}
 </style>

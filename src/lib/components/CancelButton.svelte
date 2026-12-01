@@ -46,7 +46,7 @@
 </button>
 
 <Modal {open} {title} onclose={() => (open = false)}>
-	<p style="color: var(--theme-readable-muted);">{message}</p>
+	<p class="text-sm text-readable">{message}</p>
 	{#snippet actions()}
 		<button type="button" class="btn btn-ghost" onclick={() => (open = false)}>{cancelLabel}</button>
 		<button type="button" class="btn btn-danger" onclick={confirm}>{confirmLabel}</button>

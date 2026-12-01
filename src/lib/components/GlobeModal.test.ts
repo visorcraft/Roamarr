@@ -106,7 +106,7 @@ describe('GlobeModal mounting', () => {
 			expect(createMock).toHaveBeenCalledOnce();
 			expect(dialog.querySelector('.globe-modal-loading')).not.toBeNull();
 
-			if (method === 'button') dialog.querySelector<HTMLButtonElement>('[aria-label="Close globe"]')!.click();
+			if (method === 'button') dialog.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click();
 			if (method === 'backdrop') dialog.click();
 			if (method === 'bound prop') setOpen(false);
 			flushSync();

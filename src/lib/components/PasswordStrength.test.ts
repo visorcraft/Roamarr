@@ -44,7 +44,8 @@ const source = readFileSync(new URL('./PasswordStrength.svelte', import.meta.url
 test('PasswordStrength source stays theme-aware and accessible', () => {
 	expect(source).not.toMatch(/\b(?:text|bg)-(?:white|slate-\d{2,3}|indigo-\d{2,3})\b/);
 	expect(source).not.toMatch(/\btext-(?:red|yellow|emerald|amber)-300\b/);
-	expect(source).toContain('bg-[var(--theme-line)]');
+	expect(source).toContain('bg-[var(--theme-control)]');
+	expect(source).toContain('ring-[var(--theme-line)]');
 	expect(source).toContain('role="meter"');
 	expect(source).toContain('aria-valuenow={s}');
 	expect(source).toContain('text-[var(--theme-readable-success)]');

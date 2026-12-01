@@ -56,12 +56,12 @@ export function formatWaypointElevation(ele: unknown): string | null {
 export function createGpxPopupContent(title: string, subtitle?: string | null): HTMLDivElement {
 	const wrapper = document.createElement('div');
 	const titleEl = document.createElement('div');
-	titleEl.className = 'font-semibold text-slate-900';
+	titleEl.className = 'font-semibold text-[var(--theme-strong)]';
 	titleEl.textContent = title;
 	wrapper.append(titleEl);
 	if (typeof subtitle === 'string' && subtitle.length > 0) {
 		const subtitleEl = document.createElement('div');
-		subtitleEl.className = 'text-xs text-slate-600';
+		subtitleEl.className = 'text-xs muted';
 		subtitleEl.textContent = subtitle;
 		wrapper.append(subtitleEl);
 	}

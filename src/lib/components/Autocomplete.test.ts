@@ -189,8 +189,8 @@ describe('Autocomplete', () => {
 		mountAutocomplete({ errors: { city: 'Pick a city from the list.' } });
 		const input = getInput();
 		expect(input.getAttribute('aria-invalid')).toBe('true');
-		expect(input.getAttribute('aria-describedby')).toBe('city-error');
-		expect(document.getElementById('city-error')?.textContent).toContain('Pick a city from the list.');
+		expect(input.getAttribute('aria-describedby')).toBe('city-city-error');
+		expect(document.getElementById('city-city-error')?.textContent).toContain('Pick a city from the list.');
 	});
 
 	it('omits invalid/describedby without an error', () => {
@@ -205,7 +205,7 @@ describe('Autocomplete', () => {
 		const input = getInput();
 		expect(input.getAttribute('aria-invalid')).toBeNull();
 		expect(input.getAttribute('aria-describedby')).toBeNull();
-		expect(document.getElementById('city-error')).toBeNull();
+		expect(document.getElementById('city-city-error')).toBeNull();
 	});
 
 	function keydown(key: string) {
@@ -345,7 +345,7 @@ describe('Autocomplete', () => {
 		await flushLookup();
 		const box = listbox();
 		expect(box).not.toBeNull();
-		expect(box!.className).toContain('ring-[var(--theme-line)]');
+		expect(box!.className).toContain('border-line');
 		expect(box!.className).not.toContain('ring-white');
 	});
 
@@ -389,7 +389,7 @@ describe('Autocomplete', () => {
 
 		const message = document.querySelector('p[aria-hidden="true"]');
 		expect(message).not.toBeNull();
-		expect(message!.className).toContain('ring-[var(--theme-line)]');
+		expect(message!.className).toContain('border-line');
 		expect(message!.className).not.toContain('ring-white');
 	});
 
@@ -598,7 +598,7 @@ describe('Autocomplete', () => {
 		expect(button).not.toBeNull();
 		expect(button!.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
 		expect(button!.textContent?.trim()).toBe('');
-		expect(button!.getAttribute('tabindex')).toBe('-1');
+		expect(button!.getAttribute('tabindex')).toBeNull();
 		expect(button!.getAttribute('type')).toBe('button');
 	});
 

@@ -178,17 +178,20 @@
 				if (onSelectPlace && Number.isInteger(placeId) && placeId > 0) {
 					const wrapper = document.createElement('div');
 					const title = document.createElement('div');
-					title.className = 'font-semibold text-slate-900';
+					title.className = 'font-semibold text-[var(--theme-strong)]';
 					title.textContent = name;
 					const button = document.createElement('button');
 					button.type = 'button';
-					button.className = 'mt-1 cursor-pointer text-blue-800 underline focus-visible:outline-blue-800';
+					button.className = 'mt-1 cursor-pointer link underline';
 					button.textContent = 'Show in list';
 					button.addEventListener('click', () => onSelectPlace?.(placeId));
 					wrapper.append(title, button);
 					popup.setDOMContent(wrapper);
 				} else {
-					popup.setText(name);
+					const wrapper = document.createElement('div');
+					wrapper.className = 'font-semibold text-[var(--theme-strong)]';
+					wrapper.textContent = name;
+					popup.setDOMContent(wrapper);
 				}
 				activePopup = popup.addTo(instance);
 			});
@@ -368,29 +371,8 @@
 	<div bind:this={container} class="h-[320px] w-full sm:h-[420px]" aria-label="Map of saved places"></div>
 	{#if tracks.length > 0}
 		<label class="map-track-toggle">
-			<input type="checkbox" bind:checked={showTracks} />
+			<input type="checkbox" class="checkbox" bind:checked={showTracks} />
 			GPX tracks
 		</label>
 	{/if}
 </div>
-
-<style>
-	.map-track-toggle {
-		position: absolute;
-		top: 0.5rem;
-		left: 0.5rem;
-		display: flex;
-		align-items: center;
-		gap: 0.35rem;
-		border-radius: 0.375rem;
-		background: rgba(0, 0, 0, 0.6);
-		color: #fff;
-		padding: 0.25rem 0.5rem;
-		font-size: 0.75rem;
-		line-height: 1;
-		cursor: pointer;
-	}
-	.map-track-toggle:hover {
-		background: rgba(0, 0, 0, 0.8);
-	}
-</style>

@@ -15,7 +15,7 @@ import TripMap from './TripMap.svelte';
 // @ts-ignore — internal Svelte client runtime
 vi.mock('svelte', async () => await import('../../../node_modules/svelte/src/index-client.js'));
 
-const { created, removed, markers, popups, MapMock, MarkerMock, PopupMock } = vi.hoisted(() => {
+const { created, removed, markers, popups, MapMock, MarkerMock, PopupMock, NavigationControlMock } = vi.hoisted(() => {
 	const created: MapMock[] = [];
 	const removed: MapMock[] = [];
 	const markers: MarkerMock[] = [];
@@ -48,7 +48,14 @@ const { created, removed, markers, popups, MapMock, MarkerMock, PopupMock } = vi
 		getCanvas() {
 			return this.canvas;
 		}
+		addControl = vi.fn();
 		queryRenderedFeatures = vi.fn(() => [] as unknown[]);
+	}
+	class NavigationControlMock {
+		options: unknown;
+		constructor(options: unknown) {
+			this.options = options;
+		}
 	}
 	class MarkerMock {
 		setLngLat = vi.fn(() => this);
@@ -86,7 +93,7 @@ const { created, removed, markers, popups, MapMock, MarkerMock, PopupMock } = vi
 			return this;
 		}
 	}
-	return { created, removed, markers, popups, MapMock, MarkerMock, PopupMock };
+	return { created, removed, markers, popups, MapMock, MarkerMock, PopupMock, NavigationControlMock };
 });
 
 // The component gates mount work on `$app/env` browser. Vitest loads
@@ -97,6 +104,7 @@ vi.mock('maplibre-gl', () => ({
 	Map: MapMock,
 	Marker: MarkerMock,
 	Popup: PopupMock,
+	NavigationControl: NavigationControlMock,
 	LngLatBounds: class {},
 	setWorkerUrl: vi.fn()
 }));
@@ -245,14 +253,14 @@ describe('TripMap controls', () => {
 
 	it('puts the GPX toggle above the full-map button and enables hero pointer events', () => {
 		const component = readFileSync('src/lib/components/TripMap.svelte', 'utf8');
-		const toggle = component.match(/\.map-track-toggle\s*\{([^}]+)\}/)?.[1];
+		const css = readFileSync('src/app.css', 'utf8');
+		const toggle = css.match(/\.map-track-toggle\s*\{([^}]+)\}/)?.[1];
 		const globe = component.match(/\.globe-open\s*\{([^}]+)\}/)?.[1];
 		expect(toggle).toMatch(/z-index:\s*2;/);
 		expect(toggle).toMatch(/pointer-events:\s*auto;/);
 		expect(globe).toMatch(/z-index:\s*1;/);
 		expect(globe).toMatch(/inset:\s*0;/);
 
-		const css = readFileSync('src/app.css', 'utf8');
 		expect(css).toMatch(/\.trip-hero-map-layer\s+:where\(button,\s*\.map-track-toggle\)\s*\{\s*pointer-events:\s*auto;/);
 	});
 });

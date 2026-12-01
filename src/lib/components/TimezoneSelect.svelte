@@ -6,10 +6,22 @@
 		name: string;
 		value?: string;
 		required?: boolean;
+		disabled?: boolean;
 		class?: string;
+		[key: string]: unknown;
 	}
 
-	let { id, name, value = $bindable('UTC'), required = false, class: className = '' }: Props = $props();
+	let {
+		id,
+		name,
+		value = $bindable('UTC'),
+		required = false,
+		disabled = false,
+		class: className = '',
+		...rest
+	}: Props = $props();
+
+	const selectClass = $derived(`input ${className}`.trim());
 
 	function supportedZones() {
 		try {
@@ -33,7 +45,7 @@
 	}
 </script>
 
-<select {id} {name} {required} class={className} {value} onchange={onChange}>
+<select {...rest} {id} {name} {required} {disabled} class={selectClass} {value} onchange={onChange}>
 	{#each zones as zone (zone)}
 		<option value={zone}>{zone}</option>
 	{/each}

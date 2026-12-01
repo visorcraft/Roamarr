@@ -36,7 +36,7 @@ describe('ConfirmModal', () => {
 		expect(document.body.textContent).toContain('Are you sure?');
 	});
 
-	it('renders nothing when open=false', () => {
+	it('keeps the dialog mounted but closed when open=false', () => {
 		mountModal({
 			open: false,
 			title: 'Delete?',
@@ -44,10 +44,9 @@ describe('ConfirmModal', () => {
 			onconfirm: vi.fn(),
 			oncancel: vi.fn()
 		});
-		expect(document.body.textContent).not.toContain('Delete?');
-		expect(document.body.textContent).not.toContain('Are you sure?');
-		expect(document.body.textContent).not.toContain('Confirm');
-		expect(document.body.textContent).not.toContain('Cancel');
+		const dialog = document.querySelector('dialog');
+		expect(dialog).not.toBeNull();
+		expect(dialog!.open).toBe(false);
 	});
 
 	it('renders the confirm and cancel button labels', () => {

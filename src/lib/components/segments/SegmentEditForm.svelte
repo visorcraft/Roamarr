@@ -193,7 +193,7 @@
 		</div>
 	</details>
 	{#if cards?.length}
-		<CardSelect {cards} name="cardId" value={s.cardId} {errors} />
+		<CardSelect {cards} name="cardId" value={s.cardId} {errors} class="sm:col-span-2" />
 	{/if}
 	<div class="flex justify-end gap-2 sm:col-span-2">
 		<CancelButton dirty={isDirty} onConfirm={onCancel}>{m.common_cancel()}</CancelButton>

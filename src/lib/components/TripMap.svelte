@@ -74,6 +74,9 @@
 			instance.remove();
 			return;
 		}
+		if (!fill) {
+			instance.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+		}
 		marker = new maplibregl.Marker().setLngLat([lng, lat]).addTo(instance);
 		map = instance;
 
@@ -200,7 +203,7 @@
 	></div>
 	{#if tracks.length > 0}
 		<label class="map-track-toggle">
-			<input type="checkbox" bind:checked={showTracks} />
+			<input type="checkbox" class="checkbox" bind:checked={showTracks} />
 			GPX tracks
 		</label>
 	{/if}
@@ -217,26 +220,6 @@
 </div>
 
 <style>
-	.map-track-toggle {
-		position: absolute;
-		z-index: 2;
-		pointer-events: auto;
-		top: 0.5rem;
-		left: 0.5rem;
-		display: flex;
-		align-items: center;
-		gap: 0.35rem;
-		border-radius: 0.375rem;
-		background: rgba(0, 0, 0, 0.6);
-		color: #fff;
-		padding: 0.25rem 0.5rem;
-		font-size: 0.75rem;
-		line-height: 1;
-		cursor: pointer;
-	}
-	.map-track-toggle:hover {
-		background: rgba(0, 0, 0, 0.8);
-	}
 	.globe-open {
 		position: absolute;
 		z-index: 1;
@@ -269,5 +252,10 @@
 	}
 	.globe-open:hover .globe-open-chip {
 		background: rgba(0, 0, 0, 0.8);
+	}
+	.globe-open:focus-visible .globe-open-chip {
+		box-shadow:
+			0 0 0 2px var(--theme-canvas),
+			0 0 0 4px var(--theme-brand);
 	}
 </style>

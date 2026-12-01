@@ -1,22 +1,52 @@
 <script lang="ts">
+	import { resolveFieldAria } from '$lib/fieldAria';
+
 	let {
 		cards,
 		name,
 		value,
 		label = 'Linked card',
-		errors
+		errors = {},
+		errorKey = [name] as string | string[],
+		hint = '',
+		disabled = false,
+		required = false,
+		id = name,
+		class: wrapClass = '',
+		...rest
 	}: {
 		cards: { id: number; nickname: string; network: string; last4: string | null }[];
 		name: string;
 		value?: number | null;
 		label?: string;
 		errors?: Record<string, string>;
+		errorKey?: string | string[];
+		hint?: string;
+		disabled?: boolean;
+		required?: boolean;
+		id?: string;
+		class?: string;
+		[key: string]: unknown;
 	} = $props();
+
+	const aria = $derived(
+		resolveFieldAria({ id, errors, errorKey, hint, describedBy: rest['aria-describedby'] })
+	);
+	const controlClass = $derived(`input ${aria.invalid ? 'input-error' : ''}`.trim());
 </script>
 
-<div class="field sm:col-span-2">
-	<label class="label" for={name}>{label}</label>
-	<select {name} id={name} class="input {errors?.[name] ? 'input-error' : ''}">
+<div class="field {wrapClass}">
+	<label class="label" for={id}>{label}</label>
+	<select
+		{...rest}
+		{id}
+		{name}
+		class={controlClass}
+		{disabled}
+		{required}
+		aria-invalid={aria.invalid ? 'true' : undefined}
+		aria-describedby={aria.describedBy}
+	>
 		<option value="" selected={!value}>No card</option>
 		{#each cards as c (c.id)}
 			<option value={c.id} selected={value === c.id}>
@@ -27,5 +57,8 @@
 			</option>
 		{/each}
 	</select>
-	{#if errors?.[name]}<p class="field-error">{errors[name]}</p>{/if}
+	{#if hint}<p class="field-help" id={aria.hintId}>{hint}</p>{/if}
+	{#each aria.errorPairs as p (p.id)}
+		<p class="field-error" id={p.id}>{p.msg}</p>
+	{/each}
 </div>

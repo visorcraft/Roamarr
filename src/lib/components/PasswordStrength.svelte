@@ -23,6 +23,7 @@
 	const colors = ['bg-red-500', 'bg-orange-500', 'bg-yellow-500', 'bg-emerald-500', 'bg-green-500'];
 
 	const s = $derived(score(password));
+	const filled = $derived(password.length > 0 ? Math.max(1, s) : 0);
 	const tone = $derived(
 		s >= 3
 			? 'text-[var(--theme-readable-success)]'
@@ -41,11 +42,11 @@
 			aria-valuemax="4"
 			aria-valuenow={s}
 			aria-valuetext={labels[s]()}
-			class="flex h-1.5 overflow-hidden rounded-full bg-[var(--theme-line)]"
+			class="flex h-1.5 overflow-hidden rounded-full bg-[var(--theme-control)] ring-1 ring-inset ring-[var(--theme-line)]"
 		>
 			{#each Array(4) as _, i}
 				<div class="flex-1 border-r border-surface last:border-r-0">
-					<div class="h-full w-full {i < s ? colors[s] : 'bg-transparent'}"></div>
+					<div class="h-full w-full {i < filled ? colors[s] : 'bg-transparent'}"></div>
 				</div>
 			{/each}
 		</div>

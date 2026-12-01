@@ -126,10 +126,10 @@ describe('createGpxPopupContent', () => {
 
 		const title = el.children[0] as HTMLElement;
 		const subtitle = el.children[1] as HTMLElement;
-		expect(title.className).toBe('font-semibold text-slate-900');
+		expect(title.className).toBe('font-semibold text-[var(--theme-strong)]');
 		expect(title.childElementCount).toBe(0);
 		expect(title.textContent).toBe('<img src=x onerror=alert(1)>');
-		expect(subtitle.className).toBe('text-xs text-slate-600');
+		expect(subtitle.className).toBe('text-xs muted');
 		expect(subtitle.childElementCount).toBe(0);
 		expect(subtitle.textContent).toBe('<script>alert(1)</script>');
 	});

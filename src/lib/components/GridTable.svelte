@@ -494,10 +494,19 @@
 			return action?.confirmLabel ?? action?.label ?? m.common_confirm();
 		})()
 	);
+
+	const pendingConfirmVariant = $derived(
+		(() => {
+			const pa = getPendingAction();
+			if (!pa) return 'danger' as const;
+			const action = actions.find((a) => a.id === pa.action);
+			return action?.variant === 'primary' ? ('primary' as const) : ('danger' as const);
+		})()
+	);
 </script>
 
 <div class="space-y-4">
-	<div class="grid-table-toolbar flex flex-wrap items-center justify-start gap-3">
+	<div class="grid-table-toolbar flex flex-wrap items-end justify-start gap-3">
 		<label class="gridjs-search grid-table-search">
 			<span class="label">{m.grid_table_search()}</span>
 			<input
@@ -505,7 +514,7 @@
 				value={searchInput}
 				placeholder={m.grid_table_search()}
 				aria-label={m.grid_table_search_label()}
-				class="gridjs-search-input"
+				class="input gridjs-search-input"
 				oninput={handleSearchInput}
 			/>
 		</label>
@@ -517,7 +526,7 @@
 					value={filterValues[filter.id] ?? ''}
 					placeholder={filter.placeholder ?? ''}
 					aria-label={filter.label}
-					class="gridjs-search-input grid-table-filter-input"
+					class="gridjs-search-input grid-table-filter-input{filter.type === 'date' ? ' input' : ''}"
 					oninput={(e) => handleFilterInput(e, filter)}
 					onchange={(e) => handleFilterInput(e, filter)}
 				/>
@@ -537,6 +546,7 @@
 	title={pendingConfirmTitle}
 	message={pendingConfirmMessage}
 	confirmLabel={pendingConfirmLabel}
+	variant={pendingConfirmVariant}
 	onconfirm={confirmAction}
 	oncancel={() => (pendingAction = null)}
 />

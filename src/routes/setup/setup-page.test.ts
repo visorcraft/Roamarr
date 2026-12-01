@@ -54,7 +54,7 @@ test('passing checks use the success token, failing checks the danger token', ()
 test('setupCheck error renders as the themed, wrappable notice and is escaped', () => {
 	const { body } = renderPage(errorData);
 	expect(body).toContain(
-		'<div class="notice notice-error mt-3 font-mono whitespace-pre-wrap [overflow-wrap:anywhere]">'
+		'<div class="notice notice-error mt-3 font-mono whitespace-pre-wrap [overflow-wrap:anywhere]" role="alert">'
 	);
 	expect(body).toContain('&lt;data>/roamarr-db: EACCES');
 	expect(body).not.toContain('<data>');

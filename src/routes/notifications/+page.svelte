@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { enhance } from '$app/forms';
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 	import { useDateFormat } from '$lib/dateFormatContext.svelte';
@@ -7,6 +8,10 @@
 
 	const { formatDate, formatDateTime } = useDateFormat();
 	const unread = $derived(data.notifications.filter((n) => !n.readAt).length);
+
+	let markAllSubmitting = $state(false);
+	let markReadSubmittingId = $state<number | null>(null);
+	let markUnreadSubmittingId = $state<number | null>(null);
 </script>
 
 <header class="page-header">
@@ -21,8 +26,8 @@
 		</p>
 	</div>
 	{#if unread > 0}
-		<form method="POST" action="?/markAllRead">
-			<button class="btn btn-primary">Mark all read</button>
+		<form method="POST" action="?/markAllRead" use:enhance={() => { markAllSubmitting = true; return async ({ update }) => { await update(); markAllSubmitting = false; }; }} aria-busy={markAllSubmitting}>
+			<button class="btn btn-primary" disabled={markAllSubmitting} class:btn-loading={markAllSubmitting}>Mark all read</button>
 		</form>
 	{/if}
 </header>
@@ -50,14 +55,14 @@
 					{#if n.createdAt}<p class="mt-1 font-mono text-xs text-[var(--theme-muted)]">{formatDateTime(n.createdAt)}</p>{/if}
 				</div>
 				{#if n.readAt}
-					<form method="POST" action="?/markUnread" class="shrink-0">
+					<form method="POST" action="?/markUnread" class="shrink-0" use:enhance={() => { markUnreadSubmittingId = n.id; return async ({ update }) => { await update(); markUnreadSubmittingId = null; }; }} aria-busy={markUnreadSubmittingId === n.id}>
 						<input type="hidden" name="id" value={n.id} />
-						<button class="btn btn-primary">Mark unread</button>
+						<button class="btn btn-ghost btn-sm" disabled={markUnreadSubmittingId === n.id} class:btn-loading={markUnreadSubmittingId === n.id}>Mark unread</button>
 					</form>
 				{:else}
-					<form method="POST" action="?/markRead" class="shrink-0">
+					<form method="POST" action="?/markRead" class="shrink-0" use:enhance={() => { markReadSubmittingId = n.id; return async ({ update }) => { await update(); markReadSubmittingId = null; }; }} aria-busy={markReadSubmittingId === n.id}>
 						<input type="hidden" name="id" value={n.id} />
-						<button class="btn btn-primary">Mark read</button>
+						<button class="btn btn-secondary btn-sm" disabled={markReadSubmittingId === n.id} class:btn-loading={markReadSubmittingId === n.id}>Mark read</button>
 					</form>
 				{/if}
 			</li>

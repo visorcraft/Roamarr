@@ -50,7 +50,7 @@
 	<h1 class="auth-title">{m.login_title()}</h1>
 	<p class="page-subtitle">{m.login_subtitle()}</p>
 
-	{#if form?.error}<p class="notice notice-error mt-4">{form.error}</p>{/if}
+	{#if form?.error}<p class="notice notice-error mt-4" role="alert">{form.error}</p>{/if}
 
 	<form method="POST" class="mt-6 grid gap-4" use:enhance={() => { submitting = true; return async ({ update }) => { await update(); submitting = false; }; }} aria-busy={submitting}>
 		<TextField name="email" label={m.login_email_label()} type="email" autocomplete="email" placeholder="you@example.com" required disabled={submitting} />
@@ -61,19 +61,19 @@
 		</div>
 	</form>
 
-	{#if passkeyError}<p class="notice notice-error mt-3">{passkeyError}</p>{/if}
+	{#if passkeyError}<p class="notice notice-error mt-3" role="alert">{passkeyError}</p>{/if}
 
 	{#if data.passkeyAvailable}
 		<div class="mt-4 border-t border-line pt-4">
-			<button class="btn btn-primary w-full" onclick={signInWithPasskey} disabled={passkeyBusy}>
-				{passkeyBusy ? m.login_passkey_waiting() : m.login_passkey_button()}
+			<button class="btn btn-secondary w-full" onclick={signInWithPasskey} disabled={passkeyBusy} class:btn-loading={passkeyBusy}>
+				{m.login_passkey_button()}
 			</button>
 		</div>
 	{/if}
 
 	{#if data.oidc?.enabled}
 		<div class="mt-4 {data.passkeyAvailable ? '' : 'border-t border-line pt-4'}">
-			<a href={ssoHref} class="btn btn-primary w-full text-center">{m.login_sso_button({ provider: data.oidc.displayName })}</a>
+			<a href={ssoHref} class="btn btn-secondary w-full text-center">{m.login_sso_button({ provider: data.oidc.displayName })}</a>
 		</div>
 	{/if}
 

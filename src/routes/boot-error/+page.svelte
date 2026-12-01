@@ -4,25 +4,21 @@
 	let { data } = $props();
 </script>
 
-<header class="page-header">
-	<div>
-		<h1 class="page-title">{appInfo.name} cannot start</h1>
-		<p class="page-subtitle">This instance is configured but failed to boot.</p>
-	</div>
-</header>
+<div class="card w-full max-w-xl p-7 sm:p-8">
+	<h1 class="auth-title">{appInfo.name} cannot start</h1>
+	<p class="page-subtitle">This instance is configured but failed to boot.</p>
 
-<section class="card mt-6 p-5 sm:p-6">
-	<p class="text-sm">
+	<p class="mt-6 text-sm">
 		Setup for this {appInfo.name} instance has already been completed, so the
 		first-run setup wizard is intentionally disabled. The server encountered a
 		problem during boot and cannot serve requests right now.
 	</p>
 
-	<div class="mt-4 notice notice-error">
+	<div class="mt-4 notice notice-error" role="alert">
 		{#if data.missingSecret}
 			<strong>ROAMARR_SECRET is missing or invalid.</strong>
 			The encryption secret required to read the existing database is not
-			available. Restore the original <code class="code-chip">ROAMARR_SECRET</code>
+			available. Restore the original <code class="md-code-inline">ROAMARR_SECRET</code>
 			environment variable to decrypt your data.
 		{:else if data.bootError}
 			<strong>Boot error:</strong>
@@ -39,4 +35,4 @@
 		<li>If the secret was lost: the data is unrecoverable. A fresh database + new secret + re-running setup is the only path.</li>
 		<li>Database file permissions and disk space on the host.</li>
 	</ul>
-</section>
+</div>

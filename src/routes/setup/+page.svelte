@@ -31,21 +31,21 @@
 	<p class="page-subtitle">Create your admin account to get started.</p>
 
 	{#if data.missingSecret}
-		<div class="notice notice-error mt-6">
+		<div class="notice notice-error mt-6" role="alert">
 			<p class="font-semibold">ROAMARR_SECRET is required before setup.</p>
 			<p class="mt-2">
 				Roamarr encrypts sensitive data at rest with this key. Generate one with:
 			</p>
-			<pre class="mt-2 overflow-x-auto rounded bg-black/10 p-3 font-mono text-sm text-ink">openssl rand -base64 32</pre>
+			<pre class="md-code-block mt-2 font-mono">openssl rand -base64 32</pre>
 			<p class="mt-2">
-				Then set it as the environment variable (or paste it into <code>.env</code>) and restart
+				Then set it as the environment variable (or paste it into <code class="md-code-inline">.env</code>) and restart
 				the app:
 			</p>
-			<pre class="mt-2 overflow-x-auto rounded bg-black/10 p-3 font-mono text-sm text-ink">ROAMARR_SECRET=&lt;output-from-openssl&gt;</pre>
-			<p class="mt-2">Optional MongrelDB authentication must be configured before first creation by setting both <code>DATABASE_USER</code> and <code>DATABASE_PASS</code>.</p>
+			<pre class="md-code-block mt-2 font-mono">ROAMARR_SECRET=&lt;output-from-openssl&gt;</pre>
+			<p class="mt-2">Optional MongrelDB authentication must be configured before first creation by setting both <code class="md-code-inline">DATABASE_USER</code> and <code class="md-code-inline">DATABASE_PASS</code>.</p>
 		</div>
 	{:else}
-		{#if form?.error}<p class="notice notice-error mt-4">{form.error}</p>{/if}
+		{#if form?.error}<p class="notice notice-error mt-4" role="alert">{form.error}</p>{/if}
 
 		{#if step === 1}
 			<div class="mt-6 grid gap-4">
@@ -58,31 +58,31 @@
 					<TimezoneSelect id="timezone" name="timezone" bind:value={timezone} class="input" />
 				</div>
 
-				<div class="rounded border p-4 mt-2">
-					<h2 class="font-semibold mb-2">System check</h2>
+				<div class="subpanel mt-2 p-4">
+					<h2 class="subsection-title mb-2">System check</h2>
 					<ul class="space-y-2">
 						<li class="flex items-center gap-2 {statusClass(data.setupCheck?.secretPresent)}">
-							<Icon name={data.setupCheck?.secretPresent ? 'check' : 'empty'} class="w-5 h-5" />
+							<Icon name={data.setupCheck?.secretPresent ? 'check' : 'close'} class="w-5 h-5" />
 							<span>ROAMARR_SECRET {data.setupCheck?.secretPresent ? 'is set' : 'is missing'}</span>
 						</li>
 						<li class="flex items-center gap-2 {statusClass(data.setupCheck?.encrypted)}">
-							<Icon name={data.setupCheck?.encrypted ? 'check' : 'empty'} class="w-5 h-5" />
+							<Icon name={data.setupCheck?.encrypted ? 'check' : 'close'} class="w-5 h-5" />
 							<span>Database encryption {data.setupCheck?.encrypted ? 'verified' : 'not verified'}</span>
 						</li>
 						<li class="flex items-center gap-2 {statusClass(data.setupCheck?.writable)}">
-							<Icon name={data.setupCheck?.writable ? 'check' : 'empty'} class="w-5 h-5" />
+							<Icon name={data.setupCheck?.writable ? 'check' : 'close'} class="w-5 h-5" />
 							<span>Database {data.setupCheck?.writable ? 'writable' : 'not writable'}</span>
 						</li>
 					</ul>
 					{#if data.setupCheck?.error || data.bootError}
-						<div class="notice notice-error mt-3 font-mono whitespace-pre-wrap [overflow-wrap:anywhere]">
+						<div class="notice notice-error mt-3 font-mono whitespace-pre-wrap [overflow-wrap:anywhere]" role="alert">
 							{data.setupCheck?.error ?? data.bootError}
 						</div>
 					{/if}
 				</div>
 
 				<div class="flex gap-3">
-					<button type="button" class="btn btn-danger flex-1" onclick={() => location.reload()}>Re-check</button>
+					<button type="button" class="btn btn-secondary flex-1" onclick={() => location.reload()}>Re-check</button>
 					<button type="button" class="btn btn-primary flex-1" disabled={!canContinue} onclick={() => step = 2}>Continue</button>
 				</div>
 			</div>
@@ -106,9 +106,9 @@
 				</div>
 				<div class="field">
 					<label class="label" for="confirmPassword">Confirm password</label>
-					<input id="confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" bind:value={confirmPassword} class="input" required disabled={submitting} />
+					<input id="confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" bind:value={confirmPassword} class="input {!passwordsMatch ? 'input-error' : ''}" required disabled={submitting} aria-invalid={!passwordsMatch ? 'true' : undefined} />
 					{#if !passwordsMatch}
-						<p class="field-error text-sm mt-1">Passwords do not match.</p>
+						<p class="field-error text-sm mt-1" role="alert">Passwords do not match.</p>
 					{/if}
 				</div>
 

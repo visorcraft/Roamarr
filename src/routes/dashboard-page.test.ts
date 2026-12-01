@@ -54,7 +54,7 @@ test('dashboard stat values use readable theme tokens', () => {
 	expect(blocks[0]).toContain('text-[var(--theme-brand)]');
 	expect(blocks[1]).toContain('text-[var(--theme-readable-warning)]');
 	expect(blocks[2]).toContain('text-[var(--theme-readable-success)]');
-	expect(blocks[3]).toContain('text-fuchsia-500');
+	expect(blocks[3]).toContain('text-[var(--theme-brand-2)]');
 });
 
 test('dashboard renders no fixed pastel accent classes', () => {

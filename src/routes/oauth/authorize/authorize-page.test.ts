@@ -20,7 +20,9 @@ test('renders every requested scope with theme-driven text', () => {
 	});
 	expect(body).toContain('<p class="text-sm font-medium text-[var(--theme-ink)]">This will allow the application to:</p>');
 	expect(body).toContain('<li class="flex items-start gap-2 text-sm text-[var(--theme-readable-muted)]">');
-	expect(body).toContain('<span class="mt-0.5 text-[var(--theme-readable-muted)]" aria-hidden="true">');
+	expect(body).toContain('<svg');
+	expect(body).toContain('aria-hidden="true"');
+	expect(body).toContain('h-4 w-4');
 	for (const scope of scopes) {
 		expect(body).toContain(SCOPE_DESCRIPTIONS[scope as keyof typeof SCOPE_DESCRIPTIONS]);
 	}

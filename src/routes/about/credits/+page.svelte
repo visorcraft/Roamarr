@@ -1,4 +1,6 @@
 <script lang="ts">
+	import Icon from '$lib/components/Icon.svelte';
+
 	let { data } = $props();
 
 	let filterText = $state('');
@@ -14,11 +16,13 @@
 	});
 </script>
 
+<a class="back-link" href="/about"><Icon name="back" class="h-4 w-4" />Back to about</a>
+
 <header class="page-header">
 	<div>
 		<h1 class="page-title">Credits</h1>
 		<p class="page-subtitle">
-			{data.counts.packages} npm packages - {data.counts.runtimeComponents} runtime components
+			{data.counts.packages} npm packages · {data.counts.runtimeComponents} runtime components
 		</p>
 	</div>
 	<a class="btn btn-secondary" href="/about/licenses">Licenses</a>
@@ -36,7 +40,7 @@
 		<a class="btn btn-ghost" href="/about/licenses?tab=runtime">Runtime licenses</a>
 	</div>
 
-	<div class="mt-5 divide-y" style="border-color: var(--theme-line);">
+	<div class="panel-list mt-5">
 		{#each data.runtimeComponents as component (component.name)}
 			<div class="grid gap-3 py-4 lg:grid-cols-[minmax(12rem,1.2fr)_minmax(10rem,1fr)_auto] lg:items-center">
 				<div>
@@ -55,7 +59,7 @@
 <section class="mt-6">
 	<div class="mb-3 flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
 		<div>
-			<p class="label">NPM packages</p>
+			<h2 class="section-title">NPM packages</h2>
 			<p class="field-help">
 				Generated from package-lock.json. Filter by package name, version, scope, or license.
 			</p>
@@ -65,6 +69,7 @@
 				class="input w-full lg:w-96"
 				type="search"
 				placeholder="Filter by package name or license..."
+				aria-label="Filter NPM packages"
 				bind:value={filterText}
 			/>
 			<span class="code-chip whitespace-nowrap">{filteredPackages.length} / {data.packages.length}</span>

@@ -10,9 +10,11 @@
 	] as const;
 </script>
 
-<header>
-	<h1 class="page-title">About {data.app.name}</h1>
-	<p class="page-subtitle">Application details and instance metadata.</p>
+<header class="page-header">
+	<div>
+		<h1 class="page-title">About {data.app.name}</h1>
+		<p class="page-subtitle">Application details and instance metadata.</p>
+	</div>
 </header>
 
 <section class="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -36,11 +38,11 @@
 	{/if}
 </section>
 
-<div class="tab-list visited-tab-list mt-6">
+<nav class="tab-list mt-6" aria-label="About sections">
 	{#each tabs as t (t.id)}
-		<a href="/about?tab={t.id}" class="tab-link {data.tab === t.id ? 'tab-link-active' : ''}">{t.label}</a>
+		<a href="/about?tab={t.id}" aria-current={data.tab === t.id ? 'page' : undefined} class="tab-link {data.tab === t.id ? 'tab-link-active' : ''}">{t.label}</a>
 	{/each}
-</div>
+</nav>
 
 {#if data.tab === 'application'}
 	<section class="card mt-6 p-5 sm:p-6">
@@ -75,7 +77,7 @@
 					<p class="label">Runtime environment</p>
 					<p class="field-help">Node environment reported by the running process.</p>
 				</div>
-				<span class="code-chip">{data.environment}</span>
+				<div><span class="code-chip">{data.environment}</span></div>
 			</div>
 		</div>
 	</section>
@@ -112,7 +114,7 @@
 						<p class="label">Database path</p>
 						<p class="field-help">MongrelDB Kit data path used by the server.</p>
 					</div>
-					<span class="code-chip">{data.databasePath}</span>
+					<div><span class="code-chip">{data.databasePath}</span></div>
 				</div>
 				{#if data.mongrel}
 					<div class="settings-row">
@@ -130,7 +132,7 @@
 							<p class="label">MongrelDB Kit</p>
 							<p class="field-help">Installed schema/query-builder package version.</p>
 						</div>
-						<span class="code-chip">{data.mongrel.kitPackageVersion ?? 'unknown'}</span>
+						<div><span class="code-chip">{data.mongrel.kitPackageVersion ?? 'unknown'}</span></div>
 					</div>
 					<div class="settings-row">
 						<div>

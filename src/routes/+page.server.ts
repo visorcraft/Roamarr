@@ -56,7 +56,7 @@ type AgendaSortItem =
 			isShared: boolean;
 	  };
 
-function buildAgenda(userId: number, timezone: string): AgendaItem[] {
+function buildAgenda(userId: number, timezone: string, timeFormat: '12h' | '24h'): AgendaItem[] {
 	const today = DateTime.now().setZone(timezone).toISODate()!;
 	const viewable = listViewableTrips(userId);
 	const tripNameById = new Map(viewable.map((t) => [t.id, t.name]));
@@ -122,7 +122,7 @@ function buildAgenda(userId: number, timezone: string): AgendaItem[] {
 		const { sortAt, ...rest } = item;
 		return {
 			...rest,
-			time: formatTime(sortAt, timezone)
+			time: formatTime(sortAt, timezone, timeFormat === '12h' ? 'h:mm a' : 'HH:mm')
 		};
 	});
 }
@@ -210,6 +210,8 @@ export const load: PageServerLoad = ({ locals }) => {
 		activity.splice(4);
 	}
 
+	const todayIso = DateTime.now().setZone(u.timezone).toISODate()!;
+
 	return {
 		upcoming: upcoming.slice(0, 4).map((t) => ({
 			...t,
@@ -224,6 +226,7 @@ export const load: PageServerLoad = ({ locals }) => {
 			expiring: expiring.length,
 			watches: travelDataRepo.countFareWatchesForUser(u.id)
 		},
-		agenda: buildAgenda(u.id, u.timezone)
+		agenda: buildAgenda(u.id, u.timezone, u.timeFormat),
+		todayIso
 	};
 };

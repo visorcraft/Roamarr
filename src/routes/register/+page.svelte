@@ -11,7 +11,7 @@
 	<h1 class="auth-title">Create an account</h1>
 	<p class="page-subtitle">Join your travel HQ.</p>
 
-	{#if form?.error}<p class="notice notice-error mt-4">{form.error}</p>{/if}
+	{#if form?.error}<p class="notice notice-error mt-4" role="alert">{form.error}</p>{/if}
 
 	<form method="POST" class="mt-6 grid gap-4" use:enhance={() => { submitting = true; return async ({ update }) => { await update(); submitting = false; }; }} aria-busy={submitting}>
 		<div class="field">

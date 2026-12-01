@@ -3,7 +3,6 @@
 	import TripCard from '$lib/components/TripCard.svelte';
 	import { SEG } from '$lib/segmentLabels';
 	import { useDateFormat } from '$lib/dateFormatContext.svelte';
-	import { DateTime } from 'luxon';
 
 	const { formatDate, formatDateTime } = useDateFormat();
 
@@ -29,7 +28,7 @@
 		{ label: 'Upcoming trips', value: data.stats.upcoming, href: '/trips', accent: 'text-[var(--theme-brand)]' },
 		{ label: 'Unread alerts', value: data.stats.unread, href: '/notifications', accent: 'text-[var(--theme-readable-warning)]' },
 		{ label: 'Docs expiring', value: data.stats.expiring, href: '/profile/documents', accent: 'text-[var(--theme-readable-success)]' },
-		{ label: 'Fare watches', value: data.stats.watches, href: data.user?.role === 'admin' ? '/fare-providers' : '/trips', accent: 'text-fuchsia-500' }
+		{ label: 'Fare watches', value: data.stats.watches, href: data.user?.role === 'admin' ? '/fare-providers' : '/trips', accent: 'text-[var(--theme-brand-2)]' }
 	]);
 </script>
 
@@ -62,7 +61,7 @@
 <section class="mt-8">
 	<div class="panel-header">
 		<h2 class="section-title">Today</h2>
-		<span class="meta">{formatDate(DateTime.now().toISODate())}</span>
+		<span class="meta">{formatDate(data.todayIso)}</span>
 	</div>
 	{#if data.agenda.length}
 		<div class="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -73,8 +72,8 @@
 							<span class="min-w-0">
 								<span class="flex items-center gap-2">
 									<span class="row-title">{item.name}</span>
-									{#if item.isShared}<span class="badge badge-brand">Shared</span>{/if}
-									<span class="badge badge-slate">Trip</span>
+									{#if item.isShared}<span class="badge badge-brand shrink-0">Shared</span>{/if}
+									<span class="badge badge-slate shrink-0">Trip</span>
 								</span>
 								{#if item.destinationLabel}<span class="row-subtitle">{item.destinationLabel}</span>{/if}
 							</span>
@@ -84,8 +83,8 @@
 							<span class="min-w-0">
 								<span class="flex items-center gap-2">
 									<span class="row-title">{item.title}</span>
-									<span class="badge badge-slate">{SEG[item.type as keyof typeof SEG]?.label ?? item.type}</span>
-									<span class="badge badge-amber">{item.kind === 'segment-start' ? 'Start' : 'End'}</span>
+									<span class="badge badge-slate shrink-0">{SEG[item.type as keyof typeof SEG]?.label ?? item.type}</span>
+									<span class="badge badge-amber shrink-0">{item.kind === 'segment-start' ? 'Start' : 'End'}</span>
 								</span>
 								<span class="row-subtitle">{item.tripName}</span>
 							</span>
@@ -125,10 +124,10 @@
 		{#if data.expiring.length}
 			<div class="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-1 2xl:grid-cols-2">
 				{#each data.expiring as d (d.id)}
-					<div class="card flex items-center justify-between gap-4 p-5">
-						<span class="text-sm font-medium capitalize">{d.type.replace('_', ' ')}</span>
-						<span class="badge badge-amber font-mono">{formatDate(d.expiresOn)}</span>
-					</div>
+					<a href={`/profile/documents/${d.id}/edit`} class="card flex items-center justify-between gap-4 p-5">
+						<span class="row-title capitalize">{d.type.replaceAll('_', ' ')}</span>
+						<span class="badge badge-amber font-mono shrink-0">{formatDate(d.expiresOn)}</span>
+					</a>
 				{/each}
 			</div>
 		{:else}
@@ -175,7 +174,7 @@
 					<div class="min-w-0">
 						<div class="flex items-center gap-2">
 							<span class="row-title">{activityTitle(a)}</span>
-							<span class="badge badge-slate badge-compact">{activityLabel(a.kind)}</span>
+							<span class="badge badge-slate badge-compact shrink-0">{activityLabel(a.kind)}</span>
 						</div>
 						<span class="row-subtitle truncate">{a.tripName}</span>
 						{#if a.body}

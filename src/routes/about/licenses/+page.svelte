@@ -1,5 +1,6 @@
 <script lang="ts">
 	import CopyButton from '$lib/components/CopyButton.svelte';
+	import Icon from '$lib/components/Icon.svelte';
 
 	let { data } = $props();
 
@@ -31,6 +32,8 @@
 		query ? `${matchingLines.length} matching lines` : `${data.currentDocument.lineCount} lines`
 	);
 </script>
+
+<a class="back-link" href="/about"><Icon name="back" class="h-4 w-4" />Back to about</a>
 
 <header class="page-header">
 	<div>
@@ -76,11 +79,12 @@
 			name="license-filter"
 			type="search"
 			placeholder="Find by package, license, component, or phrase..."
+			aria-label="Search license text"
 			bind:value={filterText}
 		/>
-		<label class="check-toggle">
+		<label class="checkbox-label">
 			<input class="checkbox" type="checkbox" bind:checked={wrapText} />
-			<span class="check-label">Wrap</span>
+			Wrap
 		</label>
 		<button
 			class="btn btn-ghost"
@@ -98,6 +102,6 @@
 		class:whitespace-pre={!wrapText}
 		class:whitespace-pre-wrap={wrapText}
 		class:break-words={wrapText}
-		class="mt-4 max-h-[70vh] min-h-[26rem] overflow-auto rounded-lg p-4 font-mono text-xs leading-relaxed ring-1"
+		class="mt-4 max-h-[70vh] min-h-[26rem] overflow-auto rounded-lg p-4 font-mono text-xs leading-relaxed bg-[var(--theme-panel-raised)] border border-[var(--theme-line)]"
 	><code>{visibleBody}</code></pre>
 </section>

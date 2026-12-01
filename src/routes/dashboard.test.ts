@@ -158,12 +158,12 @@ test('dashboard agenda includes trips covering today and segments starting/endin
 
 	const outbound = data.agenda.find((a: any) => a.title === 'Outbound');
 	expect(outbound.kind).toBe('segment-start');
-	expect(outbound.time).toBe('8:00 AM');
+	expect(outbound.time).toBe('08:00');
 	expect(outbound.type).toBe('flight');
 
 	const checkout = data.agenda.find((a: any) => a.title === 'Checkout');
 	expect(checkout.kind).toBe('segment-end');
-	expect(checkout.time).toBe('6:00 PM');
+	expect(checkout.time).toBe('18:00');
 
 	const tripItem = data.agenda.find((a: any) => a.kind === 'trip');
 	expect(tripItem.name).toBe('Summer Trip');

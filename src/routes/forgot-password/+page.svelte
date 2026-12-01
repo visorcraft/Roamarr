@@ -9,7 +9,7 @@
 	<h1 class="auth-title">Reset password</h1>
 	<p class="page-subtitle">Enter your email and we’ll send you a reset link.</p>
 
-	{#if form?.error}<p class="notice notice-error mt-4">{form.error}</p>{/if}
+	{#if form?.error}<p class="notice notice-error mt-4" role="alert">{form.error}</p>{/if}
 	{#if form?.success}<p class="notice notice-success mt-4">If an account exists, a reset link has been sent.</p>{/if}
 
 	<form method="POST" class="mt-6 grid gap-4" use:enhance={() => { submitting = true; return async ({ update }) => { await update(); submitting = false; }; }} aria-busy={submitting}>

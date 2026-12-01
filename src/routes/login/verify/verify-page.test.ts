@@ -37,7 +37,7 @@ test('invalid code (401)', () => {
 	pageState.form = { error: 'Invalid code. Try again.' };
 	const { body } = render(VerifyPage);
 	expect(body).toContain(
-		'<p id="verify-error" class="notice notice-error mb-4 text-center">Invalid code. Try again.</p>'
+		'<p id="verify-error" class="notice notice-error mt-4" role="alert">Invalid code. Try again.</p>'
 	);
 	const input = inputTag(body);
 	expect(input).toContain('aria-invalid="true"');
@@ -50,7 +50,7 @@ test('blank code (400) and rate limited (429)', () => {
 	pageState.form = { error: 'Enter your 6-digit code or a backup code.' };
 	let body = render(VerifyPage).body;
 	expect(body).toContain(
-		'<p id="verify-error" class="notice notice-error mb-4 text-center">Enter your 6-digit code or a backup code.</p>'
+		'<p id="verify-error" class="notice notice-error mt-4" role="alert">Enter your 6-digit code or a backup code.</p>'
 	);
 	expect(inputTag(body)).toContain('aria-invalid="true"');
 
@@ -58,7 +58,7 @@ test('blank code (400) and rate limited (429)', () => {
 	pageState.form = { error: 'Too many attempts. Try again later.' };
 	body = render(VerifyPage).body;
 	expect(body).toContain(
-		'<p id="verify-error" class="notice notice-error mb-4 text-center">Too many attempts. Try again later.</p>'
+		'<p id="verify-error" class="notice notice-error mt-4" role="alert">Too many attempts. Try again later.</p>'
 	);
 	expect(inputTag(body)).toContain('aria-invalid="true"');
 });

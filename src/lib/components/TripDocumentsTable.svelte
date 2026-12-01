@@ -267,7 +267,7 @@
 
 <div class="trip-documents-table">
 	{#if !compact && canEdit && editingId != null}
-		<div class="trip-documents-edit mb-3 space-y-2" role="dialog" aria-label={m.trip_documents_edit_title()}>
+		<div class="subpanel mb-3 space-y-2" role="dialog" aria-label={m.trip_documents_edit_title()}>
 			<p class="text-sm font-medium">{m.trip_documents_edit_title()}</p>
 			<label class="field">
 				<span class="label">{m.trip_documents_field_label()}</span>
@@ -287,11 +287,11 @@
 			</label>
 			<label class="field">
 				<span class="label">{m.trip_documents_field_notes()}</span>
-				<textarea class="input text-sm" rows="3" bind:value={editNotes} aria-label={m.trip_documents_field_notes()}></textarea>
+				<textarea class="textarea text-sm" rows="3" bind:value={editNotes} aria-label={m.trip_documents_field_notes()}></textarea>
 			</label>
-			<div class="flex gap-2">
+			<div class="flex justify-end gap-2">
+				<button type="button" class="btn btn-ghost btn-sm" onclick={cancelDocumentEdit}>{m.trip_documents_action_cancel()}</button>
 				<button type="button" class="btn btn-primary btn-sm" onclick={saveDocumentEdit}>{m.trip_documents_action_save()}</button>
-				<button type="button" class="btn btn-secondary btn-sm" onclick={cancelDocumentEdit}>{m.trip_documents_action_cancel()}</button>
 			</div>
 		</div>
 	{/if}

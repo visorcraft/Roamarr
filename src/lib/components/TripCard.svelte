@@ -93,8 +93,8 @@
 			</div>
 		</div>
 		{#if destinationLabel}
-			<p class="flex items-center gap-1.5 text-sm text-[var(--theme-muted)]">
-				<Icon name="location" class="h-4 w-4 text-[var(--theme-muted)]" />
+			<p class="flex items-center gap-1.5 text-sm text-[var(--theme-readable-muted)]">
+				<Icon name="location" class="h-4 w-4 text-[var(--theme-readable-muted)]" />
 				{destinationLabel}
 			</p>
 		{/if}
@@ -106,9 +106,9 @@
 			</div>
 		{/if}
 		{#if trip.startDate || trip.endDate}
-			<p class="mt-auto inline-flex items-center gap-1.5 font-mono text-xs text-[var(--theme-muted)]">
+			<p class="mt-auto inline-flex items-center gap-1.5 font-mono text-xs text-[var(--theme-readable-muted)]">
 				<span class="leading-none">{trip.startDate ? formatDate(trip.startDate) : '—'}</span>
-				<Icon name="arrow-right" class="h-[0.9375rem] w-[0.9375rem] shrink-0" />
+				<Icon name="arrow-right" class="h-3.5 w-3.5 shrink-0" />
 				<span class="leading-none">{trip.endDate ? formatDate(trip.endDate) : '—'}</span>
 			</p>
 		{/if}

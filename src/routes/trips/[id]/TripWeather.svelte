@@ -1,10 +1,20 @@
 <script lang="ts">
-	import { DateTime } from 'luxon';
 	import Icon from '$lib/components/Icon.svelte';
 	import type { DayForecast, TripWeatherOverview } from '$lib/server/weather';
 	import { weatherIconForCode } from '$lib/weatherCodes';
+	import { formatDate as formatIsoDate } from '$lib/dateFormat';
+	import { useDateFormat } from '$lib/dateFormatContext.svelte';
 
 	let { weather }: { weather: TripWeatherOverview } = $props();
+
+	const { formatDate } = (() => {
+		try {
+			return useDateFormat();
+		} catch {
+			// Server `getContext` throws when this component is mounted without SSR context.
+			return { formatDate: (iso: string | null | undefined) => formatIsoDate(iso) };
+		}
+	})();
 
 	const previewLength = 4;
 	const forecast = $derived(weather.days.filter((day) => !day.typical));
@@ -21,7 +31,7 @@
 		{#each days as day (day.date)}
 			{@const icon = weatherIconForCode(day.code)}
 			<li class="weather-day">
-				<time datetime={day.date} class="font-semibold">{DateTime.fromISO(day.date).toFormat('EEE, MMM d')}</time>
+				<time datetime={day.date} class="font-semibold">{formatDate(day.date)}</time>
 				{#if day.locationLabel}<span class="weather-location trip-modern-panel-muted">{day.locationLabel}</span>{/if}
 				{#if day.tempMax != null || day.tempMin != null}
 					<div class="flex flex-wrap items-baseline gap-x-2">
@@ -62,7 +72,7 @@
 			</details>
 		{/if}
 	{:else}
-		<p class="trip-modern-panel-muted text-sm">Weather data is unavailable for these dates.</p>
+		<p class="trip-modern-empty">Weather data is unavailable for these dates.</p>
 	{/if}
 </section>
 

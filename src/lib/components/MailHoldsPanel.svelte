@@ -6,6 +6,8 @@
 	import TextField from './TextField.svelte';
 	import SelectField from './SelectField.svelte';
 	import TextAreaField from './TextAreaField.svelte';
+	import { formatDate as formatIsoDate } from '$lib/dateFormat';
+	import { useDateFormat } from '$lib/dateFormatContext.svelte';
 
 	type Hold = {
 		id: number;
@@ -31,6 +33,15 @@
 	} = $props();
 
 	let editingId = $state<number | null>(null);
+
+	const { formatDate } = (() => {
+		try {
+			return useDateFormat();
+		} catch {
+			// Server `getContext` throws when this component is mounted without SSR context.
+			return { formatDate: (iso: string | null | undefined) => formatIsoDate(iso) };
+		}
+	})();
 
 	const mailHoldAction: SubmitFunction = () => {
 		return async ({ result }) => {
@@ -85,13 +96,13 @@
 <section class="trip-modern-panel">
 	<div class="trip-modern-panel-head">
 		<h2 class="trip-modern-panel-title">{m.mail_holds_title()}</h2>
-		<a href="https://holdmail.usps.com/holdmail/" target="_blank" rel="noreferrer">{m.mail_holds_usps_link()}</a>
+		<a href="https://holdmail.usps.com/holdmail/" target="_blank" rel="noreferrer" class="link text-sm">{m.mail_holds_usps_link()}</a>
 	</div>
 	{#if coverage.awayDatesKnown && coverage.uncoveredRanges.length > 0}
-		<p class="notice notice-warning">
+		<p class="notice notice-warning mb-3">
 			{m.mail_holds_uncovered_warning()}
 			{#each coverage.uncoveredRanges as range, index (range.start)}
-				{index > 0 ? '; ' : ''}{range.start === range.end ? range.start : m.mail_holds_date_range({ start: range.start, end: range.end })}
+				{index > 0 ? '; ' : ''}{range.start === range.end ? formatDate(range.start) : m.mail_holds_date_range({ start: formatDate(range.start), end: formatDate(range.end) })}
 			{/each}
 		</p>
 	{:else if !coverage.awayDatesKnown}
@@ -107,25 +118,25 @@
 						<div class="flex flex-wrap items-center gap-2">
 							<strong>{hold.carrier}</strong>
 							<span class="badge badge-compact {statusClass(hold.status)}">{statusLabel(hold.status)}</span>
-							<span>{m.mail_holds_date_range({ start: hold.startDate, end: hold.endDate })}</span>
+							<span>{m.mail_holds_date_range({ start: formatDate(hold.startDate), end: formatDate(hold.endDate) })}</span>
 						</div>
 						{#if hold.addressLabel}<p class="field-help">{hold.addressLabel}</p>{/if}
 						{#if hold.confirmationNumber}<p class="field-help">{m.mail_holds_confirmation_value({ code: hold.confirmationNumber })}</p>{/if}
 						{#if hold.notes}<p class="field-help">{hold.notes}</p>{/if}
 						{#if warningFor(hold.id)}<p class="notice notice-warning">{warningFor(hold.id)}</p>{/if}
-						<p class="field-help">{m.mail_holds_renewal_date({ day: hold.endDate })}</p>
+						<p class="field-help">{m.mail_holds_renewal_date({ day: formatDate(hold.endDate) })}</p>
 					</div>
 					<div class="flex flex-wrap gap-2">
-						<button type="button" class="btn" aria-expanded={editingId === hold.id} onclick={() => (editingId = editingId === hold.id ? null : hold.id)}>{m.mail_holds_action_edit()}</button>
+						<button type="button" class="btn btn-secondary btn-sm" aria-expanded={editingId === hold.id} onclick={() => (editingId = editingId === hold.id ? null : hold.id)}>{m.mail_holds_action_edit()}</button>
 						{#if hold.status !== 'cancelled'}
 							<form method="POST" action="?/addNextMailHold" use:enhance={mailHoldAction}>
 								<input type="hidden" name="holdId" value={hold.id} />
-								<button class="btn" type="submit">{m.mail_holds_action_next_30()}</button>
+								<button class="btn btn-secondary btn-sm" type="submit">{m.mail_holds_action_next_30()}</button>
 							</form>
 						{/if}
 						<form method="POST" action="?/deleteMailHold" use:enhance={mailHoldAction}>
 							<input type="hidden" name="holdId" value={hold.id} />
-							<ConfirmButton type="submit" class="btn" message={m.mail_holds_delete_confirm()}>{m.mail_holds_action_delete()}</ConfirmButton>
+							<ConfirmButton type="submit" class="btn btn-danger btn-sm" message={m.mail_holds_delete_confirm()}>{m.mail_holds_action_delete()}</ConfirmButton>
 						</form>
 					</div>
 				</div>
@@ -143,7 +154,10 @@
 						<TextField id={`mail-confirm-${hold.id}`} name="confirmationNumber" label={m.mail_holds_confirmation_label()} value={hold.confirmationNumber ?? ''} maxlength={80} />
 						<TextField id={`mail-address-${hold.id}`} name="addressLabel" label={m.mail_holds_address_label()} value={hold.addressLabel ?? ''} maxlength={120} />
 						<TextAreaField id={`mail-notes-${hold.id}`} name="notes" rows={3} label={m.mail_holds_notes_label()} value={hold.notes ?? ''} maxlength={2000} />
-						<button class="btn" type="submit">{m.mail_holds_action_save()}</button>
+						<div class="flex justify-end gap-2">
+							<button type="button" class="btn btn-ghost btn-sm" onclick={() => (editingId = null)}>{m.common_cancel()}</button>
+							<button class="btn btn-primary btn-sm" type="submit">{m.mail_holds_action_save()}</button>
+						</div>
 					</form>
 				{/if}
 			{/each}
@@ -161,6 +175,6 @@
 		<TextField id="mail-confirm-new" name="confirmationNumber" label={m.mail_holds_confirmation_label()} maxlength={80} />
 		<TextField id="mail-address-new" name="addressLabel" label={m.mail_holds_address_label()} maxlength={120} />
 		<TextAreaField id="mail-notes-new" name="notes" rows={3} label={m.mail_holds_notes_label()} maxlength={2000} />
-		<button class="btn" type="submit">{m.mail_holds_action_add()}</button>
+		<button class="btn btn-primary btn-sm" type="submit">{m.mail_holds_action_add()}</button>
 	</form>
 </section>

@@ -144,7 +144,7 @@
 
 <div class="gallery" bind:this={rootEl}>
 	{#if images.length === 0}
-		<p class="text-sm opacity-75">{emptyMessage}</p>
+		<p class="trip-modern-empty">{emptyMessage}</p>
 	{:else}
 		<ul class="gallery-grid" role="list">
 			{#each images as image, index (image.id)}
@@ -202,7 +202,7 @@
 									{/each}
 									<input type="hidden" name="imageId" value={image.id} />
 									<ConfirmButton
-										class="btn btn-ghost btn-sm"
+										class="btn btn-ghost btn-ghost-danger btn-sm"
 										title={m.gallery_delete_photo()}
 										message={m.gallery_delete_photo_confirm({ name: image.caption || image.filename })}
 										confirmLabel={m.gallery_delete_photo()}
@@ -221,7 +221,7 @@
 								<input
 									type="text"
 									name="caption"
-									class="input text-xs"
+									class="input input-compact text-xs"
 									value={image.caption ?? ''}
 									placeholder={m.gallery_caption_placeholder()}
 									maxlength="200"
@@ -243,7 +243,7 @@
 			{#each Object.entries(hiddenFields) as [name, value] (name)}
 				<input type="hidden" {name} {value} />
 			{/each}
-			<label class="btn btn-secondary btn-sm {uploading ? 'cursor-wait opacity-60 pointer-events-none' : 'cursor-pointer'}" aria-busy={uploading}>
+			<label class="btn btn-primary btn-sm {uploading ? 'cursor-wait opacity-60 pointer-events-none' : 'cursor-pointer'}" aria-busy={uploading}>
 				<Icon name="upload" class="h-4 w-4" />{m.gallery_add_photos()}
 				<input
 					type="file"
@@ -328,7 +328,7 @@
 		overflow: hidden;
 		border-radius: var(--radius-md, 0.5rem);
 		border: 1px solid var(--theme-line);
-		background: var(--theme-surface-muted, transparent);
+		background: var(--theme-subtle);
 		cursor: zoom-in;
 		padding: 0;
 	}
@@ -366,10 +366,6 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
-	}
-
-	.gallery-lightbox:focus-visible {
-		outline: none;
 	}
 
 	.gallery-lightbox-backdrop {

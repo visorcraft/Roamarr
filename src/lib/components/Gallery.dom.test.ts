@@ -240,10 +240,9 @@ describe('Gallery (client)', () => {
 		expect(document.activeElement).toBe(close());
 	});
 
-	it('declares the focus-visible reset and imports the a11y helper', () => {
+	it('does not hide the focus-visible outline and imports the a11y helper', () => {
 		const source = gallerySource as string;
-		expect(source).toContain('.gallery-lightbox:focus-visible');
-		expect(source).toContain('outline: none');
+		expect(source).not.toContain('outline: none');
 		expect(source).toContain("from './galleryLightboxA11y'");
 	});
 

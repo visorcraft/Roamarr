@@ -1699,8 +1699,8 @@ button.card:hover,
 	/* The actions menu opens inside the map hero but on a solid theme panel, not over the map:
 	   undo the hero's white text and shadow there, back to the theme's trip text colour. */
 	.trip-hero--map .app-user-menu-panel {
-		--trip-readable: var(--theme-trip-readable, #ffffff);
-		--trip-readable-strong: var(--theme-trip-readable, #ffffff);
+		--trip-readable: var(--theme-readable-muted, #ffffff);
+		--trip-readable-strong: var(--theme-strong, #ffffff);
 		text-shadow: none;
 	}
 	.trip-hero--map .trip-hero-content :where(.back-link, .app-user-menu, .trip-poster-form) {
@@ -2228,11 +2228,11 @@ button.card:hover,
 	}
 
 	.trip-detail {
-		--trip-readable: var(--theme-trip-readable, #ffffff);
-		--trip-readable-strong: var(--theme-trip-readable, #ffffff);
-		--trip-readable-danger: var(--theme-trip-readable, #ffffff);
-		--trip-readable-warning: var(--theme-trip-readable, #ffffff);
-		--trip-readable-success: var(--theme-trip-readable, #ffffff);
+		--trip-readable: var(--theme-readable-muted, #ffffff);
+		--trip-readable-strong: var(--theme-strong, #ffffff);
+		--trip-readable-danger: var(--theme-readable-danger, #ffffff);
+		--trip-readable-warning: var(--theme-readable-warning, #ffffff);
+		--trip-readable-success: var(--theme-readable-success, #ffffff);
 	}
 
 	.trip-detail :where(.text-white, .text-slate-100, .text-slate-200, .text-slate-300) {
@@ -2289,9 +2289,6 @@ button.card:hover,
 			.btn-ghost,
 			.btn-ghost-muted,
 			.btn-ghost-indigo,
-			.btn-ghost-danger,
-			.btn-ghost-amber,
-			.btn-ghost-success,
 			.icon-button
 		) {
 		color: var(--trip-readable);
@@ -2302,9 +2299,6 @@ button.card:hover,
 			.btn-ghost:hover,
 			.btn-ghost-muted:hover,
 			.btn-ghost-indigo:hover,
-			.btn-ghost-danger:hover,
-			.btn-ghost-amber:hover,
-			.btn-ghost-success:hover,
 			.icon-button:hover
 		) {
 		color: var(--trip-readable-strong);

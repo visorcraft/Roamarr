@@ -21,6 +21,24 @@
 	padding: 0 0 2.25rem;
 }
 
+.trip-modern-workspace > :not(.trip-modern-tabs-wrap) {
+	max-width: 96rem;
+	margin-inline: auto;
+	padding-inline: 1rem;
+}
+
+@media (min-width: 640px) {
+	.trip-modern-workspace > :not(.trip-modern-tabs-wrap) {
+		padding-inline: 1.5rem;
+	}
+}
+
+@media (min-width: 1024px) {
+	.trip-modern-workspace > :not(.trip-modern-tabs-wrap) {
+		padding-inline: 2.5rem;
+	}
+}
+
 .trip-modern-tabs-wrap {
 	position: sticky;
 	top: 4rem;
@@ -35,9 +53,22 @@
 	align-items: center;
 	gap: 0.35rem;
 	max-width: 96rem;
-	margin: 0 auto;
+	margin-inline: auto;
 	overflow-x: auto;
-	padding: 0.55rem 1rem 0;
+	padding-block: 0.55rem 0;
+	padding-inline: 1rem;
+}
+
+@media (min-width: 640px) {
+	.trip-modern-tabs {
+		padding-inline: 1.5rem;
+	}
+}
+
+@media (min-width: 1024px) {
+	.trip-modern-tabs {
+		padding-inline: 2.5rem;
+	}
 }
 
 .trip-modern-tab {
@@ -100,8 +131,8 @@
 .trip-modern-control,
 .trip-modern-search,
 .trip-modern-view-toggle {
-	min-height: 2.9rem;
-	border-radius: 0.7rem;
+	min-height: 2.5rem;
+	border-radius: 0.375rem;
 	background: var(--trip-modern-surface);
 	box-shadow:
 		inset 0 0 0 1px var(--trip-modern-line),
@@ -207,6 +238,31 @@
 	color: var(--theme-brand-readable);
 }
 
+.trip-modern-control:hover,
+.trip-modern-search:hover,
+.trip-modern-view-toggle:hover {
+	color: var(--theme-brand-readable);
+}
+
+.trip-modern-control[aria-expanded='true'],
+.trip-modern-search[aria-expanded='true'],
+.trip-modern-view-toggle[aria-expanded='true'],
+.trip-modern-view-button[aria-pressed='true'],
+.trip-modern-filter-chip[aria-pressed='true'] {
+	background: var(--theme-active);
+	color: var(--theme-brand-readable);
+	box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--theme-brand) 42%, transparent);
+}
+
+.trip-modern-tab:focus-visible,
+.trip-modern-control:focus-visible,
+.trip-modern-day-plus:focus-visible,
+.trip-modern-filter-chip:focus-visible,
+.trip-modern-detail-tab:focus-visible {
+	outline: 2px solid var(--theme-brand);
+	outline-offset: 2px;
+}
+
 .trip-modern-content {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr);
@@ -227,11 +283,10 @@
 .trip-modern-day-card,
 .trip-modern-panel,
 .trip-modern-side-panel {
-	border-radius: 1rem;
+	border-radius: 0.5rem;
+	border: 1px solid var(--theme-line);
 	background: var(--trip-modern-surface);
-	box-shadow:
-		var(--trip-modern-card-shadow),
-		inset 0 0 0 1px var(--trip-modern-line);
+	box-shadow: var(--trip-modern-card-shadow);
 	color: var(--theme-ink);
 }
 
@@ -377,7 +432,7 @@
 	width: 3.65rem;
 	place-items: center;
 	border-radius: 9999px;
-	background: color-mix(in oklab, var(--theme-brand) 13%, var(--trip-modern-surface-raised));
+	background: var(--theme-active);
 	box-shadow:
 		0 0 0 1px color-mix(in oklab, var(--theme-brand) 22%, transparent),
 		0 8px 22px color-mix(in oklab, var(--theme-shadow) 10%, transparent);
@@ -401,25 +456,6 @@
 	font-size: 1.05rem;
 	font-weight: 800;
 	line-height: 1.2;
-}
-
-.trip-modern-segment-status {
-	display: inline-flex;
-	align-items: center;
-	border-radius: 0.35rem;
-	padding: 0.22rem 0.5rem;
-	background: var(--trip-modern-active);
-	color: var(--theme-brand-readable);
-	font-size: 0.7rem;
-	font-weight: 800;
-	line-height: 1;
-}
-
-.trip-modern-segment-status-paid,
-.trip-modern-segment-status-confirmed {
-	background: color-mix(in oklab, #22c55e 18%, transparent);
-	box-shadow: inset 0 0 0 1px color-mix(in oklab, #22c55e 32%, transparent);
-	color: color-mix(in oklab, #16a34a 58%, var(--theme-strong));
 }
 
 .trip-modern-segment-subtitle {
@@ -460,7 +496,7 @@
 	min-width: 0;
 }
 
-.trip-modern-segment-side .trip-modern-segment-status {
+.trip-modern-segment-side .badge {
 	white-space: nowrap;
 }
 
@@ -509,7 +545,7 @@
 	min-height: 4.25rem;
 	place-items: center;
 	border-radius: 9999px;
-	background: color-mix(in oklab, var(--theme-brand) 14%, var(--trip-modern-surface-raised));
+	background: var(--theme-active);
 	box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--theme-brand) 24%, transparent);
 	color: var(--theme-brand-readable);
 }
@@ -757,10 +793,6 @@
 			max(1rem, env(safe-area-inset-left));
 	}
 
-	.trip-modern-tabs-wrap {
-		top: 0;
-	}
-
 	.trip-modern-date-range,
 	.trip-modern-search {
 		flex-basis: 100%;
@@ -778,9 +810,26 @@
 
 	.trip-modern-detail-row {
 		grid-template-columns: 1.25rem minmax(0, 1fr);
+		grid-template-areas:
+			'icon label'
+			'icon value';
+		align-items: start;
+		row-gap: 0.2rem;
+	}
+
+	.trip-modern-detail-icon {
+		grid-area: icon;
 	}
 
 	.trip-modern-detail-label {
-		display: none;
+		grid-area: label;
+		font-size: 0.72rem;
+		font-weight: 650;
+		line-height: 1.35;
+		letter-spacing: 0.02em;
+	}
+
+	.trip-modern-detail-value {
+		grid-area: value;
 	}
 }

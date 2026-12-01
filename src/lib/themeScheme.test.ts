@@ -43,12 +43,12 @@ test.each(LIGHT_OVERRIDES)('every light theme block sets --theme-%s, and no dark
 
 test.each([
 	['--theme-readable-danger', 'danger-readable'],
-	['--trip-readable', 'trip-readable'],
-	['--trip-readable-strong', 'trip-readable'],
-	['--trip-readable-danger', 'trip-readable'],
-	['--trip-readable-warning', 'trip-readable'],
-	['--trip-readable-success', 'trip-readable']
-])('%s defaults to its dark value behind var(--theme-%s, …)', (variable, override) => {
+	['--trip-readable', 'readable-muted'],
+	['--trip-readable-strong', 'strong'],
+	['--trip-readable-danger', 'readable-danger'],
+	['--trip-readable-warning', 'readable-warning'],
+	['--trip-readable-success', 'readable-success']
+])('%s defaults to its semantic value behind var(--theme-%s, …)', (variable, override) => {
 	// The map hero's own rule is the one allowed exception (see the next test). It is left out by
 	// selector, not by value, so the spelling of its white does not matter and a fixed colour in any
 	// other rule still fails.
@@ -66,9 +66,9 @@ test('the map hero pins its text to white over the map image, in every theme', (
 
 test('the actions menu inside the map hero resets the hero\'s white text and shadow', () => {
 	// .trip-hero--map pins --trip-readable to white (with a shadow) for text over the map image;
-	// the menu panel is a solid theme colour, so it must go back to the theme's trip colour.
+	// the menu panel is a solid theme colour, so it must go back to the theme's readable text colour.
 	const rule = code.match(/\.trip-hero--map \.app-user-menu-panel \{([^}]*)\}/)?.[1] ?? '';
-	expect(rule).toMatch(/--trip-readable: var\(--theme-trip-readable, /);
-	expect(rule).toMatch(/--trip-readable-strong: var\(--theme-trip-readable, /);
+	expect(rule).toMatch(/--trip-readable: var\(--theme-readable-muted, /);
+	expect(rule).toMatch(/--trip-readable-strong: var\(--theme-strong, /);
 	expect(rule).toMatch(/text-shadow: none;/);
 });

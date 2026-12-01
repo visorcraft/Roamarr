@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { enhance } from '$app/forms';
 	import TextField from '$lib/components/TextField.svelte';
+	import TextAreaField from '$lib/components/TextAreaField.svelte';
 	import SelectField from '$lib/components/SelectField.svelte';
 	import CancelButton from '$lib/components/CancelButton.svelte';
 	import { m } from '$lib/paraglide/messages';
@@ -43,7 +44,7 @@
 		aria-busy={submitting}
 		oninput={() => (isDirty = true)}
 	>
-		{#if form?.error}<p class="notice notice-error sm:col-span-2">{form.error}</p>{/if}
+		{#if form?.error}<p class="notice notice-error sm:col-span-2" role="alert">{form.error}</p>{/if}
 
 		<TextField name="nickname" label={m.card_nickname_label()} value={form?.values?.nickname ?? ''} placeholder={m.card_nickname_placeholder()} required disabled={submitting} errors={form?.errors ?? {}} />
 		<SelectField name="network" label={m.card_network_label()} value={form?.values?.network ?? ''} required disabled={submitting} errors={form?.errors ?? {}}>
@@ -61,7 +62,7 @@
 			disabled={submitting}
 			errors={form?.errors ?? {}}
 		/>
-		<TextField name="notes" label={m.card_notes_label()} value={form?.values?.notes ?? ''} placeholder={m.card_notes_placeholder()} disabled={submitting} errors={form?.errors ?? {}} />
+		<TextAreaField name="notes" label={m.card_notes_label()} value={form?.values?.notes ?? ''} placeholder={m.card_notes_placeholder()} class="sm:col-span-2" disabled={submitting} errors={form?.errors ?? {}} />
 		<div class="flex flex-wrap justify-end gap-2 sm:col-span-2">
 			<CancelButton dirty={isDirty} onConfirm={() => goto('/cards')}>{m.common_cancel()}</CancelButton>
 			<button class="btn btn-primary" disabled={submitting} class:btn-loading={submitting}>{m.card_action_add()}</button>

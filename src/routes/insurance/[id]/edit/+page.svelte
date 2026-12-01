@@ -46,7 +46,7 @@
 		aria-busy={submitting}
 		oninput={() => (isDirty = true)}
 	>
-		{#if form?.error}<p class="notice notice-error sm:col-span-2">{form.error}</p>{/if}
+		{#if form?.error}<p class="notice notice-error sm:col-span-2" role="alert">{form.error}</p>{/if}
 
 		<TextField
 			name="provider"
@@ -128,11 +128,12 @@
 				errors={form?.errors ?? {}}
 			/>
 		</div>
-		<TextField
+		<TextAreaField
 			name="notes"
 			label="Notes"
 			value={(form?.values?.notes as string | undefined) ?? policy.notes ?? ''}
 			placeholder="Optional notes"
+			class="sm:col-span-2"
 			disabled={submitting}
 			errors={form?.errors ?? {}}
 		/>

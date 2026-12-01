@@ -17,6 +17,18 @@ import { assertAuthorizedReminderRef } from '$lib/server/reminders';
 import type { PageServerLoad } from './$types';
 import { requirePositiveId } from '$lib/server/params';
 
+const DOCUMENT_TYPE_LABELS: Record<string, string> = {
+	passport: 'Passport',
+	national_id: 'National ID card',
+	drivers_license: "Driver's license",
+	global_entry: 'Global Entry',
+	visa: 'Visa'
+};
+
+function documentTypeLabel(type: string): string {
+	return DOCUMENT_TYPE_LABELS[type] ?? type;
+}
+
 function resolveLinkedName(refType: string, refId: number, userId: number): string | null {
 	if (!refId) return null;
 	if (refType === 'trip') {
@@ -25,7 +37,7 @@ function resolveLinkedName(refType: string, refId: number, userId: number): stri
 	}
 	if (refType === 'document') {
 		const d = getTravelDocumentById(refId, userId);
-		return d ? d.type : null;
+		return d ? documentTypeLabel(d.type) : null;
 	}
 	if (refType === 'segment') {
 		const seg = getSegmentById(refId);

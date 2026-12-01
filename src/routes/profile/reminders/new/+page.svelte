@@ -69,21 +69,23 @@
 		aria-busy={submitting}
 		oninput={() => (isDirty = true)}
 	>
-		{#if form?.error}<p class="notice notice-error sm:col-span-2">{form.error}</p>{/if}
+		{#if form?.error}<p class="notice notice-error sm:col-span-2" role="alert">{form.error}</p>{/if}
 
 		<div class="sm:col-span-2">
-			<h3 class="subsection-title">Type</h3>
-			<div class="mt-2 flex gap-2">
+			<span id="reminder-type-label" class="label">Type</span>
+			<div class="mt-2 flex gap-2" role="group" aria-labelledby="reminder-type-label">
 				<button
 					type="button"
 					class="btn {reminderType === 'trip' ? 'btn-primary' : 'btn-ghost'}"
 					onclick={() => switchType('trip')}
+					aria-pressed={reminderType === 'trip'}
 					disabled={submitting}
 				>Trip reminder</button>
 				<button
 					type="button"
 					class="btn {reminderType === 'document' ? 'btn-primary' : 'btn-ghost'}"
 					onclick={() => switchType('document')}
+					aria-pressed={reminderType === 'document'}
 					disabled={submitting}
 				>Document reminder</button>
 			</div>

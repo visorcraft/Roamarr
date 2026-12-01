@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { enhance } from '$app/forms';
 	import TextField from '$lib/components/TextField.svelte';
+	import TextAreaField from '$lib/components/TextAreaField.svelte';
 	import SelectField from '$lib/components/SelectField.svelte';
 	import CancelButton from '$lib/components/CancelButton.svelte';
 	import ConfirmButton from '$lib/components/ConfirmButton.svelte';
@@ -87,7 +88,7 @@
 		aria-busy={cardSubmitting}
 		oninput={() => (cardDirty = true)}
 	>
-		{#if form?.error && !form.values?.benefitType && form.values?.id == null}<p class="notice notice-error sm:col-span-2">{form.error}</p>{/if}
+		{#if form?.error && !form.values?.benefitType && form.values?.id == null}<p class="notice notice-error sm:col-span-2" role="alert">{form.error}</p>{/if}
 
 		<TextField
 			name="nickname"
@@ -113,11 +114,12 @@
 			disabled={cardSubmitting}
 			errors={form?.errors ?? {}}
 		/>
-		<TextField
+		<TextAreaField
 			name="notes"
 			label={m.card_notes_label()}
 			value={(form?.values?.notes as string | undefined) ?? data.card.notes ?? ''}
 			placeholder={m.card_notes_placeholder()}
+			class="sm:col-span-2"
 			disabled={cardSubmitting}
 			errors={form?.errors ?? {}}
 		/>
@@ -156,7 +158,7 @@
 							oninput={() => (benefitDirty = true)}
 						>
 							<input type="hidden" name="id" value={b.id} />
-							{#if editingBenefitValues}<p class="notice notice-error w-full">{form?.error}</p>{/if}
+							{#if editingBenefitValues}<p class="notice notice-error w-full" role="alert">{form?.error}</p>{/if}
 								<SelectField name="benefitType" label={m.card_benefit_type_label()} value={(editingBenefitValues?.benefitType as string | undefined) ?? b.benefitType} required disabled={benefitSubmitting} errors={form?.errors ?? {}}>
 								{#each benefitTypes as bt (bt.key)}
 									<option value={bt.key}>{bt.label}</option>
@@ -214,14 +216,14 @@
 							<div class="action-row gap-1">
 								<button
 									type="button"
-									class="btn btn-primary"
+									class="btn btn-secondary btn-sm"
 									onclick={() => { editingBenefitId = b.id; benefitDirty = false; }}
 								>
 									{m.card_benefit_action_edit()}
 								</button>
 								<form method="POST" action="?/deleteBenefit" class="inline">
 									<input type="hidden" name="id" value={b.id} />
-									<ConfirmButton class="btn btn-danger" message={m.card_benefit_delete_confirm()}>{m.card_benefit_action_delete()}</ConfirmButton>
+									<ConfirmButton class="btn btn-danger btn-sm" message={m.card_benefit_delete_confirm()}>{m.card_benefit_action_delete()}</ConfirmButton>
 								</form>
 							</div>
 						</div>
@@ -230,7 +232,7 @@
 			{/each}
 		</ul>
 	{:else}
-		<p class="text-sm text-muted">{m.card_benefits_empty()}</p>
+		<p class="empty-text">{m.card_benefits_empty()}</p>
 	{/if}
 
 	<form
@@ -249,7 +251,7 @@
 		}}
 		aria-busy={benefitSubmitting}
 	>
-		{#if addBenefitValues}<p class="notice notice-error col-span-full">{form?.error}</p>{/if}
+		{#if addBenefitValues}<p class="notice notice-error col-span-full" role="alert">{form?.error}</p>{/if}
 		<SelectField
 			name="templateId"
 			label={m.card_benefit_template_label()}
@@ -298,7 +300,7 @@
 			errors={form?.errors ?? {}}
 		/>
 		<div class="flex justify-end sm:col-span-full">
-			<button class="btn btn-primary" disabled={benefitSubmitting}>{m.card_benefit_action_add()}</button>
+			<button class="btn btn-primary" disabled={benefitSubmitting} class:btn-loading={benefitSubmitting}>{m.card_benefit_action_add()}</button>
 		</div>
 	</form>
 	{#if selectedTemplate}

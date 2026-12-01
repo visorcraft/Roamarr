@@ -18,19 +18,21 @@
 	const kindLabel: Record<string, string> = {
 		flight_checkin: 'Flight check-in',
 		document_expiry: 'Document expiry',
-		custom: 'Custom'
+		custom: 'Custom',
+		mail_hold: 'Mail hold'
 	};
 
 	const refTypeLabel: Record<string, string> = {
 		trip: 'Trip',
 		segment: 'Segment',
-		document: 'Document'
+		document: 'Document',
+		mail_hold: 'Mail hold'
 	};
 
 	function statusText(status: string): string {
-		if (status === 'sent') return '<span style="color: var(--theme-readable)">Sent</span>';
-		if (status === 'sending') return '<span style="color: var(--theme-warn, #b45309)">Sending</span>';
-		return '<span style="color: var(--theme-readable-muted)">Pending</span>';
+		if (status === 'sent') return '<span class="badge badge-green badge-compact">Sent</span>';
+		if (status === 'sending') return '<span class="badge badge-amber badge-compact">Sending</span>';
+		return '<span class="badge badge-slate badge-compact">Pending</span>';
 	}
 
 	const columns = [
@@ -43,7 +45,7 @@
 				const isDate = raw && Number.isFinite(Date.parse(raw));
 				const primary = raw
 					? (isDate
-							? `<span class="font-mono text-sm" style="color: var(--theme-readable)">${escapeHtml(formatDateTime(raw))}</span>`
+							? `<span class="font-mono text-sm" style="color: var(--theme-ink)">${escapeHtml(formatDateTime(raw))}</span>`
 							: escapeHtml(raw))
 					: '<span style="color: var(--theme-readable-faint)">(unnamed)</span>';
 				const sub = row.description ? escapeHtml(String(row.description)) : '';
@@ -61,7 +63,7 @@
 			sort: true,
 			formatter: (_cell: unknown, row: Record<string, unknown>) => {
 				const refLabel = refTypeLabel[String(row.refType ?? '')] ?? String(row.refType ?? '');
-				return html(`<span style="color: var(--theme-readable)">${escapeHtml(refLabel)}</span>`);
+				return html(`<span style="color: var(--theme-ink)">${escapeHtml(refLabel)}</span>`);
 			}
 		},
 		{
@@ -71,7 +73,7 @@
 			formatter: (_cell: unknown, row: Record<string, unknown>) => {
 				const kind = String(row.kind ?? '');
 				return html(
-					`<div style="color: var(--theme-readable)">${escapeHtml(kindLabel[kind] ?? 'Custom')}</div>`
+					`<div style="color: var(--theme-ink)">${escapeHtml(kindLabel[kind] ?? 'Custom')}</div>`
 				);
 			}
 		},
@@ -139,7 +141,7 @@
 
 <section class="card mt-8 p-5 sm:p-6">
 	{#if deleteError}
-		<div class="notice notice-error mb-4">
+		<div class="notice notice-error mb-4" role="alert">
 			{deleteError}
 		</div>
 	{/if}

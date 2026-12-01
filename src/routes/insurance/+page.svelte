@@ -102,7 +102,7 @@
 			sort: false,
 			formatter: (_cell: unknown, row: Record<string, unknown>) =>
 				row.tripName
-					? html(`<span style="color: var(--theme-readable)">${escapeHtml(String(row.tripName))}</span>`)
+					? html(`<span style="color: var(--theme-ink)">${escapeHtml(String(row.tripName))}</span>`)
 					: html('<span style="color: var(--theme-readable-faint)">—</span>')
 		},
 		{
@@ -190,7 +190,7 @@
 <section class="card mt-8 p-5 sm:p-6">
 	{#if statusNotice}<div class="notice notice-success mb-4" role="status">{statusNotice}</div>{/if}
 	{#if deleteError}
-		<div class="notice notice-error mb-4">
+		<div class="notice notice-error mb-4" role="alert">
 			{deleteError}
 		</div>
 	{/if}

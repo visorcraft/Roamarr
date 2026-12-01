@@ -250,9 +250,9 @@ test('expiry formatting uses the configured lead and keeps passport advice subtl
 	const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-01-01T20:00:00Z'));
 	try {
 		const format = (type: string, date: string, lead = 60) => expiryText(type, date, lead, (value) => value);
-		expect(format('national_id', '2026-03-02')).toContain('var(--theme-warn, #b45309)">2026-03-02 · 60d');
+		expect(format('national_id', '2026-03-02')).toContain('<span class="badge badge-amber badge-compact ml-1.5">Expiring soon</span>');
 		expect(format('national_id', '2026-03-02')).not.toContain('&lt; 6 mo');
-		expect(format('national_id', '2026-01-01', 0)).toContain(' · 0d');
+		expect(format('national_id', '2026-01-01', 0)).toContain('<span class="badge badge-amber badge-compact ml-1.5">Expiring soon</span>');
 		expect(format('national_id', '2026-01-02', 0)).toContain('var(--theme-readable-muted)">2026-01-02</span>');
 		expect(format('passport', '2026-06-30')).toBe(
 			'<span style="color: var(--theme-readable-muted)">2026-06-30</span>' +
@@ -260,7 +260,8 @@ test('expiry formatting uses the configured lead and keeps passport advice subtl
 		);
 		expect(format('passport', '2026-07-01')).not.toContain('&lt; 6 mo');
 		expect(format('passport', '2025-12-31')).toBe(
-			'<span style="color: var(--theme-danger, #b91c1c)">2025-12-31 · expired</span>'
+			'<span style="color: var(--theme-readable-muted)">2025-12-31</span>' +
+			'<span class="badge badge-red badge-compact ml-1.5">Expired</span>'
 		);
 	} finally {
 		now.mockRestore();

@@ -29,7 +29,7 @@
 			sort: true,
 			formatter: (_cell: unknown, row: Record<string, unknown>) => {
 				const label = networkLabel[String(row.network)] ?? String(row.network);
-				return html(`<span style="color: var(--theme-readable)">${escapeHtml(label)}</span>`);
+				return html(`<span style="color: var(--theme-ink)">${escapeHtml(label)}</span>`);
 			}
 		},
 		{
@@ -95,7 +95,7 @@
 
 <section class="card mt-8 p-5 sm:p-6">
 	{#if deleteError}
-		<div class="notice notice-error mb-4">
+		<div class="notice notice-error mb-4" role="alert">
 			{deleteError}
 		</div>
 	{/if}

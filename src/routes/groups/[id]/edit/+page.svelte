@@ -40,7 +40,7 @@
 		aria-busy={updateSubmitting}
 		oninput={() => (updateDirty = true)}
 	>
-		{#if updateError}<p class="notice notice-error">{updateError}</p>{/if}
+		{#if updateError}<p class="notice notice-error" role="alert">{updateError}</p>{/if}
 
 		<TextField
 			name="name"
@@ -62,7 +62,7 @@
 <section class="card mt-6 p-5 sm:p-6">
 	<h2 class="section-title mb-4">Members</h2>
 
-	{#if removeMemberError}<p class="notice notice-error mb-4">{removeMemberError}</p>{/if}
+	{#if removeMemberError}<p class="notice notice-error mb-4" role="alert">{removeMemberError}</p>{/if}
 
 	{#if data.members.length}
 		<ul class="space-y-3">
@@ -74,13 +74,13 @@
 					</div>
 					<form method="POST" action="?/removeMember" class="inline">
 						<input type="hidden" name="userId" value={m.id} />
-						<ConfirmButton class="btn btn-danger" message="Remove this member from the group?">Remove</ConfirmButton>
+						<ConfirmButton class="btn btn-danger btn-sm" message="Remove this member from the group?">Remove</ConfirmButton>
 					</form>
 				</li>
 			{/each}
 		</ul>
 	{:else}
-		<p class="text-sm text-muted">No members yet.</p>
+		<p class="empty-text">No members yet.</p>
 	{/if}
 
 	<form
@@ -96,7 +96,7 @@
 		}}
 		aria-busy={addSubmitting}
 	>
-		{#if addError}<p class="notice notice-error w-full">{addError}</p>{/if}
+		{#if addError}<p class="notice notice-error w-full" role="alert">{addError}</p>{/if}
 		<TextField
 			name="email"
 			label="Add member"
@@ -107,6 +107,6 @@
 			errors={form?.errors ?? {}}
 			class="min-w-0 flex-1"
 		/>
-		<button class="btn btn-primary" disabled={addSubmitting}>Add</button>
+		<button class="btn btn-primary" disabled={addSubmitting} class:btn-loading={addSubmitting}>Add</button>
 	</form>
 </section>

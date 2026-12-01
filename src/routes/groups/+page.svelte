@@ -78,7 +78,7 @@
 
 <section class="card mt-8 p-5 sm:p-6">
 	{#if deleteError}
-		<div class="notice notice-error mb-4">
+		<div class="notice notice-error mb-4" role="alert">
 			{deleteError}
 		</div>
 	{/if}

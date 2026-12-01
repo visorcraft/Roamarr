@@ -33,7 +33,7 @@
 		aria-busy={submitting}
 		oninput={() => (isDirty = true)}
 	>
-		{#if form?.error}<p class="notice notice-error">{form.error}</p>{/if}
+		{#if form?.error}<p class="notice notice-error" role="alert">{form.error}</p>{/if}
 
 		<TextField
 			name="name"

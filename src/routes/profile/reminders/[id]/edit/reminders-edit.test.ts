@@ -240,7 +240,7 @@ test('load resolves linked names for shared trips, documents, and segments', () 
 	const doc = makeTravelDocument(ctx.kit, user.id, { type: 'passport' });
 	const docReminder = insertReminder(user.id, { refType: 'document', refId: doc.id, name: 'Renew' });
 	const docLoad = load(event({ id: user.id }, { id: String(docReminder.id) })) as { linkedName: string | null };
-	expect(docLoad.linkedName).toBe('passport');
+	expect(docLoad.linkedName).toBe('Passport');
 
 	const seg = makeSegment(ctx.kit, shared.id, {
 		type: 'train',

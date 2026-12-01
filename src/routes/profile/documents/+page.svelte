@@ -27,19 +27,17 @@
 	): string {
 		if (!expiresOn) return '<span style="color: var(--theme-readable-faint)">—</span>';
 		const days = Date.parse(expiresOn) / 86_400_000 - Math.floor(Date.now() / 86_400_000);
-		let color = 'var(--theme-readable-muted)';
-		let suffix = '';
-		if (days < 0) {
-			color = 'var(--theme-danger, #b91c1c)';
-			suffix = ' · expired';
-		} else if (days <= expiryWarnDays) {
-			color = 'var(--theme-warn, #b45309)';
-			suffix = ` · ${days}d`;
-		}
+		const dateHtml = `<span style="color: var(--theme-readable-muted)">${escapeHtml(formatDate(expiresOn))}</span>`;
 		const advisory = docType === 'passport' && days >= 0 && days <= 180
 			? '<span style="color: var(--theme-readable-faint)"> · &lt; 6 mo</span>'
 			: '';
-		return `<span style="color: ${color}">${escapeHtml(formatDate(expiresOn))}${suffix}</span>${advisory}`;
+		if (days < 0) {
+			return `${dateHtml}<span class="badge badge-red badge-compact ml-1.5">Expired</span>`;
+		}
+		if (days <= expiryWarnDays) {
+			return `${dateHtml}<span class="badge badge-amber badge-compact ml-1.5">Expiring soon</span>${advisory}`;
+		}
+		return `${dateHtml}${advisory}`;
 	}
 </script>
 
@@ -134,7 +132,7 @@
 			sort: true,
 			formatter: (_cell: unknown, row: Record<string, unknown>) =>
 				html(
-					`<span style="color: var(--theme-readable)">${escapeHtml(documentTypeLabel(row.type))}</span>`
+					`<span style="color: var(--theme-ink)">${escapeHtml(documentTypeLabel(row.type))}</span>`
 				)
 		},
 		{
@@ -241,7 +239,7 @@
 <section class="card mt-8 p-5 sm:p-6">
 	{#if statusNotice}<div class="notice notice-success mb-4" role="status">{statusNotice}</div>{/if}
 	{#if deleteError}
-		<div class="notice notice-error mb-4">
+		<div class="notice notice-error mb-4" role="alert">
 			{deleteError}
 		</div>
 	{/if}

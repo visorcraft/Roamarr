@@ -25,6 +25,7 @@
 
 	const reminderType = $derived(reminder.refType === 'document' ? 'document' : 'trip');
 	const isSystem = $derived(reminder.kind !== 'custom');
+	const statusLabel = $derived(reminder.status.charAt(0).toUpperCase() + reminder.status.slice(1));
 	const isFired = $derived(reminder.status === 'sent');
 	const kindLabel = $derived(
 		reminder.kind === 'flight_checkin'
@@ -84,7 +85,7 @@
 		aria-busy={submitting}
 		oninput={() => (isDirty = true)}
 	>
-	{#if form?.error}<p class="notice notice-error sm:col-span-2">{form.error}</p>{/if}
+	{#if form?.error}<p class="notice notice-error sm:col-span-2" role="alert">{form.error}</p>{/if}
 
 	<div class="sm:col-span-2 sm:max-w-[calc(50%-0.5rem)]">
 		{#if reminder.refType === 'document'}
@@ -140,7 +141,7 @@
 		<input
 			id="reminder-status"
 			class="input"
-			value={`${reminder.status}${reminder.sentAt ? ` · ${formatDateTime(reminder.sentAt)}` : ''}`}
+			value={`${statusLabel}${reminder.sentAt ? ` · ${formatDateTime(reminder.sentAt)}` : ''}`}
 			disabled
 		/>
 		<p class="mt-1 field-help">

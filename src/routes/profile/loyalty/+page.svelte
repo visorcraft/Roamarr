@@ -70,7 +70,7 @@
 		},
 		{
 			id: 'balanceUpdatedAt',
-			name: 'Last Updated',
+			name: 'Last updated',
 			sort: true,
 			formatter: (_cell: unknown, row: Record<string, unknown>) =>
 				row.balanceUpdatedAt
@@ -215,7 +215,7 @@
 <section class="card mt-8 p-5 sm:p-6">
 	{#if statusNotice}<div class="notice notice-success mb-4" role="status">{statusNotice}</div>{/if}
 	{#if deleteError}
-		<div class="notice notice-error mb-4">
+		<div class="notice notice-error mb-4" role="alert">
 			{deleteError}
 		</div>
 	{/if}

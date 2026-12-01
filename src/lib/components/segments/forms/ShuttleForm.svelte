@@ -18,5 +18,8 @@
 	endDateLabel={m.shuttle_dropoff_date_label()}
 	endTimeLabel={m.shuttle_dropoff_time_label()}
 	endTimezoneLabel={m.shuttle_dropoff_timezone_label()}
-/>
-<TextField name="detail_dropoff" label={m.shuttle_dropoff_label()} placeholder={m.shuttle_dropoff_placeholder()} class="sm:col-span-2" />
+>
+	{#snippet details()}
+		<TextField name="detail_dropoff" label={m.shuttle_dropoff_label()} placeholder={m.shuttle_dropoff_placeholder()} class="sm:col-span-2" />
+	{/snippet}
+</StandardPlanForm>

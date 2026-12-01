@@ -12,5 +12,8 @@
 	titlePlaceholder={m.train_title_placeholder()}
 	locationLabel={m.train_route_label()}
 	locationPlaceholder={m.train_route_placeholder()}
-/>
-<TextField name="detail_seat" label={m.train_seat_label()} placeholder={m.train_seat_placeholder()} class="sm:col-span-2" />
+>
+	{#snippet details()}
+		<TextField name="detail_seat" label={m.train_seat_label()} placeholder={m.train_seat_placeholder()} class="sm:col-span-2" />
+	{/snippet}
+</StandardPlanForm>

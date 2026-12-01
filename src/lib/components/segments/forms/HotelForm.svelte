@@ -18,5 +18,8 @@
 	endDateLabel={m.hotel_checkout_date_label()}
 	endTimeLabel={m.hotel_checkout_time_label()}
 	endTimezoneLabel={m.hotel_checkout_timezone_label()}
-/>
-<TextField name="detail_phone" label={m.hotel_phone_label()} type="tel" placeholder={m.hotel_phone_placeholder()} class="sm:col-span-2" />
+>
+	{#snippet details()}
+		<TextField name="detail_phone" label={m.hotel_phone_label()} type="tel" placeholder={m.hotel_phone_placeholder()} class="sm:col-span-2" />
+	{/snippet}
+</StandardPlanForm>

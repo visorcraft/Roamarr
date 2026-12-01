@@ -60,38 +60,44 @@
 
 <section class="segment-form-section sm:col-span-2">
 	<h3 class="section-title mb-4">{m.rental_car_pickup_section()}</h3>
-	<TextField name="detail_pickupLocation" label={m.rental_car_pickup_location_label()} placeholder={m.rental_car_pickup_location_placeholder()} class="sm:col-span-2" />
-	<TextField name="location" label={m.rental_car_address_label()} placeholder={m.rental_car_address_placeholder()} class="sm:col-span-2" {errors} />
-	<TextField name="detail_phone" label={m.rental_car_phone_label()} type="tel" placeholder={m.rental_car_phone_placeholder()} class="sm:col-span-2" />
+	<div class="grid gap-4 sm:grid-cols-2">
+		<TextField name="detail_pickupLocation" label={m.rental_car_pickup_location_label()} placeholder={m.rental_car_pickup_location_placeholder()} class="sm:col-span-2" />
+		<TextField name="location" label={m.rental_car_address_label()} placeholder={m.rental_car_address_placeholder()} class="sm:col-span-2" {errors} />
+		<TextField name="detail_phone" label={m.rental_car_phone_label()} type="tel" placeholder={m.rental_car_phone_placeholder()} class="sm:col-span-2" />
+	</div>
 </section>
 
 <section class="segment-form-section sm:col-span-2">
 	<h3 class="section-title mb-4">{m.rental_car_dropoff_section()}</h3>
-	<div class="field flex flex-row items-center gap-2 sm:col-span-2">
-		<input
-			id="detail_sameAsPickup"
-			name="detail_sameAsPickup"
-			type="checkbox"
-			class="checkbox"
-			checked={sameAsPickup}
-			onchange={(event) => {
-				sameAsPickup = event.currentTarget.checked;
-			}}
-		/>
-		<label class="label mb-0" for="detail_sameAsPickup">{m.rental_car_same_as_pickup_label()}</label>
+	<div class="grid gap-4 sm:grid-cols-2">
+		<label class="checkbox-label sm:col-span-2">
+			<input
+				id="detail_sameAsPickup"
+				name="detail_sameAsPickup"
+				type="checkbox"
+				class="checkbox"
+				checked={sameAsPickup}
+				onchange={(event) => {
+					sameAsPickup = event.currentTarget.checked;
+				}}
+			/>
+			{m.rental_car_same_as_pickup_label()}
+		</label>
+		{#if !sameAsPickup}
+			<TextField name="detail_dropoffLocation" label={m.rental_car_dropoff_location_label()} placeholder={m.rental_car_dropoff_location_placeholder()} class="sm:col-span-2" />
+			<TextField name="detail_dropoffAddress" label={m.rental_car_address_label()} placeholder={m.rental_car_address_placeholder()} class="sm:col-span-2" />
+			<TextField name="detail_dropoffPhone" label={m.rental_car_phone_label()} type="tel" placeholder={m.rental_car_phone_placeholder()} class="sm:col-span-2" />
+		{/if}
 	</div>
-	{#if !sameAsPickup}
-		<TextField name="detail_dropoffLocation" label={m.rental_car_dropoff_location_label()} placeholder={m.rental_car_dropoff_location_placeholder()} class="sm:col-span-2" />
-		<TextField name="detail_dropoffAddress" label={m.rental_car_address_label()} placeholder={m.rental_car_address_placeholder()} class="sm:col-span-2" />
-		<TextField name="detail_dropoffPhone" label={m.rental_car_phone_label()} type="tel" placeholder={m.rental_car_phone_placeholder()} class="sm:col-span-2" />
-	{/if}
 </section>
 
 <section class="segment-form-section sm:col-span-2">
 	<h3 class="section-title mb-4">{m.rental_car_info_section()}</h3>
-	<TextField name="detail_carType" label={m.rental_car_car_type_label()} placeholder={m.rental_car_car_type_placeholder()} class="sm:col-span-2" />
-	<TextField name="detail_mileageCharges" label={m.rental_car_mileage_charges_label()} placeholder={m.rental_car_mileage_charges_placeholder()} class="sm:col-span-2" />
-	<TextAreaField name="detail_carDetails" label={m.rental_car_car_details_label()} rows={3} placeholder={m.rental_car_car_details_placeholder()} class="sm:col-span-2" />
+	<div class="grid gap-4 sm:grid-cols-2">
+		<TextField name="detail_carType" label={m.rental_car_car_type_label()} placeholder={m.rental_car_car_type_placeholder()} class="sm:col-span-2" />
+		<TextField name="detail_mileageCharges" label={m.rental_car_mileage_charges_label()} placeholder={m.rental_car_mileage_charges_placeholder()} class="sm:col-span-2" />
+		<TextAreaField name="detail_carDetails" label={m.rental_car_car_details_label()} rows={3} placeholder={m.rental_car_car_details_placeholder()} class="sm:col-span-2" />
+	</div>
 </section>
 
 <TextField name="meetingPoint" label={m.rental_car_meeting_point_label()} placeholder={m.rental_car_meeting_point_placeholder()} maxlength="200" class="sm:col-span-2" {errors} />
@@ -100,15 +106,13 @@
 
 <TextAreaField name="detail_notes" label={m.rental_car_notes_label()} rows={3} placeholder={m.rental_car_notes_placeholder()} class="sm:col-span-2" />
 
-<div class="segment-form-section sm:col-span-2">
-	<div class="panel-header">
-		<h3 class="section-title">{m.rental_car_more_details_section()}</h3>
-		<button type="button" class="link text-sm no-underline" onclick={expandAll}>{m.rental_car_expand_all()}</button>
-	</div>
-
-	<CollapseSection title={m.rental_car_drivers_section()} bind:open={driversOpen}>
-		<TextAreaField name="detail_drivers" label={m.rental_car_drivers_section()} rows={3} placeholder={m.rental_car_drivers_placeholder()} class="sm:col-span-2" />
-	</CollapseSection>
-
-	<BookingInfoSection bind:open={bookingOpen} />
+<div class="panel-header sm:col-span-2">
+	<h3 class="section-title">{m.rental_car_more_details_section()}</h3>
+	<button type="button" class="link text-sm no-underline" onclick={expandAll}>{m.rental_car_expand_all()}</button>
 </div>
+
+<CollapseSection title={m.rental_car_drivers_section()} bind:open={driversOpen}>
+	<TextAreaField name="detail_drivers" label={m.rental_car_drivers_section()} rows={3} placeholder={m.rental_car_drivers_placeholder()} class="sm:col-span-2" />
+</CollapseSection>
+
+<BookingInfoSection bind:open={bookingOpen} />

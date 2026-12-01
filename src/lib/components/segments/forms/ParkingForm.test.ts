@@ -26,7 +26,7 @@ test.each(Object.entries(expectedParkingMessages))('catalog message %s matches t
 // Safety net for form-field consolidation.
 test('ParkingForm renders all expected fields', () => {
 	const { body } = render(ParkingForm, { props: {} });
-	for (const f of ['title', 'startDate', 'startTime', 'endDate', 'endTime', 'startTz', 'location', 'confirmationNumber', 'detail_totalCost', 'detail_notes', 'detail_booked']) {
+	for (const f of ['title', 'startDate', 'startTime', 'endDate', 'endTime', 'startTz', 'endTz', 'location', 'confirmationNumber', 'detail_totalCost', 'detail_notes', 'detail_booked']) {
 		expect(body, `expected name="${f}"`).toContain(`name="${f}"`);
 	}
 	expect(body).toMatch(/<input[^>]*name="title"[^>]*required/);
@@ -54,7 +54,8 @@ test('ParkingForm renders its labels and placeholders from the catalog', () => {
 	expect(body).toContain('Start time');
 	expect(body).toContain('End date');
 	expect(body).toContain('End time');
-	expect(body).toMatch(/for="startTz">Timezone<\/label>/);
+	expect(body).toMatch(/for="parking-startTz">Timezone<\/label>/);
+	expect(body).toMatch(/for="parking-endTz">End timezone<\/label>/);
 });
 
 test('ParkingForm reads its labels from the catalog, not literals', () => {
@@ -62,11 +63,6 @@ test('ParkingForm reads its labels from the catalog, not literals', () => {
 	expect(source).toContain("from '$lib/paraglide/messages'");
 	const used = [...new Set([...source.matchAll(/m\.(parking_[a-z_]+)\(\)/g)].map(([, key]) => key))].sort();
 	expect(used).toEqual(Object.keys(expectedParkingMessages).sort());
-	expect(source).toContain('m.datetime_start_date_label()');
-	expect(source).toContain('m.datetime_start_time_label()');
-	expect(source).toContain('m.datetime_end_date_label()');
-	expect(source).toContain('m.datetime_end_time_label()');
-	expect(source).toContain('m.datetime_timezone_label()');
 	expect(source).not.toContain('label="Parking location"');
 	expect(source).not.toContain('label="Start date"');
 	expect(source).not.toContain('label="Start time"');

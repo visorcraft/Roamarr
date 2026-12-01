@@ -12,5 +12,8 @@
 	titlePlaceholder={m.food_title_placeholder()}
 	locationLabel={m.food_address_label()}
 	locationPlaceholder={m.food_address_placeholder()}
-/>
-<TextField name="detail_partySize" label={m.food_party_size_label()} placeholder={m.food_party_size_placeholder()} />
+>
+	{#snippet details()}
+		<TextField name="detail_partySize" label={m.food_party_size_label()} placeholder={m.food_party_size_placeholder()} />
+	{/snippet}
+</StandardPlanForm>

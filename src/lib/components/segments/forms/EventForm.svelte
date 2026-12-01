@@ -3,6 +3,7 @@
 	import CollapseSection from '../CollapseSection.svelte';
 	import DateTimeRangeFields from '../DateTimeRangeFields.svelte';
 	import BookedRow from '../BookedRow.svelte';
+	import BookingInfoSection from '../BookingInfoSection.svelte';
 	import CityAutocomplete from '../CityAutocomplete.svelte';
 	import SelectField from '$lib/components/SelectField.svelte';
 	import TextField from '$lib/components/TextField.svelte';
@@ -92,13 +93,6 @@
 	<TextAreaField name="detail_attendees" label={m.event_attendees_label()} rows={3} placeholder={m.event_attendees_placeholder()} class="sm:col-span-2" />
 </CollapseSection>
 
-<CollapseSection title={m.event_booking_section()} bind:open={bookingOpen}>
-	<TextField name="booking_site" label={m.event_booking_site_label()} placeholder={m.event_booking_site_placeholder()} class="sm:col-span-2" />
-	<TextField name="booking_reference" label={m.event_booking_reference_label()} placeholder={m.event_booking_reference_placeholder()} class="sm:col-span-2" />
-	<TextField name="booking_website" label={m.event_booking_website_label()} placeholder={m.event_booking_website_placeholder()} class="sm:col-span-2" />
-	<TextField name="booking_phone" label={m.event_booking_phone_label()} placeholder={m.event_booking_phone_placeholder()} class="sm:col-span-2" />
-	<TextField name="booking_date" label={m.event_booking_date_label()} type="date" class="sm:col-span-2" />
-	<TextField name="booking_rate" label={m.event_booking_rate_label()} placeholder={m.event_booking_rate_placeholder()} class="sm:col-span-2" />
+<BookingInfoSection bind:open={bookingOpen}>
 	<TextField name="booking_totalCost" label={m.event_total_cost_label()} placeholder={m.event_total_cost_placeholder()} class="sm:col-span-2" />
-	<TextAreaField name="booking_restrictions" label={m.event_restrictions_label()} rows={3} placeholder={m.event_restrictions_placeholder()} class="sm:col-span-2" />
-</CollapseSection>
+</BookingInfoSection>

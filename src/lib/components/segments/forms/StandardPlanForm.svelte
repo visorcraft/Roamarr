@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { getContext } from 'svelte';
+	import { getContext, type Snippet } from 'svelte';
 	import DateTimeRangeFields from '../DateTimeRangeFields.svelte';
 	import BookedRow from '../BookedRow.svelte';
 	import CityAutocomplete from '../CityAutocomplete.svelte';
@@ -34,7 +34,9 @@
 		startTimeLabel = m.datetime_start_time_label(),
 		endDateLabel = m.datetime_end_date_label(),
 		endTimeLabel = m.datetime_end_time_label(),
-		endTimezoneLabel = m.datetime_end_timezone_label()
+		endTimezoneLabel = m.datetime_end_timezone_label(),
+		details,
+		children
 	}: {
 		errors?: Record<string, string>;
 		titleLabel?: string;
@@ -54,6 +56,8 @@
 		endDateLabel?: string;
 		endTimeLabel?: string;
 		endTimezoneLabel?: string;
+		details?: Snippet;
+		children?: Snippet;
 	} = $props();
 
 	let countryCode = $derived(countryCodeProp);
@@ -97,6 +101,10 @@
 
 <TextField name="meetingAt" label={m.plan_rally_time_label()} type="datetime-local" {errors} />
 
+{@render details?.()}
+
 <BookedRow {errors} />
 
 <TextAreaField name="detail_notes" label={m.plan_notes_label()} rows={3} placeholder={m.plan_notes_placeholder()} hint={m.plan_notes_hint()} class="sm:col-span-2" />
+
+{@render children?.()}

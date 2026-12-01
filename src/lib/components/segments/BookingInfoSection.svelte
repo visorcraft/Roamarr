@@ -1,10 +1,11 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import CollapseSection from './CollapseSection.svelte';
 	import TextField from '$lib/components/TextField.svelte';
 	import TextAreaField from '$lib/components/TextAreaField.svelte';
 	import { m } from '$lib/paraglide/messages';
 
-	let { open = $bindable(true) }: { open?: boolean } = $props();
+	let { open = $bindable(true), children }: { open?: boolean; children?: Snippet } = $props();
 </script>
 
 <CollapseSection title={m.booking_section()} bind:open>
@@ -52,4 +53,5 @@
 		rows={3}
 		class="sm:col-span-2"
 	/>
+	{@render children?.()}
 </CollapseSection>

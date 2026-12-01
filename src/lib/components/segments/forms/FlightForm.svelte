@@ -96,34 +96,36 @@
 		</div>
 
 		{#if index === 0}
-			<SelectField
-				name="countryCode"
-				label={m.flight_country_label()}
-				value={countryCode}
-				onchange={(event: Event & { currentTarget: HTMLSelectElement }) => (countryCode = event.currentTarget.value)}
-				{errors}
-			>
-				<option value="">{m.flight_country_placeholder()}</option>
-				{#each COUNTRIES as c (c.code)}
-					<option value={c.code}>{c.name}</option>
-				{/each}
-			</SelectField>
+			<div class="grid gap-4 sm:grid-cols-2">
+				<SelectField
+					name="countryCode"
+					label={m.flight_country_label()}
+					value={countryCode}
+					onchange={(event: Event & { currentTarget: HTMLSelectElement }) => (countryCode = event.currentTarget.value)}
+					{errors}
+				>
+					<option value="">{m.flight_country_placeholder()}</option>
+					{#each COUNTRIES as c (c.code)}
+						<option value={c.code}>{c.name}</option>
+					{/each}
+				</SelectField>
 
-			<Admin1Select {countryCode} name="admin1Code" bind:value={admin1Code} {errors} />
+				<Admin1Select {countryCode} name="admin1Code" bind:value={admin1Code} {errors} />
 
-			<CityAutocomplete
-				{countryCode}
-				{admin1Code}
-				name="cityName"
-				value={cityName}
-				lat={cityLat}
-				lng={cityLng}
-				latName="cityLat"
-				lngName="cityLng"
-				{errors}
-			/>
+				<CityAutocomplete
+					{countryCode}
+					{admin1Code}
+					name="cityName"
+					value={cityName}
+					lat={cityLat}
+					lng={cityLng}
+					latName="cityLat"
+					lngName="cityLng"
+					{errors}
+				/>
 
-			<TextField name="venue" label={m.flight_venue_label()} placeholder={m.flight_venue_placeholder()} class="sm:col-span-2" {errors} />
+				<TextField name="venue" label={m.flight_venue_label()} placeholder={m.flight_venue_placeholder()} class="sm:col-span-2" {errors} />
+			</div>
 
 			{#if !manualOpen}
 				<input type="hidden" name="startTz" value={defaultTimezone} />
@@ -171,15 +173,13 @@
 
 <TextAreaField name="detail_notes" label={m.flight_notes_label()} rows={3} placeholder={m.flight_notes_placeholder()} class="sm:col-span-2" />
 
-<div class="segment-form-section sm:col-span-2">
-	<div class="panel-header">
-		<h3 class="section-title">{m.flight_more_details_section()}</h3>
-		<button type="button" class="link text-sm no-underline" onclick={expandAll}>{m.flight_expand_all()}</button>
-	</div>
-
-	<CollapseSection title={m.flight_passengers_section()} bind:open={passengersOpen}>
-		<TextAreaField name="detail_passengers" label={m.flight_passengers_label()} rows={3} placeholder={m.flight_passengers_placeholder()} class="sm:col-span-2" />
-	</CollapseSection>
-
-	<BookingInfoSection bind:open={bookingOpen} />
+<div class="panel-header sm:col-span-2">
+	<h3 class="section-title">{m.flight_more_details_section()}</h3>
+	<button type="button" class="link text-sm no-underline" onclick={expandAll}>{m.flight_expand_all()}</button>
 </div>
+
+<CollapseSection title={m.flight_passengers_section()} bind:open={passengersOpen}>
+	<TextAreaField name="detail_passengers" label={m.flight_passengers_label()} rows={3} placeholder={m.flight_passengers_placeholder()} class="sm:col-span-2" />
+</CollapseSection>
+
+<BookingInfoSection bind:open={bookingOpen} />

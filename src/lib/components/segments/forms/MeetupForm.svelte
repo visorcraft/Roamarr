@@ -13,5 +13,8 @@
 	locationLabel={m.meetup_location_label()}
 	locationPlaceholder={m.meetup_location_placeholder()}
 	requireEnd={true}
-/>
-<TextField name="detail_attendees" label={m.meetup_attendees_label()} placeholder={m.meetup_attendees_placeholder()} class="sm:col-span-2" />
+>
+	{#snippet details()}
+		<TextField name="detail_attendees" label={m.meetup_attendees_label()} placeholder={m.meetup_attendees_placeholder()} class="sm:col-span-2" />
+	{/snippet}
+</StandardPlanForm>

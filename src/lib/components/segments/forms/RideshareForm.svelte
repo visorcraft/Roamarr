@@ -18,5 +18,8 @@
 	endDateLabel={m.rideshare_dropoff_date_label()}
 	endTimeLabel={m.rideshare_dropoff_time_label()}
 	endTimezoneLabel={m.rideshare_dropoff_timezone_label()}
-/>
-<TextField name="detail_dropoff" label={m.rideshare_dropoff_label()} placeholder={m.rideshare_dropoff_placeholder()} class="sm:col-span-2" />
+>
+	{#snippet details()}
+		<TextField name="detail_dropoff" label={m.rideshare_dropoff_label()} placeholder={m.rideshare_dropoff_placeholder()} class="sm:col-span-2" />
+	{/snippet}
+</StandardPlanForm>

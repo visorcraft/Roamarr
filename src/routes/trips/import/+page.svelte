@@ -1,8 +1,11 @@
 <script lang="ts">
 	import { enhance, type SubmitFunction } from '$app/forms';
+	import Icon from '$lib/components/Icon.svelte';
+	import { useDateFormat } from '$lib/dateFormatContext.svelte';
 
 	let { form } = $props();
 
+	const { formatDate } = useDateFormat();
 	let submitting = $state(false);
 	let previewing = $state(false);
 
@@ -21,10 +24,10 @@
 
 <header class="page-header">
 	<div>
+		<a href="/trips" class="back-link"><Icon name="back" class="h-4 w-4" />Back to trips</a>
 		<h1 class="page-title">Import trips</h1>
 		<p class="page-subtitle">Upload a JSON or CSV file to create trips in bulk.</p>
 	</div>
-	<a href="/trips" class="btn btn-ghost">Back</a>
 </header>
 
 <section class="card mt-6 p-5 sm:p-6">
@@ -42,7 +45,7 @@
 			<p id="file-hint" class="field-help">A .json or .csv export. Preview checks the file without saving; Import creates the trips.</p>
 		</div>
 		<div class="flex flex-wrap gap-2">
-			<button type="submit" name="dryRun" value="true" class="btn btn-primary" disabled={submitting} class:btn-loading={submitting && previewing}>{submitting && previewing ? 'Previewing…' : 'Preview'}</button>
+			<button type="submit" name="dryRun" value="true" class="btn btn-secondary" disabled={submitting} class:btn-loading={submitting && previewing}>{submitting && previewing ? 'Previewing…' : 'Preview'}</button>
 			<button type="submit" name="dryRun" value="false" class="btn btn-primary" disabled={submitting} class:btn-loading={submitting && !previewing}>{submitting && !previewing ? 'Importing…' : 'Import'}</button>
 		</div>
 	</form>
@@ -61,7 +64,7 @@
 				<ul class="mt-3 list-inside list-disc text-sm">
 					{#each form.result.preview as p}
 						<li>
-							<strong>{p.name}</strong>{#if p.startDate} ({p.startDate}){/if}
+							<strong>{p.name}</strong>{#if p.startDate} ({formatDate(p.startDate)}){/if}
 							{#if p.segments.length} — {p.segments.length} segment{p.segments.length === 1 ? '' : 's'}{/if}
 						</li>
 					{/each}

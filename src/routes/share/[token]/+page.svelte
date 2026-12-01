@@ -10,7 +10,7 @@
 	import { groupSegmentsByDay } from '../../trips/[id]/tripDetailHelpers';
 
 	let { data } = $props();
-	const { formatDateTime, formatTime } = useDateFormat();
+	const { formatDate, formatDateTime, formatTime } = useDateFormat();
 	const destinationLabel = $derived(
 		formatDestination(data.trip.destinationCityName, data.trip.destinationCountryCode)
 	);
@@ -70,8 +70,8 @@
 	}
 </script>
 
-<div class="card w-full max-w-3xl p-7 sm:p-8">
-	<p class="text-xs font-medium tracking-wide text-brand uppercase">Shared via {data.instanceName}</p>
+<div class="card w-full max-w-3xl p-5 sm:p-6">
+	<p class="text-xs font-medium tracking-wide text-[var(--theme-brand-readable)] uppercase">Shared via {data.instanceName}</p>
 	<h1 class="page-title mt-2">{data.trip.name}</h1>
 	<p class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted">
 		{#if destinationLabel}
@@ -81,7 +81,7 @@
 			</span>
 		{/if}
 		{#if data.trip.startDate || data.trip.endDate}
-			<span class="font-mono text-xs text-muted">{data.trip.startDate || '—'} → {data.trip.endDate || '—'}</span>
+			<span class="font-mono text-xs text-muted">{formatDate(data.trip.startDate) || '—'} → {formatDate(data.trip.endDate) || '—'}</span>
 		{/if}
 	</p>
 

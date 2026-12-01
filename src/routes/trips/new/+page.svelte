@@ -3,6 +3,8 @@
 	import { enhance } from '$app/forms';
 	import { COUNTRIES } from '$lib/countries';
 	import CityAutocomplete from '$lib/components/segments/CityAutocomplete.svelte';
+	import Icon from '$lib/components/Icon.svelte';
+	import SelectField from '$lib/components/SelectField.svelte';
 	import Admin1Select from '$lib/components/Admin1Select.svelte';
 	import TextField from '$lib/components/TextField.svelte';
 	import TextAreaField from '$lib/components/TextAreaField.svelte';
@@ -59,8 +61,9 @@
 	}
 </script>
 
-<header>
+<header class="page-header">
 	<div>
+		<a href="/trips" class="back-link"><Icon name="back" class="h-4 w-4" />Back to trips</a>
 		<h1 class="page-title">New trip</h1>
 		<p class="page-subtitle">Plan a new journey and set who can see it.</p>
 	</div>
@@ -68,7 +71,7 @@
 
 <section class="card mt-6 p-5 sm:p-6">
 	<form method="POST" class="grid gap-4 sm:grid-cols-2" use:enhance={() => { submitting = true; return async ({ update }) => { await update(); submitting = false; }; }} aria-busy={submitting} oninput={() => (isDirty = true)}>
-		{#if form?.error}<p class="notice notice-error sm:col-span-2">{form.error}</p>{/if}
+		{#if form?.error}<p class="notice notice-error sm:col-span-2" role="alert">{form.error}</p>{/if}
 
 		{#if data.tripTemplates.length}
 			<div class="field sm:col-span-2">
@@ -82,15 +85,11 @@
 			</div>
 		{/if}
 		<TextField name="name" label="Trip name" placeholder="Summer in Lisbon" required disabled={submitting} errors={form?.errors ?? {}} />
-		<div class="field">
-			<label class="label" for="defaultVisibility">Default visibility</label>
-			<select id="defaultVisibility" name="defaultVisibility" class="select {form?.errors?.defaultVisibility ? 'input-error' : ''}" disabled={submitting}>
-				<option value="private">Private</option>
-				<option value="groups">Groups</option>
-				<option value="public">Public</option>
-			</select>
-			{#if form?.errors?.defaultVisibility}<p class="field-error">{form.errors.defaultVisibility}</p>{/if}
-		</div>
+		<SelectField name="defaultVisibility" label="Default visibility" disabled={submitting} errors={form?.errors ?? {}}>
+			<option value="private">Private</option>
+			<option value="groups">Groups</option>
+			<option value="public">Public</option>
+		</SelectField>
 		<div class="field">
 			<label class="label" for="destinationCountryCode">Destination country</label>
 			<select
@@ -114,20 +113,18 @@
 			errors={form?.errors ?? {}}
 			disabled={submitting}
 		/>
-		<div class="field">
-			<CityAutocomplete
-				countryCode={destinationCountryCode}
-				admin1Code={destinationAdmin1Code}
-				name="destinationCityName"
-				value={destinationCityName}
-				lat={destinationCityLat}
-				lng={destinationCityLng}
-				latName="destinationCityLat"
-				lngName="destinationCityLng"
-				errors={form?.errors ?? {}}
-				disabled={submitting}
-			/>
-		</div>
+		<CityAutocomplete
+			countryCode={destinationCountryCode}
+			admin1Code={destinationAdmin1Code}
+			name="destinationCityName"
+			value={destinationCityName}
+			lat={destinationCityLat}
+			lng={destinationCityLng}
+			latName="destinationCityLat"
+			lngName="destinationCityLng"
+			errors={form?.errors ?? {}}
+			disabled={submitting}
+		/>
 		<TextField name="startDate" label="Start date" type="date" disabled={submitting} errors={form?.errors ?? {}} />
 		<TextField name="endDate" label="End date" type="date" disabled={submitting} errors={form?.errors ?? {}} />
 		<TextAreaField name="notes" label="Notes" rows={4} placeholder="Anything worth remembering…" disabled={submitting} class="sm:col-span-2" errors={form?.errors ?? {}} />

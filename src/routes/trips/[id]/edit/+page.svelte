@@ -6,6 +6,8 @@
 	import { TRIP_STATUSES, type TripStatus } from '$lib/tripStatus';
 	import { COUNTRIES } from '$lib/countries';
 	import CityAutocomplete from '$lib/components/segments/CityAutocomplete.svelte';
+	import Icon from '$lib/components/Icon.svelte';
+	import SelectField from '$lib/components/SelectField.svelte';
 	import Admin1Select from '$lib/components/Admin1Select.svelte';
 	import TextField from '$lib/components/TextField.svelte';
 	import TextAreaField from '$lib/components/TextAreaField.svelte';
@@ -40,8 +42,9 @@
 	}
 </script>
 
-<header>
+<header class="page-header">
 	<div class="min-w-0">
+		<a href={`/trips/${data.trip.id}`} class="back-link"><Icon name="back" class="h-4 w-4" />Back to trip</a>
 		<h1 class="page-title truncate">Edit trip</h1>
 		<p class="page-subtitle">Update the details for {data.trip.name}.</p>
 	</div>
@@ -49,18 +52,14 @@
 
 <section class="card mt-6 p-5 sm:p-6">
 	<form method="POST" action="?/save" class="grid gap-4 sm:grid-cols-2" use:enhance={() => { submitting = true; return async ({ update }) => { await update(); submitting = false; }; }} aria-busy={submitting} oninput={() => (isDirty = true)}>
-		{#if form?.error}<p class="notice notice-error sm:col-span-2">{form.error}</p>{/if}
+		{#if form?.error}<p class="notice notice-error sm:col-span-2" role="alert">{form.error}</p>{/if}
 
 		<TextField name="name" label="Trip name" value={data.trip.name} required disabled={submitting} errors={form?.errors ?? {}} />
-		<div class="field">
-			<label class="label" for="defaultVisibility">Default visibility</label>
-			<select id="defaultVisibility" name="defaultVisibility" class="select {form?.errors?.defaultVisibility ? 'input-error' : ''}" disabled={submitting}>
-				<option value="private" selected={data.trip.defaultVisibility === 'private'}>Private</option>
-				<option value="groups" selected={data.trip.defaultVisibility === 'groups'}>Groups</option>
-				<option value="public" selected={data.trip.defaultVisibility === 'public'}>Public</option>
-			</select>
-			{#if form?.errors?.defaultVisibility}<p class="field-error">{form.errors.defaultVisibility}</p>{/if}
-		</div>
+		<SelectField name="defaultVisibility" label="Default visibility" value={data.trip.defaultVisibility} disabled={submitting} errors={form?.errors ?? {}}>
+			<option value="private">Private</option>
+			<option value="groups">Groups</option>
+			<option value="public">Public</option>
+		</SelectField>
 		<div class="field">
 			<label class="label" for="destinationCountryCode">Destination country</label>
 			<select
@@ -84,34 +83,33 @@
 			errors={form?.errors ?? {}}
 			disabled={submitting}
 		/>
-		<div class="field">
-			<CityAutocomplete
-				countryCode={destinationCountryCode}
-				admin1Code={destinationAdmin1Code}
-				name="destinationCityName"
-				value={data.trip.destinationCityName ?? ''}
-				lat={data.trip.destinationCityLat}
-				lng={data.trip.destinationCityLng}
-				latName="destinationCityLat"
-				lngName="destinationCityLng"
-				errors={form?.errors ?? {}}
-				disabled={submitting}
-			/>
-		</div>
+		<CityAutocomplete
+			countryCode={destinationCountryCode}
+			admin1Code={destinationAdmin1Code}
+			name="destinationCityName"
+			value={data.trip.destinationCityName ?? ''}
+			lat={data.trip.destinationCityLat}
+			lng={data.trip.destinationCityLng}
+			latName="destinationCityLat"
+			lngName="destinationCityLng"
+			errors={form?.errors ?? {}}
+			disabled={submitting}
+		/>
 		<TextField name="startDate" label="Start date" type="date" value={data.trip.startDate ?? ''} disabled={submitting} errors={form?.errors ?? {}} />
 		<TextField name="endDate" label="End date" type="date" value={data.trip.endDate ?? ''} disabled={submitting} errors={form?.errors ?? {}} />
-		<div class="field sm:col-span-2">
-			<label class="label" for="status">Status</label>
-			<select id="status" name="status" value={data.trip.status} class="input {form?.errors?.status ? 'input-error' : ''}" disabled={submitting}>
-				{#each TRIP_STATUSES as status}
-					<option value={status}>{statusLabel[status]}</option>
-				{/each}
-			</select>
-			{#if form?.errors?.status}<p class="field-error">{form.errors.status}</p>{/if}
-			{#if data.displayStatus && data.displayStatus !== data.trip.status}
-				<p class="mt-1 text-sm text-muted">Dates in your timezone show this trip as {statusLabel[data.displayStatus]}. The saved status stays {statusLabel[data.trip.status]} unless you change it here.</p>
-			{/if}
-		</div>
+		<SelectField
+			name="status"
+			label="Status"
+			value={data.trip.status}
+			class="sm:col-span-2"
+			disabled={submitting}
+			errors={form?.errors ?? {}}
+			hint={data.displayStatus && data.displayStatus !== data.trip.status ? `Dates in your timezone show this trip as ${statusLabel[data.displayStatus]}. The saved status stays ${statusLabel[data.trip.status]} unless you change it here.` : ''}
+		>
+			{#each TRIP_STATUSES as status}
+				<option value={status}>{statusLabel[status]}</option>
+			{/each}
+		</SelectField>
 		{#if canEditNotes}
 			<TextAreaField name="notes" label="Notes" rows={4} placeholder="Anything worth remembering…" value={data.trip.notes ?? ''} disabled={submitting} class="sm:col-span-2" errors={form?.errors ?? {}} />
 		{/if}
@@ -125,7 +123,7 @@
 </section>
 
 {#if data.owner === true}
-	<section class="card mt-6 border-l-4 border-red-500 p-5 sm:p-6">
+	<section class="card mt-6 border-l-4 border-[var(--theme-danger-border)] p-5 sm:p-6">
 		<h2 class="section-title">Danger zone</h2>
 		<p class="page-subtitle">Deleting this trip cannot be undone.</p>
 		<form method="POST" action="?/delete" class="mt-4">

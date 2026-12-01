@@ -121,7 +121,10 @@
 		</p>
 	</div>
 	<div class="flex flex-wrap gap-2">
-		<a href="/trips/merge" class="btn btn-ghost">Merge</a>
+		<a href="/trips/merge" class="btn btn-ghost">
+			<Icon name="link" class="h-4 w-4" />
+			Merge
+		</a>
 		<a href="/trips/import" class="btn btn-ghost">
 			<Icon name="import" class="h-4 w-4" />
 			Import
@@ -170,7 +173,7 @@
 	<button type="submit" class="btn btn-primary">Apply</button>
 </form>
 
-<div class="mt-4 flex gap-2">
+<div class="mt-4 flex flex-wrap gap-2">
 	<a href={searchHref({ filter: 'active' })} class="btn btn-sm {data.filter === 'active' ? 'btn-primary' : 'btn-ghost'}">Active</a>
 	<a href={searchHref({ filter: 'archived' })} class="btn btn-sm {data.filter === 'archived' ? 'btn-primary' : 'btn-ghost'}">Archived</a>
 	<a href={searchHref({ filter: 'favorites' })} class="btn btn-sm {data.filter === 'favorites' ? 'btn-primary' : 'btn-ghost'}">Favorites</a>
@@ -203,7 +206,7 @@
 		<div class="mb-3 flex flex-wrap items-center justify-between gap-3">
 			<div class="flex flex-wrap items-center gap-2">
 				{#if bulkMode}
-					<button type="button" class="btn btn-primary" onclick={exitBulkMode}>Done</button>
+					<button type="button" class="btn btn-secondary" onclick={exitBulkMode}>Done</button>
 					<button
 						type="button"
 						class="btn btn-ghost"
@@ -212,11 +215,11 @@
 					>
 						{allOwnedSelected ? 'Clear' : 'Select all'}
 					</button>
-					<span class="text-sm text-[var(--theme-muted)]">{selectedCount} selected</span>
-					<button formaction="?/favorite" class="btn btn-primary" disabled={selectedCount === 0}>Favorite</button>
-					<button formaction="?/archive" class="btn btn-primary" disabled={selectedCount === 0}>Archive</button>
-					<button formaction="?/unfavorite" class="btn btn-primary" disabled={selectedCount === 0}>Unfavorite</button>
-					<button formaction="?/unarchive" class="btn btn-primary" disabled={selectedCount === 0}>Unarchive</button>
+					<span class="text-sm muted">{selectedCount} selected</span>
+					<button formaction="?/favorite" class="btn btn-secondary" disabled={selectedCount === 0}>Favorite</button>
+					<button formaction="?/archive" class="btn btn-secondary" disabled={selectedCount === 0}>Archive</button>
+					<button formaction="?/unfavorite" class="btn btn-secondary" disabled={selectedCount === 0}>Unfavorite</button>
+					<button formaction="?/unarchive" class="btn btn-secondary" disabled={selectedCount === 0}>Unarchive</button>
 					<button
 						type="button"
 						class="btn btn-danger"

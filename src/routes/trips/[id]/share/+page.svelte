@@ -15,24 +15,24 @@
 	let calendarBusy = $state(false);
 	const userShares = $derived(data.shares.filter((s) => s.email));
 	const groupShares = $derived(data.shares.filter((s) => s.groupName));
-	const { formatDateTime } = useDateFormat();
+	const { formatDate } = useDateFormat();
 
 	function expiryLabel(iso: string, expired: boolean): string {
 		const zone = formatZoneLabel(iso, data.ownerTimezone) || data.ownerTimezone;
-		const when = formatDateTime(iso, { timeZone: data.ownerTimezone });
+		const when = formatDate(iso);
 		return `${expired ? 'Expired' : 'Expires'} ${when} (${zone})`;
 	}
 </script>
 
 <header class="page-header">
 	<div class="min-w-0">
+		<a href={`/trips/${data.trip.id}`} class="back-link"><Icon name="back" class="h-4 w-4" />Back to trip</a>
 		<h1 class="page-title truncate">Share trip</h1>
 		<p class="page-subtitle">Control who can see {data.trip.name}.</p>
 	</div>
-	<a href={`/trips/${data.trip.id}`} class="btn btn-ghost">Back to trip</a>
 </header>
 
-{#if form?.error}<p class="notice notice-error mt-6">{form.error}</p>{/if}
+{#if form?.error}<p class="notice notice-error mt-6" role="alert">{form.error}</p>{/if}
 
 <section class="card mt-6 p-5 sm:p-6">
 	<h2 class="section-title mb-3">Shared with people</h2>
@@ -57,7 +57,7 @@
 								<option value="read" selected={s.permission === 'read'}>Read</option>
 								<option value="edit" selected={s.permission === 'edit'}>Edit</option>
 							</select>
-							<button class="btn btn-ghost">Update</button>
+							<button class="btn btn-ghost btn-sm">Update</button>
 						</form>
 						<form method="POST" action="?/setShowDetails">
 							<input type="hidden" name="shareId" value={s.id} />
@@ -76,11 +76,11 @@
 		<p class="empty-text py-4 text-left">Not shared with anyone yet.</p>
 	{/if}
 	{#if data.invitations.length}
-		<h3 class="mt-6 font-semibold">Pending invitations</h3>
+		<h3 class="subsection-title mt-6">Pending invitations</h3>
 		<ul class="list-stack mt-2">
 			{#each data.invitations as invitation (invitation.id)}
 				<li class="list-item flex items-center justify-between gap-3">
-					<div><p class="list-title text-sm">{invitation.email}</p><p class="field-help uppercase">{invitation.permission} · expires {invitation.expiresAt.slice(0, 10)}</p></div>
+					<div><p class="list-title text-sm">{invitation.email}</p><p class="field-help uppercase">{invitation.permission} · expires {formatDate(invitation.expiresAt)}</p></div>
 					<form method="POST" action="?/revokeInvitation"><input type="hidden" name="invitationId" value={invitation.id} /><ConfirmButton class="btn btn-danger" message="Revoke this invitation?">Revoke</ConfirmButton></form>
 				</li>
 			{/each}
@@ -120,7 +120,7 @@
 									<option value="read" selected={s.permission === 'read'}>Read</option>
 									<option value="edit" selected={s.permission === 'edit'}>Edit</option>
 								</select>
-								<button class="btn btn-ghost">Update</button>
+								<button class="btn btn-ghost btn-sm">Update</button>
 							</form>
 							<form method="POST" action="?/setShowDetails">
 								<input type="hidden" name="shareId" value={s.id} />
@@ -170,7 +170,7 @@
 			{/if}
 		</div>
 		<div class="mt-2 flex items-center gap-2">
-			<p class="code-chip flex-1">/share/{data.trip.publicToken}</p>
+			<p class="code-chip flex-1 px-2.5 text-xs leading-relaxed">{data.publicShareUrl}</p>
 			<CopyButton text={data.publicShareUrl} class="btn btn-ghost shrink-0" label="Copy link" />
 		</div>
 		<form method="POST" action="?/revokePublic" class="mt-3">

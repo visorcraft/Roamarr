@@ -662,11 +662,10 @@ describe('print itinerary page theming', () => {
 		}
 	});
 
-	test('every fixed-palette text class carries a theme colour override', () => {
+	test('no fixed-palette text class remains', () => {
 		const tags =
 			template.match(/<[a-z0-9]+\b[^>]*\btext-(?:white|slate-\d{2,3}|indigo-\d{2,3})\b[^>]*>/g) ?? [];
-		expect(tags.length).toBeGreaterThan(0);
-		for (const tag of tags) expect(tag, tag).toMatch(/\bstyle="[^"]*\bcolor: var\(--theme-/);
+		expect(tags).toEqual([]);
 	});
 
 	test('the date arrow and companion details inherit the themed text colour', () => {

@@ -649,9 +649,9 @@ test('share page renders expiry in the owner timezone and inline permission cont
 
 	expect(body).toContain('badge-green');
 	expect(body).toContain('Active');
-	expect(body).toContain('Expires 2027-07-01 2:30 PM (EDT)');
+	expect(body).toContain('Expires 2027-07-01 (EDT)');
 	expect(body).toContain('badge-amber');
-	expect(body).toContain('Expired 2020-01-15 10:00 AM (EST)');
+	expect(body).toContain('Expired 2020-01-15 (EST)');
 	expect(body.match(/action="\?\/setPermission"/g)).toHaveLength(2);
 	expect(body).toContain('aria-label="Permission"');
 	expect(body).toContain('name="shareId"');

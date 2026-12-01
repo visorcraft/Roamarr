@@ -324,7 +324,7 @@
 						{ href: '/profile/email_processing', label: 'Email Settings', activePaths: ['/profile/email_parsing', '/profile/email_sender'] },
 						...(data.allowUserMcpClients ? [{ href: '/profile/mcp-clients', label: 'MCP Clients' }] : []),
 						{ href: '/profile/api-keys', label: 'API Keys' },
-						{ href: '/profile/security', label: 'Security' }
+						{ href: '/profile/security', label: 'Security', activePaths: ['/profile/change-password'] }
 					]
 				},
 				{ href: '/profile/documents', label: 'Documents', icon: 'document' },
@@ -366,7 +366,7 @@
 					]
 				},
 				{ href: '/users', label: 'Users', icon: 'users' },
-				{ href: '/fare-providers', label: 'Fare providers', icon: 'card' },
+				{ href: '/fare-providers', label: 'Fare Providers', icon: 'card' },
 				{
 					href: '/database-maintenance',
 					label: 'Maintenance',
@@ -386,7 +386,7 @@
 	const STORAGE_KEY = 'roamarr.sidebar.sections';
 
 	const path = $derived(page.url.pathname);
-	const standalone = $derived(!data.user || /^\/(login|setup|register|share)(\/|$)/.test(path));
+	const standalone = $derived(!data.user || /^\/(login|setup|register|forgot-password|reset-password|invite|oauth\/authorize|boot-error|share)(\/|$)/.test(path));
 	const visibleSections = $derived(SECTIONS.filter((s) => !s.admin || data.user?.role === 'admin'));
 	const activeItems = $derived(
 		Object.fromEntries(visibleSections.map((s) => [s.label, activeItemHref(path, s.items)]))
@@ -472,7 +472,7 @@
 <svelte:head>
 	{#if data.themeId === 'system'}
 		<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f5f5" />
-		<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0a0e1a" />
+		<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#181818" />
 	{:else}
 		<meta name="theme-color" content={data.themeColor} />
 	{/if}
@@ -618,7 +618,8 @@
 			<div class="app-sidebar-footer border-t p-3">
 				<a
 					href="/about"
-					class="app-version-link flex items-center gap-3 rounded-lg px-3 py-2 transition"
+					aria-current={path.startsWith('/about') ? 'page' : undefined}
+					class="app-version-link flex items-center gap-3 rounded-lg px-3 py-2 transition {path.startsWith('/about') ? 'app-version-link-active' : ''}"
 					title="{data.appName} {data.appVersion}"
 				>
 					<Icon name="info" class="h-5 w-5" />

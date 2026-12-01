@@ -13,7 +13,7 @@ export const THEMES = [
 		name: 'Follow system',
 		description: 'Browser light/dark preference',
 		colorScheme: 'dark light',
-		themeColor: '#0a0e1a'
+		themeColor: '#181818'
 	},
 	{
 		id: 'light',

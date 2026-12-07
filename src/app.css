@@ -1703,6 +1703,15 @@ button.card:hover,
 		--trip-readable-strong: var(--theme-strong, #ffffff);
 		text-shadow: none;
 	}
+	/* The actions button itself: in the themes that draw .btn-primary as --theme-active, that tint is the
+	   brand colour over transparent, so over the map it becomes dark text on near-black and the hover
+	   change disappears. Same tint, mixed into the solid panel colour instead, as on a plain trip page.
+	   Themes with a solid brand button don't read these tokens there and keep their look. */
+	.trip-hero--map .app-user-summary {
+		--theme-active: color-mix(in oklab, var(--theme-brand) 18%, var(--theme-panel-solid));
+		--theme-active-strong: color-mix(in oklab, var(--theme-brand) 28%, var(--theme-panel-solid));
+		text-shadow: none;
+	}
 	.trip-hero--map .trip-hero-content :where(.back-link, .app-user-menu, .trip-poster-form) {
 		pointer-events: auto;
 	}

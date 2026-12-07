@@ -72,3 +72,15 @@ test('the actions menu inside the map hero resets the hero\'s white text and sha
 	expect(rule).toMatch(/--trip-readable-strong: var\(--theme-strong, /);
 	expect(rule).toMatch(/text-shadow: none;/);
 });
+
+test('the actions button inside the map hero uses an opaque tint, not one over transparent', () => {
+	// --theme-active(-strong) is the brand colour over transparent; over the map that turns the
+	// .btn-primary actions button into dark text on near-black. Same percentages, on the solid panel.
+	const rule = code.match(/\.trip-hero--map \.app-user-summary \{([^}]*)\}/)?.[1] ?? '';
+	for (const token of ['--theme-active', '--theme-active-strong']) {
+		const root = code.match(new RegExp(`${token}: color-mix\\(in oklab, var\\(--theme-brand\\) (\\d+%), transparent\\);`))?.[1];
+		expect(root).toBeDefined();
+		expect(rule).toContain(`${token}: color-mix(in oklab, var(--theme-brand) ${root}, var(--theme-panel-solid));`);
+	}
+	expect(rule).toMatch(/text-shadow: none;/);
+});

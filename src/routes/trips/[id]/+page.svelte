@@ -891,8 +891,9 @@
 		{#if data.nextCity && data.tileConfig}
 			<div class="trip-hero-map-layer">
 				<TripMap fill lat={data.nextCity.lat} lng={data.nextCity.lng} cityName={data.nextCity.cityName} tileUrls={data.tileConfig.tileUrls} attribution={data.tileConfig.attribution} tracks={gpxTracks} onExpand={() => (globeOpen = true)} />
+				<!-- Inside the map layer, after the map: darkens the map but stays under its controls. -->
+				<div class="trip-hero-map-scrim"></div>
 			</div>
-			<div class="trip-hero-map-scrim"></div>
 		{/if}
 		<div class="trip-hero-scrim"></div>
 

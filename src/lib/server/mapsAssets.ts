@@ -10,8 +10,10 @@ import { getDatabasePath } from './paths';
 // The 5400x2700 single file is ~2.5MB and decodes safely in the browser without any
 // server-side image processing. Swap this URL for a higher-resolution equirectangular
 // day map if you later add downscaling tooling; everything else stays the same.
+// NASA moved Earth Observatory to science.nasa.gov: the old eoimages.gsfc.nasa.gov host no
+// longer answers, and the same file (same name, 2,566,770 bytes) is served from assets.science.nasa.gov.
 export const MAP_TEXTURE_URL =
-	'https://eoimages.gsfc.nasa.gov/images/imagerecords/73000/73909/world.topo.bathy.200412.3x5400x2700.jpg';
+	'https://assets.science.nasa.gov/content/dam/science/esd/eo/images/bmng/bmng-topography-bathymetry/december/world.topo.bathy.200412.3x5400x2700.jpg';
 
 const TEXTURE_TIMEOUT_MS = 5 * 60 * 1000;
 export const MAX_MAP_TEXTURE_BYTES = 25 * 1024 * 1024;

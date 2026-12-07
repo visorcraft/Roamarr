@@ -12,6 +12,8 @@ export interface DateFormatContext {
 	readonly datetimeFormat: string;
 	/** Per-user time-of-day preference; drives `formatTime`. */
 	readonly timeFormat: '12h' | '24h';
+	/** Zone for timestamps when the caller passes none: the user's profile zone, else the instance default. */
+	readonly timeZone?: string;
 }
 
 const KEY = Symbol('dateFormat');
@@ -59,7 +61,7 @@ export function useDateFormat() {
 				format: opts?.format ?? ((opts?.dateStyle || opts?.timeStyle) ? undefined : ctx.datetimeFormat),
 				dateStyle: opts?.dateStyle,
 				timeStyle: opts?.timeStyle,
-				timeZone: opts?.timeZone
+				timeZone: opts?.timeZone ?? ctx.timeZone
 			}),
 		formatTime: (iso: string | null | undefined, timeZone = 'UTC') =>
 			formatTimeBase(iso, timeZone, ctx.timeFormat === '12h' ? 'h:mm a' : 'HH:mm')

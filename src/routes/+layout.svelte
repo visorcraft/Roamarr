@@ -29,6 +29,9 @@
 		},
 		get timeFormat() {
 			return data.timeFormat;
+		},
+		get timeZone() {
+			return data.timeZone;
 		}
 	});
 	let open = $state(false);

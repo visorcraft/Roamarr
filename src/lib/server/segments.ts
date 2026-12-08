@@ -67,7 +67,7 @@ export function addSegment(
 		details?: object;
 		meetingPoint?: string;
 		meetingAt?: string;
-		paymentStatus?: string;
+		paymentStatus?: string | null;
 		paymentDueDate?: string | null;
 	}
 ) {
@@ -106,9 +106,10 @@ export function addSegment(
 	return seg;
 }
 
-function normalizePaymentStatus(raw?: string | null): string {
-	if (!raw) return 'quoted';
+function normalizePaymentStatus(raw?: string | null): string | null {
+	if (raw == null) return null;
 	const s = raw.trim();
+	if (!s) return null;
 	if (!SEGMENT_PAYMENT_STATUSES.includes(s as (typeof SEGMENT_PAYMENT_STATUSES)[number])) {
 		throw error(400, `Invalid payment status: ${s}`);
 	}
@@ -168,7 +169,7 @@ export function updateSegment(
 		details?: object;
 		meetingPoint?: string;
 		meetingAt?: string;
-		paymentStatus?: string;
+		paymentStatus?: string | null;
 		paymentDueDate?: string | null;
 	}
 ) {
@@ -179,7 +180,7 @@ export function updateSegment(
 	const isOwner = trip.ownerId === userId;
 	const endTz = i.endTz ?? i.startTz;
 	const { meetingPoint, meetingAt } = normalizeMeetingAt(i);
-	const paymentStatus = i.paymentStatus ? normalizePaymentStatus(i.paymentStatus) : undefined;
+	const paymentStatus = i.paymentStatus !== undefined ? normalizePaymentStatus(i.paymentStatus) : undefined;
 	// Editors without details must not blank out stored confirmation/details.
 	// Shared editors can only reference their own cards, so a blank cardId means
 	// "none of mine": only the trip owner may clear or replace the stored card.
@@ -204,7 +205,7 @@ export function updateSegment(
 		meeting_at: meetingAt,
 		payment_due_date: i.paymentDueDate
 	};
-	if (paymentStatus) {
+	if (paymentStatus !== undefined) {
 		patch.payment_status = paymentStatus;
 	}
 	assertEndNotBeforeStart(patch.start_at as string, patch.end_at);
@@ -325,7 +326,7 @@ export function patchSegment(
 		confirmationNumber?: string | null;
 		notes?: string;
 		details?: Record<string, unknown>;
-		paymentStatus?: string;
+		paymentStatus?: string | null;
 	}
 ) {
 	// Resolve segment first to get tripId; ownership check follows.

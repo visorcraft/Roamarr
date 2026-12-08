@@ -700,7 +700,7 @@ test('duplicateTrip 404s for non-owner and copies details for the owner', () => 
 	expect(copySegs[0]!.confirmation_number).toBeNull();
 	expect(copySegs[0]!.details_json).toBe('{"seat":"12A"}');
 	expect(copySegs[0]!.status).toBe('planned');
-	expect(copySegs[0]!.payment_status).toBe('quoted');
+	expect(copySegs[0]!.payment_status).toBeNull();
 });
 
 test('duplicateTrip keeps owner fidelity, strips booking identifiers, and arms flight reminders', () => {
@@ -789,7 +789,7 @@ test('duplicateTrip keeps owner fidelity, strips booking identifiers, and arms f
 	expect(flightCopy.meeting_at).toBe('2027-06-01T12:30:00.000Z');
 	expect(Number(flightCopy.day_sort_order)).toBe(4);
 	expect(flightCopy.status).toBe('planned');
-	expect(flightCopy.payment_status).toBe('quoted');
+	expect(flightCopy.payment_status).toBeNull();
 	expect(flightCopy.confirmation_number).toBeNull();
 	expect(Number(flightCopy.card_id)).toBe(ownCard.id);
 	const flightDetails = JSON.parse(String(flightCopy.details_json));
@@ -802,7 +802,7 @@ test('duplicateTrip keeps owner fidelity, strips booking identifiers, and arms f
 	expect(hotelCopy.end_tz).toBe('Europe/Paris');
 	expect(hotelCopy.day_sort_order).toBeNull();
 	expect(hotelCopy.status).toBe('planned');
-	expect(hotelCopy.payment_status).toBe('quoted');
+	expect(hotelCopy.payment_status).toBeNull();
 	expect(hotelCopy.confirmation_number).toBeNull();
 	expect(hotelCopy.card_id).toBeNull();
 	expect(JSON.parse(String(hotelCopy.details_json))).toEqual({ notes: 'quiet room' });

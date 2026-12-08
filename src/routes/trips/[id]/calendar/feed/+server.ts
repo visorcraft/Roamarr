@@ -25,10 +25,10 @@ export const GET: RequestHandler = ({ params, url, getClientAddress }) => {
 	if (!token) throw error(404, 'Not found');
 
 	const t = tripsRepo.getTripByCalendarToken(token);
-	if (!t || t.id !== tripId || isExpired(t.calendarTokenExpiresAt)) throw error(404, 'Not found');
+	if (!t || t.id !== tripId) throw error(404, 'Not found');
 
 	const owner = usersRepo.getUserById(t.ownerId);
-	if (!owner || owner.disabled) throw error(404, 'Not found');
+	if (!owner || owner.disabled || isExpired(t.calendarTokenExpiresAt, owner.timezone)) throw error(404, 'Not found');
 
 	const segs = listSegmentsForTrip(t.id);
 	const projection = viewerProjection(t, segs);

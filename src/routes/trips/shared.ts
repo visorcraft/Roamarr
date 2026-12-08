@@ -139,7 +139,8 @@ export function duplicateTrip(ownerId: number, tripId: number) {
 			meeting_at: s.meetingAt,
 			day_sort_order: s.daySortOrder != null ? BigInt(s.daySortOrder) : null,
 			status: 'planned',
-			payment_status: 'quoted',
+			// A copy is a new plan, not a received quote.
+			payment_status: null,
 			confirmation_number: null,
 			details_json: stripBookingIdentifiersFromDetailsJson(s.detailsJson),
 			card_id: cardId != null ? BigInt(cardId) : null

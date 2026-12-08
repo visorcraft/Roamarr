@@ -42,6 +42,15 @@ describe('formatDateTime', () => {
 		);
 	});
 
+	it('does not shift a wall time that has no offset', () => {
+		expect(formatDateTime('2026-07-29T14:52', { timeZone: 'Europe/Berlin', format: 'yyyy-MM-dd HH:mm' })).toBe(
+			'2026-07-29 14:52'
+		);
+		expect(formatDateTime('2030-01-01', { timeZone: 'America/Chicago', format: 'yyyy-MM-dd HH:mm' })).toBe(
+			'2030-01-01 00:00'
+		);
+	});
+
 	it('respects offset in input before converting', () => {
 		expect(formatDateTime('2024-07-08T12:34:00-05:00', { timeZone: 'UTC' })).toBe(
 			'2024-07-08 5:34 PM'

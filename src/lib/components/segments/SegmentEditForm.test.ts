@@ -131,6 +131,7 @@ const expectedMessages: Record<string, string> = {
 	segment_edit_ends_label: 'Ends',
 	segment_edit_confirmation_label: 'Confirmation #',
 	segment_edit_payment_status_label: 'Payment status',
+	segment_edit_payment_status_none: 'None',
 	segment_edit_payment_status_quoted: 'Quoted',
 	segment_edit_payment_status_deposit_paid: 'Deposit paid',
 	segment_edit_payment_status_fully_paid: 'Fully paid',
@@ -188,7 +189,9 @@ test('SegmentEditForm renders payment status options from the catalog', () => {
 	const { body } = render(SegmentEditForm, {
 		props: { segment: { ...segment, paymentStatus: 'deposit_paid' }, tripId: 7, onCancel: () => {} }
 	});
+	expect(body).toContain('>None</option>');
 	expect(body).toContain('>Quoted</option>');
+	expect(body).toContain('name="detail_booked"');
 	expect(body).toContain('>Deposit paid</option>');
 	expect(body).toContain('>Fully paid</option>');
 	expect(body).toContain('>Refunded</option>');

@@ -11,9 +11,9 @@ import type { PageServerLoad } from './$types';
 export function _loadByToken(token: string) {
 	if (!token) throw error(404, 'Not found');
 	const t = tripsRepo.getTripByPublicToken(token);
-	if (!t || isExpired(t.publicTokenExpiresAt)) throw error(404, 'Not found');
+	if (!t) throw error(404, 'Not found');
 	const owner = usersRepo.getUserById(t.ownerId);
-	if (!owner || owner.disabled) throw error(404, 'Not found');
+	if (!owner || owner.disabled || isExpired(t.publicTokenExpiresAt, owner.timezone)) throw error(404, 'Not found');
 	const segs = listSegmentsForTrip(t.id);
 	return { instanceName: getSettings().instanceName, trip: viewerProjection(t, segs, false) };
 }

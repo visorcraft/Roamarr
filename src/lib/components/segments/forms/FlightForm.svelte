@@ -136,7 +136,7 @@
 				<TextField name="detail_departAirport" label={m.flight_departure_airport_label()} placeholder={m.flight_departure_airport_placeholder()} />
 				<TextField name="detail_arriveAirport" label={m.flight_arrival_airport_label()} placeholder={m.flight_arrival_airport_placeholder()} />
 				<TextField name="startTime" label={m.flight_departure_time_label()} type="time" />
-				<TextField name="endDate" label={m.flight_arrival_date_label()} type="date" errorKey={['endAt']} {errors} />
+				<TextField name="endDate" label={m.flight_arrival_date_label()} type="date" errorKey={['endAt']} follows="startDate" min={defaultStartDate} {errors} />
 				<TextField name="endTime" label={m.flight_arrival_time_label()} type="time" />
 				<div class="field sm:col-span-2">
 					<label class="label" for="startTz">{m.flight_timezone_label()}</label>

@@ -146,7 +146,7 @@ export const load: PageServerLoad = ({ locals }) => {
 		tripName: string;
 		title: string;
 		paymentDueDate: string;
-		paymentStatus: string;
+		paymentStatus: string | null;
 	}[] = [];
 	if (editableIds.length > 0) {
 		const tripMap = new Map(viewable.map((t) => [t.id, t.name]));

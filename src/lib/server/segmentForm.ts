@@ -5,6 +5,22 @@ export function combineDateTime(date: string | undefined, time: string | undefin
 	return `${date}T${normalized}`;
 }
 
+/**
+ * An end date that matches the start, with no end time, means "no end".
+ * Filling the end picker with the start date must not become midnight, which
+ * is before any same-day start time.
+ */
+export function optionalEndDateTime(
+	startDate: string | undefined,
+	endDate: string | undefined,
+	endTime: string | undefined
+): string | undefined {
+	if (!endDate) return undefined;
+	const time = (endTime ?? '').trim();
+	if (startDate && endDate === startDate && time === '') return undefined;
+	return combineDateTime(endDate, time);
+}
+
 export function parseSegmentDetails(form: FormData): object | undefined {
 	const details: Record<string, unknown> = {};
 	const bookingInfo: Record<string, string> = {};

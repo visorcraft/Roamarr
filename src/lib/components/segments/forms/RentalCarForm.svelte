@@ -40,7 +40,7 @@
 			<TimezoneSelect id="startTz" name="startTz" value={tripDefaults?.timezone || 'UTC'} class="input {errors.startTz ? 'input-error' : ''}" />
 			{#if errors.startTz}<p class="field-error">{errors.startTz}</p>{/if}
 		</div>
-		<TextField name="endDate" label={m.rental_car_dropoff_date_label()} type="date" required errorKey={['endDate', 'endAt']} {errors} />
+		<TextField name="endDate" label={m.rental_car_dropoff_date_label()} type="date" required errorKey={['endDate', 'endAt']} follows="startDate" min={tripDefaults?.startDate || undefined} {errors} />
 		<TextField name="endTime" label={m.rental_car_dropoff_time_label()} type="time" />
 		<div class="field">
 			<label class="label" for="endTz">{m.rental_car_dropoff_timezone_label()}</label>

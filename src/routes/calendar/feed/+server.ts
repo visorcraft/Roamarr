@@ -57,7 +57,7 @@ export const GET: RequestHandler = ({ url, getClientAddress }) => {
 	if (!token) throw error(404, 'Not found');
 
 	const u = usersRepo.getUserByCalendarToken(token);
-	if (!u || u.disabled || isExpired(u.calendar_token_expires_at)) throw error(404, 'Not found');
+	if (!u || u.disabled || isExpired(u.calendar_token_expires_at, u.timezone)) throw error(404, 'Not found');
 
 	const userId = Number(u.id);
 	const tripIds = tripsRepo.listViewableTripIdsForUser(userId);

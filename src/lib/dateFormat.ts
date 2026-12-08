@@ -1,4 +1,5 @@
 import { DateTime } from 'luxon';
+import { parseForDisplay } from './wallTime';
 
 export const DEFAULT_DATE_FORMAT = 'yyyy-MM-dd';
 export const DEFAULT_DATETIME_FORMAT = 'yyyy-MM-dd h:mm a';
@@ -42,20 +43,19 @@ interface FormatOptions {
 export function formatDateTime(iso: string | null | undefined, opts: FormatOptions = {}): string {
 	if (!iso) return '';
 	try {
-		if (opts.format) {
-			const dt = DateTime.fromISO(iso).setZone(opts.timeZone ?? 'utc');
-			if (!dt.isValid) return iso;
-			return dt.toFormat(opts.format);
-		}
+		const zone = opts.timeZone ?? 'utc';
+		// Offset-less values are wall time in the display zone. Converting them
+		// as if they were UTC instants shifts the clock (PR #23).
+		const dt = parseForDisplay(iso, zone);
+		if (!dt.isValid) return iso;
+		if (opts.format) return dt.toFormat(opts.format);
 		if (opts.dateStyle || opts.timeStyle) {
 			return new Intl.DateTimeFormat('en-US', {
 				dateStyle: opts.dateStyle ?? 'medium',
 				timeStyle: opts.timeStyle ?? 'short',
-				...(opts.timeZone ? { timeZone: opts.timeZone } : {})
-			}).format(new Date(iso));
+				timeZone: zone
+			}).format(dt.toJSDate());
 		}
-		const dt = DateTime.fromISO(iso).setZone(opts.timeZone ?? 'utc');
-		if (!dt.isValid) return iso;
 		return dt.toFormat(DEFAULT_DATETIME_FORMAT);
 	} catch {
 		return iso;

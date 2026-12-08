@@ -3,6 +3,7 @@
 	import TimezoneSelect from '$lib/components/TimezoneSelect.svelte';
 	import { m } from '$lib/paraglide/messages';
 	import { SEGMENT_CITY_DEFAULTS_KEY, type SegmentCityDefaults } from './segmentCityDefaults';
+	import { endDateFollowsStart } from '$lib/endDateFollowsStart';
 
 	const tripDefaults = getContext<SegmentCityDefaults | undefined>(SEGMENT_CITY_DEFAULTS_KEY);
 	const defaultStartDate = $derived(tripDefaults?.startDate || undefined);
@@ -65,6 +66,8 @@
 			id="{idPrefix}-endDate"
 			name="endDate"
 			type="date"
+			min={defaultStartDate}
+			use:endDateFollowsStart={'startDate'}
 			class="input {errors.endDate || errors.endAt ? 'input-error' : ''}"
 			required={requireEnd}
 		/>

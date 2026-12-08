@@ -6,6 +6,7 @@ import { Validator } from '$lib/server/validation';
 import { deleteSegment, deleteSegments, updateSegment } from '$lib/server/segments';
 import { SEGMENT_PAYMENT_STATUSES } from '$lib/server/db/mongrelSchema';
 import { resolveCitySelection } from '$lib/server/cities';
+import { localToUtc } from '$lib/server/tz';
 
 export const load: PageServerLoad = ({ params }) => {
 	throw redirect(308, `/trips/${params.id}`);
@@ -96,14 +97,35 @@ export const actions: Actions = {
 		const cardId = f.get('cardId') ? v.positiveId(f.get('cardId'), 'cardId') : undefined;
 		const paymentStatusRaw = f.get('paymentStatus');
 		const paymentStatus =
-			paymentStatusRaw && String(paymentStatusRaw).trim()
-				? v.enumValue(
-						String(paymentStatusRaw).trim(),
-						SEGMENT_PAYMENT_STATUSES as readonly string[],
-						'paymentStatus'
-					)
-				: undefined;
+			paymentStatusRaw == null
+				? undefined
+				: String(paymentStatusRaw).trim()
+					? v.enumValue(
+							String(paymentStatusRaw).trim(),
+							SEGMENT_PAYMENT_STATUSES as readonly string[],
+							'paymentStatus'
+						)
+					: null;
 		const paymentDueDate = v.date(f.get('paymentDueDate'), 'paymentDueDate');
+		if (f.get('detail_booked_present') === '1') {
+			const booked = f.get('detail_booked') === 'on';
+			const base =
+				details && typeof details === 'object' && !Array.isArray(details)
+					? { ...(details as Record<string, unknown>) }
+					: {};
+			if (booked) base.booked = true;
+			else delete base.booked;
+			details = Object.keys(base).length ? base : undefined;
+		}
+		if (localStart && endAt && startTz && !v.errors.localStart && !v.errors.endAt) {
+			try {
+				const startUtc = localToUtc(localStart, startTz);
+				const endUtc = localToUtc(endAt, endTz || startTz);
+				if (endUtc < startUtc) v.addError('endAt', 'End must not be before the start');
+			} catch {
+				// Invalid zone or datetime is already recorded by the field validators.
+			}
+		}
 
 		if (!v.ok()) return fail(400, { error: v.failMessage(), errors: v.errors });
 

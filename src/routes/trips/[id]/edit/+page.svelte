@@ -96,7 +96,7 @@
 			disabled={submitting}
 		/>
 		<TextField name="startDate" label="Start date" type="date" value={data.trip.startDate ?? ''} disabled={submitting} errors={form?.errors ?? {}} />
-		<TextField name="endDate" label="End date" type="date" value={data.trip.endDate ?? ''} disabled={submitting} errors={form?.errors ?? {}} />
+		<TextField name="endDate" label="End date" type="date" value={data.trip.endDate ?? ''} follows="startDate" min={data.trip.startDate || undefined} disabled={submitting} errors={form?.errors ?? {}} />
 		<SelectField
 			name="status"
 			label="Status"

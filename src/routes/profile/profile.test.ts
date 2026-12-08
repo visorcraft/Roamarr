@@ -637,6 +637,13 @@ test('regenerate user calendar token stores valid expiries verbatim', () => {
 	expect(row.calendar_token_expires_at).toBe('2030-01-01T00:00:00Z');
 });
 
+test('regenerate user calendar token stores datetime-local expiry as UTC in the user zone', () => {
+	const u = makeUser(kit, { email: 'cal-wall@x.c', passwordHash: 'x', displayName: 'Cal', timezone: 'America/Chicago' });
+	_regenerateUserCalendarToken(u.id, '2030-01-15T15:30');
+	const row = kit.selectFrom(users).where(eq(users.id, BigInt(u.id))).executeSync()[0]!;
+	expect(row.calendar_token_expires_at).toBe('2030-01-15T21:30:00.000Z');
+});
+
 test('regenerateCalendarToken action rejects a malformed expiry', async () => {
 	const u = makeUser(kit, { email: 'cal-action-bad@x.c', passwordHash: 'x', displayName: 'Cal', calendarToken: 'old-token' });
 	const cookies = { set: vi.fn(), get: vi.fn() };

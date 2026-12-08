@@ -128,6 +128,18 @@ test('addMedication rejects an end before the start, including wall time in a pr
 	expect(same.endsAt).toBe('2026-07-10T10:00:00Z');
 });
 
+test('addMedication stores offset-less wall time as UTC in the caller zone', () => {
+	const { u, t } = seed();
+	const med = addMedication(
+		u.id,
+		t.id,
+		{ name: 'Claritin', startsAt: '2026-07-10T09:00', endsAt: '2026-07-10T21:00' },
+		'America/Chicago'
+	);
+	expect(med.startsAt).toBe('2026-07-10T14:00:00.000Z');
+	expect(med.endsAt).toBe('2026-07-11T02:00:00.000Z');
+});
+
 function formEvent(user: { id: number; timezone?: string }, tripId: number, body: FormData) {
 	return {
 		locals: { user },

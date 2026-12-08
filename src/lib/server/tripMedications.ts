@@ -10,21 +10,13 @@ import { requireCompanionOnTrip, requireEditableTrip } from './ownership';
 import { Validator, positiveIdFromForm } from './validation';
 import { withTripAction } from './actions';
 import { logAudit } from './audit';
+import { effectiveZone as wallZone, normalizeWallTime } from '$lib/wallTime';
 
 const PREP_TAB = (tripId: number) => `/trips/${tripId}?tab=prep#prep`;
 
 function effectiveZone(timezone?: string | null): string {
 	if (timezone && DateTime.now().setZone(timezone).isValid) return timezone;
 	return 'UTC';
-}
-
-/** Wall-clock datetime-local values have no offset. Keep explicit Z/offset instants. */
-function normalizeWallTime(raw: string, zone: string): string {
-	const trimmed = raw.trim();
-	if (!trimmed || /(?:Z|[+-]\d{2}(?::?\d{2})?)$/i.test(trimmed)) return trimmed;
-	const dt = DateTime.fromISO(trimmed, { zone });
-	if (!dt.isValid) return trimmed;
-	return dt.toUTC().toISO() ?? trimmed;
 }
 
 function checkMedicationOrder(
@@ -62,14 +54,17 @@ export function addMedication(
 	timezone: string | null = 'UTC'
 ) {
 	requireEditableTrip(userId, tripId);
+	const zone = wallZone(timezone);
+	const startsAt = input.startsAt?.trim() ? normalizeWallTime(input.startsAt, zone) : null;
+	const endsAt = input.endsAt?.trim() ? normalizeWallTime(input.endsAt, zone) : null;
 	const v = new Validator();
 	v.requiredString(input.name, 'name', { max: 200 });
 	v.optionalString(input.dosage, 'dosage', { max: 200 });
 	v.optionalString(input.schedule, 'schedule', { max: 200 });
 	v.optionalString(input.notes, 'notes', { max: 2000 });
-	v.dateTime(input.startsAt, 'startsAt');
-	v.dateTime(input.endsAt, 'endsAt');
-	checkMedicationOrder(v, input.startsAt, input.endsAt, timezone);
+	v.dateTime(startsAt, 'startsAt');
+	v.dateTime(endsAt, 'endsAt');
+	checkMedicationOrder(v, startsAt, endsAt, zone);
 	if (!v.ok()) throw error(400, v.failMessage());
 
 	const companionId = requireCompanionOnTrip(input.companionId, tripId);
@@ -79,8 +74,8 @@ export function addMedication(
 		name: input.name.trim(),
 		dosage: input.dosage?.trim() || null,
 		schedule: input.schedule?.trim() || null,
-		startsAt: input.startsAt?.trim() || null,
-		endsAt: input.endsAt?.trim() || null,
+		startsAt: startsAt || null,
+		endsAt: endsAt || null,
 		notes: input.notes?.trim() || null
 	});
 	logAudit(userId, 'create', 'trip_medication', med.id, { tripId });

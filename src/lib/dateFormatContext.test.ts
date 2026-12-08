@@ -30,4 +30,9 @@ describe('useDateFormat().formatDateTime time zone', () => {
 	it('falls back to UTC without a context zone', () => {
 		expect(useDateFormat().formatDateTime(ISO)).toBe('2026-07-29 12:52');
 	});
+
+	it('keeps an offset-less wall time in the context zone', () => {
+		ctx = { ...ctx!, timeZone: 'Europe/Berlin' };
+		expect(useDateFormat().formatDateTime('2026-07-29T14:52')).toBe('2026-07-29 14:52');
+	});
 });

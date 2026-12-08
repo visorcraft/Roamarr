@@ -6,6 +6,7 @@ import { normalizeEmail } from './users';
 import { randomBytes } from 'node:crypto';
 import { DateTime } from 'luxon';
 import { isThemeId } from '$lib/themes';
+import { hasExplicitOffset, normalizeWallTime } from '$lib/wallTime';
 
 export function _updateTheme(userId: number, themeId: string) {
 	requireOwnedUser(userId);
@@ -55,7 +56,7 @@ export class CalendarExpiryError extends Error {}
 
 const CALENDAR_EXPIRY_SHAPE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
 
-function validateCalendarExpiry(expiresAt: unknown): string | null {
+function validateCalendarExpiry(expiresAt: unknown, timezone?: string | null): string | null {
 	if (expiresAt === undefined || expiresAt === null) return null;
 	if (typeof expiresAt !== 'string') {
 		throw new CalendarExpiryError('Calendar feed expiry must be a valid date.');
@@ -65,22 +66,25 @@ function validateCalendarExpiry(expiresAt: unknown): string | null {
 	if (!CALENDAR_EXPIRY_SHAPE.test(trimmed)) {
 		throw new CalendarExpiryError('Calendar feed expiry must be a valid date.');
 	}
-	// Match ECMAScript Date parsing used by isExpired(): date-only strings are UTC midnight.
-	const instant = trimmed.includes('T')
-		? DateTime.fromISO(trimmed)
-		: DateTime.fromISO(trimmed, { zone: 'utc' });
+	// Date-only stays date-only: isExpired() reads it as UTC midnight.
+	// datetime-local has no offset, so interpret that wall time in the user's zone.
+	const stored =
+		trimmed.includes('T') && !hasExplicitOffset(trimmed) ? normalizeWallTime(trimmed, timezone) : trimmed;
+	const instant = stored.includes('T')
+		? DateTime.fromISO(stored, { setZone: true })
+		: DateTime.fromISO(stored, { zone: 'utc' });
 	if (!instant.isValid) {
 		throw new CalendarExpiryError('Calendar feed expiry must be a valid date.');
 	}
-	if (instant <= DateTime.now()) {
+	if (instant.toMillis() <= DateTime.now().toMillis()) {
 		throw new CalendarExpiryError('Calendar feed expiry must be in the future.');
 	}
-	return trimmed;
+	return stored;
 }
 
 export function _regenerateUserCalendarToken(userId: number, expiresAt?: unknown) {
-	requireOwnedUser(userId);
-	const validated = validateCalendarExpiry(expiresAt);
+	const user = requireOwnedUser(userId);
+	const validated = validateCalendarExpiry(expiresAt, user.timezone);
 	const token = randomBytes(24).toString('base64url');
 	usersRepo.updateUser(userId, { calendar_token: token, calendar_token_expires_at: validated });
 	logAudit(userId, 'calendar_token_regenerate', 'user', userId, {

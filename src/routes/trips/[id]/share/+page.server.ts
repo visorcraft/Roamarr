@@ -185,8 +185,8 @@ export const load: PageServerLoad = ({ locals, params, url }) => {
 		publicShareUrl,
 		feedUrl,
 		ownerTimezone,
-		publicTokenExpired: Boolean(t.publicToken && isExpired(t.publicTokenExpiresAt)),
-		calendarTokenExpired: Boolean(t.calendarToken && isExpired(t.calendarTokenExpiresAt))
+		publicTokenExpired: Boolean(t.publicToken && isExpired(t.publicTokenExpiresAt, ownerTimezone)),
+		calendarTokenExpired: Boolean(t.calendarToken && isExpired(t.calendarTokenExpiresAt, ownerTimezone))
 	};
 };
 

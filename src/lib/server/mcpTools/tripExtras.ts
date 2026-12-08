@@ -414,13 +414,15 @@ export const tripExtrasTools: McpToolModule = {
 		scope: 'medications:write',
 		handler: async ({ userId, args }) => {
 			const { addMedication } = await import('../tripMedications');
+			const { getUserById } = await import('../repositories/usersRepo');
 			const tripId = Number(args.tripId);
+			const zone = getUserById(userId)?.timezone ?? null;
 			const m = addMedication(userId, tripId, {
 				name: String(args.name ?? ''),
 				companionId: args.companionId == null ? null : Number(args.companionId), dosage: (args.dosage as string) ?? null,
 				schedule: (args.schedule as string) ?? null, startsAt: (args.startsAt as string) ?? null,
 				endsAt: (args.endsAt as string) ?? null, notes: (args.notes as string) ?? null
-			});
+			}, zone);
 			logAudit(userId, 'mcp_medication_create', 'trip_medication', m.id, { tripId });
 			return textResult({ id: m.id });
 		}

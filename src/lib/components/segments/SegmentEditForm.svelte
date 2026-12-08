@@ -13,6 +13,8 @@
 	import { usesPickupDropoff } from '$lib/segmentLabels';
 	import TripDocumentsTable from '$lib/components/TripDocumentsTable.svelte';
 	import { m } from '$lib/paraglide/messages';
+	import BookedCheckbox from './BookedCheckbox.svelte';
+	import { segmentDetailsBooked } from '$lib/segmentPayment';
 
 	interface SegmentEdit {
 		id?: number;
@@ -154,12 +156,14 @@
 	<TextField name="meetingPoint" id={fid('meetingPoint')} label={m.plan_meeting_point_label()} value={s.meetingPoint ?? ''} maxlength="200" class="sm:col-span-2" {errors} />
 	<TextField name="meetingAt" id={fid('meetingAt')} label={m.plan_rally_time_label()} type="datetime-local" value={toDatetimeLocal(s.meetingAt, s.startTz ?? 'UTC')} {errors} />
 	<SelectField name="paymentStatus" id={fid('paymentStatus')} label={m.segment_edit_payment_status_label()} {errors}>
+		<option value="" selected={!s.paymentStatus}>{m.segment_edit_payment_status_none()}</option>
 		<option value="quoted" selected={s.paymentStatus === 'quoted'}>{m.segment_edit_payment_status_quoted()}</option>
 		<option value="deposit_paid" selected={s.paymentStatus === 'deposit_paid'}>{m.segment_edit_payment_status_deposit_paid()}</option>
 		<option value="fully_paid" selected={s.paymentStatus === 'fully_paid'}>{m.segment_edit_payment_status_fully_paid()}</option>
 		<option value="refunded" selected={s.paymentStatus === 'refunded'}>{m.segment_edit_payment_status_refunded()}</option>
 	</SelectField>
 	<TextField name="paymentDueDate" id={fid('paymentDueDate')} label={m.segment_edit_payment_due_label()} type="date" value={s.paymentDueDate ?? ''} {errors} />
+	<BookedCheckbox checked={segmentDetailsBooked(s.detailsJson)} markPresence />
 	{#if s.id != null}
 		<details class="subpanel sm:col-span-2" open={documents.length > 0}>
 			<summary class="cursor-pointer font-semibold">{m.segment_edit_attached_files_section()}</summary>

@@ -96,14 +96,26 @@ export const actions: Actions = {
 		const cardId = f.get('cardId') ? v.positiveId(f.get('cardId'), 'cardId') : undefined;
 		const paymentStatusRaw = f.get('paymentStatus');
 		const paymentStatus =
-			paymentStatusRaw && String(paymentStatusRaw).trim()
-				? v.enumValue(
-						String(paymentStatusRaw).trim(),
-						SEGMENT_PAYMENT_STATUSES as readonly string[],
-						'paymentStatus'
-					)
-				: undefined;
+			paymentStatusRaw == null
+				? undefined
+				: String(paymentStatusRaw).trim()
+					? v.enumValue(
+							String(paymentStatusRaw).trim(),
+							SEGMENT_PAYMENT_STATUSES as readonly string[],
+							'paymentStatus'
+						)
+					: null;
 		const paymentDueDate = v.date(f.get('paymentDueDate'), 'paymentDueDate');
+		if (f.get('detail_booked_present') === '1') {
+			const booked = f.get('detail_booked') === 'on';
+			const base =
+				details && typeof details === 'object' && !Array.isArray(details)
+					? { ...(details as Record<string, unknown>) }
+					: {};
+			if (booked) base.booked = true;
+			else delete base.booked;
+			details = Object.keys(base).length ? base : undefined;
+		}
 
 		if (!v.ok()) return fail(400, { error: v.failMessage(), errors: v.errors });
 

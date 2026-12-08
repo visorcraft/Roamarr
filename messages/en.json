@@ -356,6 +356,7 @@
 	"segment_edit_ends_label": "Ends",
 	"segment_edit_confirmation_label": "Confirmation #",
 	"segment_edit_payment_status_label": "Payment status",
+	"segment_edit_payment_status_none": "None",
 	"segment_edit_payment_status_quoted": "Quoted",
 	"segment_edit_payment_status_deposit_paid": "Deposit paid",
 	"segment_edit_payment_status_fully_paid": "Fully paid",

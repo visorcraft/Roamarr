@@ -688,7 +688,7 @@ export const segments = table('segments', {
 		timestamp('meeting_at', { nullable: true }),
 		text('payment_status', {
 			enumValues: [...SEGMENT_PAYMENT_STATUSES],
-			default: staticDefault('quoted')
+			nullable: true
 		}),
 		date('payment_due_date', { nullable: true }),
 		int('card_id', { nullable: true }),

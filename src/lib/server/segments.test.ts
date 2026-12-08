@@ -454,7 +454,16 @@ test('addSegment defaults payment status and stores payment details', () => {
 		localStart: '2026-07-01T15:00:00',
 		startTz: 'UTC'
 	});
-	expect(defaulted.paymentStatus).toBe('quoted');
+	expect(defaulted.paymentStatus).toBeNull();
+
+	const quoted = addSegment(u.id, t.id, {
+		type: 'flight',
+		title: 'Quoted',
+		localStart: '2026-07-02T15:00:00',
+		startTz: 'UTC',
+		paymentStatus: 'quoted'
+	});
+	expect(quoted.paymentStatus).toBe('quoted');
 
 	const paid = addSegment(u.id, t.id, {
 		type: 'hotel',

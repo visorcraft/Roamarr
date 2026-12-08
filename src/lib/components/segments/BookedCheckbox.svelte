@@ -1,8 +1,9 @@
 <script lang="ts">
-	let { errors = {} }: { errors?: Record<string, string> } = $props();
+	let { checked = false, markPresence = false }: { errors?: Record<string, string>; checked?: boolean; markPresence?: boolean } = $props();
 </script>
 
 <label class="checkbox-label sm:col-span-2">
-	<input id="detail_booked" name="detail_booked" type="checkbox" class="checkbox" />
+	{#if markPresence}<input type="hidden" name="detail_booked_present" value="1" />{/if}
+	<input id="detail_booked" name="detail_booked" type="checkbox" class="checkbox" checked={checked || undefined} />
 	Has this plan been booked?
 </label>

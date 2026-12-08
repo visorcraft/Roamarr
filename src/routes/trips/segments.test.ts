@@ -251,6 +251,33 @@ test('add action stores endTz and converts endAt to UTC', async () => {
 	expect(seg.end_tz).toBe('Asia/Tokyo');
 });
 
+test('update action clears payment status and persists the booked checkbox', async () => {
+	const a = makeUser(kit, { email: 'act-booked@x.c', passwordHash: 'x', displayName: 'A' });
+	const t = makeTrip(kit, a.id, { name: 'T' });
+	const seg = addSegment(a.id, t.id, {
+		type: 'directions',
+		title: 'Drive',
+		localStart: '2026-07-01T15:00:00',
+		startTz: 'UTC',
+		paymentStatus: 'quoted',
+		details: { notes: 'scenic' }
+	});
+	const clear = makeFormData({
+		segmentId: String(seg.id),
+		title: 'Drive',
+		localStart: '2026-07-01T15:00',
+		startTz: 'UTC',
+		paymentStatus: '',
+		detailsJson: JSON.stringify({ notes: 'scenic', booked: false }),
+		detail_booked_present: '1',
+		detail_booked: 'on'
+	});
+	await expect(actions.update(makeEvent(clear, { id: String(t.id) }, a.id))).rejects.toMatchObject({ status: 303 });
+	const row = kit.selectFrom(segments).where(eq(segments.id, BigInt(seg.id))).executeSync()[0]!;
+	expect(row.payment_status).toBeNull();
+	expect(JSON.parse(String(row.details_json))).toEqual({ notes: 'scenic', booked: true });
+});
+
 test('delete action validates segmentId', async () => {
 	const a = makeUser(kit, { email: 'act-c@x.c', passwordHash: 'x', displayName: 'A' });
 	const t = makeTrip(kit, a.id, { name: 'T' });

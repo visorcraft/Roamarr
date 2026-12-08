@@ -67,6 +67,7 @@ function expectStartPrefill(body: string, hasEndDate: boolean) {
 		const end = inputTag(body, 'endDate');
 		expect(end).not.toBe('');
 		expect(end).not.toMatch(/value="\d{4}-\d{2}-\d{2}"/);
+		expect(end).toContain(`min="${PREFILL_DATE}"`);
 	}
 }
 

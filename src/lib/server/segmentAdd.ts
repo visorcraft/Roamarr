@@ -1,6 +1,6 @@
 import { fail, redirect, type RequestEvent } from '@sveltejs/kit';
 import { withTripAction } from '$lib/server/actions';
-import { combineDateTime, parseSegmentDetails } from '$lib/server/segmentForm';
+import { combineDateTime, optionalEndDateTime, parseSegmentDetails } from '$lib/server/segmentForm';
 import { Validator } from '$lib/server/validation';
 import type { SegmentType } from '$lib/server/db/mongrelSchema';
 import { addSegment, hasOverlappingSegment } from '$lib/server/segments';
@@ -25,7 +25,7 @@ function readLocalStart(v: Validator, f: FormData, optional = false): string | u
 	return optional ? v.dateTime(combined, 'localStart') : v.requiredDateTime(combined!, 'localStart');
 }
 
-function readEndAt(v: Validator, f: FormData): string | undefined {
+function readEndAt(v: Validator, f: FormData, startDate?: string): string | undefined {
 	const direct = f.get('endAt');
 	if (typeof direct === 'string' && direct.trim()) return v.dateTime(direct, 'endAt');
 
@@ -34,7 +34,32 @@ function readEndAt(v: Validator, f: FormData): string | undefined {
 	const endTimeRaw = f.get('endTime');
 	const endTime = typeof endTimeRaw === 'string' ? endTimeRaw.trim() : '';
 	if (!endDate) return undefined;
-	return v.dateTime(combineDateTime(endDate, endTime), 'endAt');
+	const combined = optionalEndDateTime(startDate, endDate, endTime);
+	if (!combined) return undefined;
+	return v.dateTime(combined, 'endAt');
+}
+
+function rejectEndBeforeStart(
+	v: Validator,
+	localStart: string | undefined,
+	startTz: string | undefined,
+	endAt: string | undefined,
+	endTz: string | undefined
+) {
+	if (!localStart || !startTz || !endAt || v.errors.localStart || v.errors.startDate || v.errors.endAt || v.errors.endDate) {
+		return;
+	}
+	try {
+		const startUtc = localToUtc(localStart, startTz);
+		const endUtc = localToUtc(endAt, endTz || startTz);
+		if (endUtc < startUtc) {
+			const message = 'End must not be before the start';
+			v.addError('endAt', message);
+			v.addError('endDate', message);
+		}
+	} catch {
+		// Invalid zone or datetime is already recorded by the field validators.
+	}
 }
 
 export async function submitAddSegment(event: RequestEvent, type: SegmentType) {
@@ -42,9 +67,11 @@ export async function submitAddSegment(event: RequestEvent, type: SegmentType) {
 	const v = new Validator();
 
 	const title = v.requiredString(f.get('title'), 'title', { max: 200 });
+	const startDateRaw = f.get('startDate');
+	const startDate = typeof startDateRaw === 'string' ? startDateRaw.trim() : '';
 	const localStart = readLocalStart(v, f);
 	const startTz = v.timezone(f.get('startTz') || u.timezone, 'startTz');
-	const endAt = readEndAt(v, f);
+	const endAt = readEndAt(v, f, /^\d{4}-\d{2}-\d{2}$/.test(startDate) ? startDate : undefined);
 	const endTz = v.timezone(f.get('endTz') || startTz, 'endTz');
 	const location = v.optionalString(f.get('location'), 'location', { max: 200 });
 	const countryCode =
@@ -96,6 +123,7 @@ export async function submitAddSegment(event: RequestEvent, type: SegmentType) {
 			: undefined;
 	const paymentDueDate = v.date(f.get('paymentDueDate'), 'paymentDueDate');
 	const details = parseSegmentDetails(f);
+	rejectEndBeforeStart(v, localStart, startTz, endAt, endTz);
 
 	if (!v.ok()) {
 		return fail(400, { error: v.failMessage(), errors: v.errors, type });

@@ -251,6 +251,44 @@ test('add action stores endTz and converts endAt to UTC', async () => {
 	expect(seg.end_tz).toBe('Asia/Tokyo');
 });
 
+test('add action rejects an end before the start and ignores a same-day end with no time', async () => {
+	const a = makeUser(kit, { email: 'act-range@x.c', passwordHash: 'x', displayName: 'A', timezone: 'UTC' });
+	const t = makeTrip(kit, a.id, { name: 'T' });
+	const early = makeFormData({
+		title: 'UA1',
+		startDate: '2026-07-02',
+		startTime: '15:00',
+		startTz: 'UTC',
+		endDate: '2026-07-01',
+		endTime: '10:00',
+		endTz: 'UTC'
+	});
+	const rejected = (await addSegmentAction!(makeAddEvent(early, { id: String(t.id) }, a.id))) as {
+		status: number;
+		data: { errors: Record<string, string> };
+	};
+	expect(rejected.status).toBe(400);
+	expect(rejected.data.errors.endDate).toBe('End must not be before the start');
+	expect(kit.selectFrom(segments).where(eq(segments.trip_id, BigInt(t.id))).executeSync()).toHaveLength(0);
+
+	const sameDay = makeFormData({
+		title: 'Note',
+		startDate: '2026-07-02',
+		startTime: '15:00',
+		startTz: 'UTC',
+		endDate: '2026-07-02',
+		endTz: 'UTC',
+		detail_booked: 'on'
+	});
+	await expect(addSegmentAction!(makeAddEvent(sameDay, { id: String(t.id) }, a.id, 'note'))).rejects.toMatchObject({
+		status: 303
+	});
+	const seg = kit.selectFrom(segments).where(eq(segments.trip_id, BigInt(t.id))).executeSync()[0]!;
+	expect(seg.end_at).toBeNull();
+	expect(seg.payment_status).toBeNull();
+	expect(JSON.parse(String(seg.details_json)).booked).toBe(true);
+});
+
 test('update action clears payment status and persists the booked checkbox', async () => {
 	const a = makeUser(kit, { email: 'act-booked@x.c', passwordHash: 'x', displayName: 'A' });
 	const t = makeTrip(kit, a.id, { name: 'T' });
@@ -276,6 +314,21 @@ test('update action clears payment status and persists the booked checkbox', asy
 	const row = kit.selectFrom(segments).where(eq(segments.id, BigInt(seg.id))).executeSync()[0]!;
 	expect(row.payment_status).toBeNull();
 	expect(JSON.parse(String(row.details_json))).toEqual({ notes: 'scenic', booked: true });
+
+	const inverted = makeFormData({
+		segmentId: String(seg.id),
+		title: 'Drive',
+		localStart: '2026-07-02T15:00',
+		endAt: '2026-07-01T10:00',
+		startTz: 'UTC',
+		endTz: 'UTC'
+	});
+	const rejected = (await actions.update(makeEvent(inverted, { id: String(t.id) }, a.id))) as {
+		status: number;
+		data: { errors: Record<string, string> };
+	};
+	expect(rejected.status).toBe(400);
+	expect(rejected.data.errors.endAt).toBe('End must not be before the start');
 });
 
 test('delete action validates segmentId', async () => {

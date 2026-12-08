@@ -97,7 +97,7 @@
 		<TimezoneSelect id={fid('startTz')} name="startTz" value={s.startTz} class="input {errors.startTz ? 'input-error' : ''}" />
 		{#if errors.startTz}<p class="field-error">{errors.startTz}</p>{/if}
 	</div>
-	<TextField name="endAt" id={fid('endAt')} label={hotel ? m.segment_edit_checkout_label() : flight ? m.segment_edit_arrival_label() : pickupDropoff ? m.segment_edit_dropoff_label() : m.segment_edit_ends_label()} type="datetime-local" value={toDatetimeLocal(s.endAt, s.endTz ?? s.startTz)} {errors} />
+	<TextField name="endAt" id={fid('endAt')} label={hotel ? m.segment_edit_checkout_label() : flight ? m.segment_edit_arrival_label() : pickupDropoff ? m.segment_edit_dropoff_label() : m.segment_edit_ends_label()} type="datetime-local" value={toDatetimeLocal(s.endAt, s.endTz ?? s.startTz)} follows="localStart" min={toDatetimeLocal(s.startAt, s.startTz) || undefined} {errors} />
 	<div class="field">
 		<label class="label" for={fid('endTz')}>{hotel ? m.hotel_checkout_timezone_label() : flight ? m.flight_arrival_timezone_label() : pickupDropoff ? m.rental_car_dropoff_timezone_label() : m.datetime_end_timezone_label()}</label>
 		<TimezoneSelect id={fid('endTz')} name="endTz" value={s.endTz ?? s.startTz} class="input {errors.endTz ? 'input-error' : ''}" />

@@ -6,6 +6,7 @@ import { Validator } from '$lib/server/validation';
 import { deleteSegment, deleteSegments, updateSegment } from '$lib/server/segments';
 import { SEGMENT_PAYMENT_STATUSES } from '$lib/server/db/mongrelSchema';
 import { resolveCitySelection } from '$lib/server/cities';
+import { localToUtc } from '$lib/server/tz';
 
 export const load: PageServerLoad = ({ params }) => {
 	throw redirect(308, `/trips/${params.id}`);
@@ -115,6 +116,15 @@ export const actions: Actions = {
 			if (booked) base.booked = true;
 			else delete base.booked;
 			details = Object.keys(base).length ? base : undefined;
+		}
+		if (localStart && endAt && startTz && !v.errors.localStart && !v.errors.endAt) {
+			try {
+				const startUtc = localToUtc(localStart, startTz);
+				const endUtc = localToUtc(endAt, endTz || startTz);
+				if (endUtc < startUtc) v.addError('endAt', 'End must not be before the start');
+			} catch {
+				// Invalid zone or datetime is already recorded by the field validators.
+			}
 		}
 
 		if (!v.ok()) return fail(400, { error: v.failMessage(), errors: v.errors });

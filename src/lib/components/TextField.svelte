@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { resolveFieldAria } from '$lib/fieldAria';
+	import { endDateFollowsStart } from '$lib/endDateFollowsStart';
 
 	let {
 		name,
@@ -15,6 +16,7 @@
 		autocomplete = undefined,
 		id = name,
 		class: wrapClass = '',
+		follows = undefined as string | undefined,
 		...rest
 	}: {
 		name: string;
@@ -30,6 +32,8 @@
 		autocomplete?: string;
 		id?: string;
 		class?: string;
+		/** Name of the start date field in the same form. End cannot be earlier, and the picker opens there. */
+		follows?: string;
 		[key: string]: unknown;
 	} = $props();
 
@@ -46,6 +50,7 @@
 		{id}
 		{name}
 		{type}
+		use:endDateFollowsStart={follows}
 		value={value as any}
 		{placeholder}
 		{required}

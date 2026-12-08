@@ -39,6 +39,7 @@ const baseData = {
 	dateFormat: 'yyyy-MM-dd',
 	datetimeFormat: 'yyyy-MM-dd h:mm a',
 	timeFormat: '24h',
+	timeZone: 'UTC',
 	unreadCount: 0
 };
 

@@ -19,6 +19,7 @@ export const load: LayoutServerLoad = ({ locals }) => {
 			dateFormat: DEFAULT_DATE_FORMAT,
 			datetimeFormat: DEFAULT_DATETIME_FORMAT,
 			timeFormat: '24h' as const,
+			timeZone: 'UTC',
 			flash: locals.flash,
 			unreadCount: 0
 		};
@@ -41,6 +42,8 @@ export const load: LayoutServerLoad = ({ locals }) => {
 		dateFormat: s.defaultDateFormat || 'yyyy-MM-dd',
 		datetimeFormat: s.defaultDatetimeFormat || 'yyyy-MM-dd h:mm a',
 		timeFormat: locals.user?.timeFormat ?? '24h',
+		// Event timestamps are stored as UTC instants; show them in the user's zone (else the instance default).
+		timeZone: locals.user?.timezone || s.defaultTimezone || 'UTC',
 		flash: locals.flash,
 		unreadCount
 	};

@@ -263,6 +263,19 @@ describe('TripMap controls', () => {
 
 		expect(css).toMatch(/\.trip-hero-map-layer\s+:where\(button,\s*\.map-track-toggle\)\s*\{\s*pointer-events:\s*auto;/);
 	});
+
+	it('keeps the hero scrim inside the map layer, below the map controls', () => {
+		// .trip-hero-map-layer is isolated: a scrim painted as its later sibling covers the whole layer,
+		// so the globe chip (z-index 1), GPX toggle and MapLibre controls (z-index 2) end up dimmed.
+		// Inside the layer, after the map, it still darkens the map but stacks under those controls.
+		const page = readFileSync('src/routes/trips/[id]/+page.svelte', 'utf8');
+		const layer = page.match(/<div class="trip-hero-map-layer">([\s\S]*?)\n\t{3}<\/div>/)?.[1] ?? '';
+		const map = layer.indexOf('<TripMap');
+		const scrim = layer.indexOf('<div class="trip-hero-map-scrim"></div>');
+		expect(map).toBeGreaterThanOrEqual(0);
+		expect(scrim).toBeGreaterThan(map);
+		expect(page.match(/trip-hero-map-scrim"/g)).toHaveLength(1);
+	});
 });
 
 const trackProps = {

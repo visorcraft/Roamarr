@@ -797,6 +797,24 @@ test('Maps renders a clear control even with a provider that needs no key and us
 	expect(html).not.toMatch(/text-amber-400|border-white\/10|style="border-color/);
 });
 
+test('Maps keeps the space between a ready texture and its download time', async () => {
+	updateSettings({ mapsEnabled: true });
+	const file = textureFilePath();
+	const existed = await readFile(file).then(() => true, () => false);
+	if (!existed) {
+		await mkdir(getMapsAssetDir(), { recursive: true });
+		await writeFile(file, Buffer.from([0xff, 0xd8, 0xff, 0xe0]));
+	}
+	try {
+		// Svelte 5 trims whitespace at the start of an {#if} block, so the space must be explicit.
+		const text = (await renderGeneral('/general/maps')).replace(/<!--[^>]*-->/g, '');
+		expect(text).toMatch(/ready \(downloaded \S/);
+		expect(text).not.toContain('ready(downloaded');
+	} finally {
+		if (!existed) await rm(file, { force: true });
+	}
+});
+
 test('Inbound email renders a clear control for the stored IMAP password and bounds the port', async () => {
 	const inbound = await renderGeneral('/general/email?section=inbound', {
 		globalImapEnabled: true, globalImapPassword: 'imap-secret'

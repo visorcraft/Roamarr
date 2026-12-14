@@ -524,16 +524,21 @@ function loadSegmentLocations(tripId: number): SegmentLocation[] {
 	}));
 }
 
-// A day resolves to a closed segment whose range overlaps that calendar day,
-// else to the open-ended segment with the latest start on or before the end of
-// the day, else null so the caller falls back to the trip destination.
-// Comparison is by calendar day, so a segment that starts later the same day
-// still matches that day. Malformed instants are skipped.
+// A day resolves to the shortest closed segment whose range overlaps that
+// calendar day (the most specific place: a port call over the cruise, a day
+// trip over the hotel), the latest start breaking a tie; else to the open-ended
+// segment with the latest start on or before the end of the day; else null so
+// the caller falls back to the trip destination. Neither rule depends on row
+// order. Comparison is by calendar day, so a segment that starts later the
+// same day still matches that day. Malformed instants are skipped.
 function findSegmentForDate(segments: SegmentLocation[], dateStr: string): SegmentLocation | null {
 	const targetDateTime = DateTime.fromISO(dateStr);
 	if (!targetDateTime.isValid) return null;
 	const targetDayStart = targetDateTime.startOf('day').toMillis();
 	const targetDayEnd = targetDateTime.endOf('day').toMillis();
+	let closed: SegmentLocation | null = null;
+	let closedLength = Infinity;
+	let closedStart = -Infinity;
 	let best: SegmentLocation | null = null;
 	let bestStart = -Infinity;
 	for (const s of segments) {
@@ -546,7 +551,13 @@ function findSegmentForDate(segments: SegmentLocation[], dateStr: string): Segme
 			const endDateTime = DateTime.fromISO(s.endAt);
 			if (!endDateTime.isValid) continue;
 			const end = endDateTime.toMillis();
-			if (start <= targetDayEnd && end >= targetDayStart) return s;
+			if (start > targetDayEnd || end < targetDayStart) continue;
+			const length = end - start;
+			if (length < closedLength || (length === closedLength && start > closedStart)) {
+				closed = s;
+				closedLength = length;
+				closedStart = start;
+			}
 			continue;
 		}
 		if (start <= targetDayEnd && start > bestStart) {
@@ -554,7 +565,7 @@ function findSegmentForDate(segments: SegmentLocation[], dateStr: string): Segme
 			bestStart = start;
 		}
 	}
-	return best;
+	return closed ?? best;
 }
 
 // `days` are metric here; thresholds stay metric and the wind value is formatted

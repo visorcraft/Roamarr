@@ -297,6 +297,90 @@ describe('weather', () => {
 		expect(w!.days[2].locationLabel).toBe('Rome');
 	});
 
+	test('tripWeatherOverview prefers the shortest overlapping closed segment in either order', async () => {
+		const u = makeUser(ctx.kit);
+		const day0 = DateTime.now().startOf('day');
+		const day1 = day0.plus({ days: 1 });
+		const day2 = day0.plus({ days: 2 });
+		const dates = [day0.toISODate()!, day1.toISODate()!, day2.toISODate()!];
+		fetchMock.mockResolvedValue({
+			ok: true,
+			json: async () => mockForecastResponse(dates)
+		});
+		const tripFields = {
+			destinationCityLat: 52.52,
+			destinationCityLng: 13.4,
+			destinationCityName: 'Berlin',
+			startDate: dates[0],
+			endDate: dates[2],
+			status: 'booked'
+		};
+		const long = {
+			cityLat: 48.86,
+			cityLng: 2.35,
+			cityName: 'Paris',
+			startAt: day0.set({ hour: 9 }).toUTC().toISO()!,
+			endAt: day2.set({ hour: 18 }).toUTC().toISO()!
+		};
+		const short = {
+			cityLat: 49.44,
+			cityLng: 1.1,
+			cityName: 'Rouen',
+			startAt: day1.set({ hour: 8 }).toUTC().toISO()!,
+			endAt: day1.set({ hour: 17 }).toUTC().toISO()!
+		};
+		for (const order of [
+			[long, short],
+			[short, long]
+		]) {
+			const t = makeTrip(ctx.kit, u.id, tripFields);
+			for (const seg of order) makeSegment(ctx.kit, t.id, seg);
+			const w = await tripWeatherOverview(t.id, u.id);
+			expect(w!.days.map((d) => d.locationLabel)).toEqual(['Paris', 'Rouen', 'Paris']);
+		}
+	});
+
+	test('tripWeatherOverview breaks a closed-segment length tie by the latest start in either order', async () => {
+		const u = makeUser(ctx.kit);
+		const day0 = DateTime.now().startOf('day');
+		const dates = [day0.toISODate()!];
+		fetchMock.mockResolvedValue({
+			ok: true,
+			json: async () => mockForecastResponse(dates)
+		});
+		const tripFields = {
+			destinationCityLat: 52.52,
+			destinationCityLng: 13.4,
+			destinationCityName: 'Berlin',
+			startDate: dates[0],
+			endDate: dates[0],
+			status: 'booked'
+		};
+		const morning = {
+			cityLat: 48.86,
+			cityLng: 2.35,
+			cityName: 'Paris',
+			startAt: day0.set({ hour: 8 }).toUTC().toISO()!,
+			endAt: day0.set({ hour: 11 }).toUTC().toISO()!
+		};
+		const afternoon = {
+			cityLat: 49.44,
+			cityLng: 1.1,
+			cityName: 'Rouen',
+			startAt: day0.set({ hour: 14 }).toUTC().toISO()!,
+			endAt: day0.set({ hour: 17 }).toUTC().toISO()!
+		};
+		for (const order of [
+			[morning, afternoon],
+			[afternoon, morning]
+		]) {
+			const t = makeTrip(ctx.kit, u.id, tripFields);
+			for (const seg of order) makeSegment(ctx.kit, t.id, seg);
+			const w = await tripWeatherOverview(t.id, u.id);
+			expect(w!.days.map((d) => d.locationLabel)).toEqual(['Rouen']);
+		}
+	});
+
 	test('tripWeatherOverview ignores segments with malformed instants', async () => {
 		const u = makeUser(ctx.kit);
 		const today = DateTime.now().toISODate()!;

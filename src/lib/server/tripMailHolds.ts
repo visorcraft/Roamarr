@@ -61,8 +61,8 @@ function validateMailHold(
 	base?: MailHold
 ): { ok: true; value: ParsedMailHold } | { ok: false; error: string; errors: Record<string, string> } {
 	const v = new Validator();
-	const carrierRaw = input.carrier === undefined ? base?.carrier ?? 'USPS' : input.carrier;
-	const carrier = v.requiredString(carrierRaw && String(carrierRaw).trim() ? carrierRaw : 'USPS', 'carrier', { max: 40 }) ?? 'USPS';
+	// Carrier is optional and has no default: USPS-specific behaviour applies only when it says USPS.
+	const carrier = v.optionalString(input.carrier === undefined ? base?.carrier : input.carrier, 'carrier', { max: 40 }) ?? '';
 	const startDate = v.requiredDate(input.startDate === undefined ? base?.startDate : input.startDate, 'startDate');
 	const endDate = v.requiredDate(input.endDate === undefined ? base?.endDate : input.endDate, 'endDate');
 	const confirmationNumber = v.optionalString(

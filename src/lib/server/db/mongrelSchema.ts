@@ -1534,7 +1534,7 @@ export const tripMailHolds = table('trip_mail_holds', {
 	columns: [
 		int('id', { primaryKey: true, default: sequenceDefault('trip_mail_holds_id_seq') }),
 		int('trip_id'),
-		text('carrier', { default: staticDefault('USPS') }),
+		text('carrier', { default: staticDefault('') }),
 		date('start_date'),
 		date('end_date'),
 		text('confirmation_number', { nullable: true }),

@@ -167,7 +167,7 @@
 		{#if tfa.enabled}
 			<div class="flex items-center gap-2 text-sm text-brand">
 				<span class="inline-block h-2 w-2 rounded-full bg-brand"></span>
-				Enabled{#if tfa.enabledAt} since {formatDate(tfa.enabledAt)}{/if}
+				Enabled{#if tfa.enabledAt}{' '}since {formatDate(tfa.enabledAt)}{/if}
 			</div>
 			<p class="meta mt-1">{tfa.backupCodesRemaining} backup code{tfa.backupCodesRemaining === 1 ? '' : 's'} remaining.</p>
 

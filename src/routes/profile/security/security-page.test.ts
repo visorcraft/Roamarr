@@ -74,3 +74,18 @@ test('other actions keep the page-level notice and no alert', () => {
 	expect(body).toContain('Enter the 6-digit code from your authenticator app.');
 	expect(body).not.toContain('role="alert"');
 });
+
+test('enabled 2FA keeps the space before "since"', () => {
+	mockPage.url = new URL('http://localhost/profile/security?tab=2fa');
+	try {
+		const data = buildData();
+		data.state = { enabled: true, enabledAt: '2026-12-01T10:00:00.000Z', backupCodesRemaining: 8 };
+		const { body } = render(SecurityPage, { props: { data, form: undefined } as any });
+		// Svelte 5 trims whitespace at the start of an {#if} block, so the space must be explicit.
+		const text = body.replace(/<!--[^>]*-->/g, '');
+		expect(text).toMatch(/Enabled since \S/);
+		expect(text).not.toContain('Enabledsince');
+	} finally {
+		mockPage.url = new URL('http://localhost/profile/security');
+	}
+});

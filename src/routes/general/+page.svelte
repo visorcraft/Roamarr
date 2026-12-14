@@ -381,7 +381,7 @@
 						<li>
 							Earth texture:
 							{#if m.textureReady}
-								ready{#if m.textureImportedAt} (downloaded {formatDateTime(m.textureImportedAt)}){/if}
+								ready{#if m.textureImportedAt}{' '}(downloaded {formatDateTime(m.textureImportedAt)}){/if}
 							{:else}
 								<span class="text-[var(--theme-readable-warning)]">Not downloaded. Use “Re-import textures”.</span>
 							{/if}

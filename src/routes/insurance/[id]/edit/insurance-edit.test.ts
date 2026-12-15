@@ -251,6 +251,30 @@ test.each([
 	});
 });
 
+test('subtitle keeps the space before the policy number', () => {
+	const { body } = render(PolicyPage, {
+		props: {
+			data: {
+				policy: {
+					provider: 'Allianz',
+					policyNumber: 'PN-1',
+					coverageAmount: null,
+					currency: 'USD',
+					tripId: null,
+					startDate: null,
+					endDate: null,
+					notes: null
+				},
+				trips: []
+			} as unknown as PageData
+		}
+	});
+	// Svelte 5 trims whitespace at the start of an {#if} block, so the space must be explicit.
+	const text = body.replace(/<!--[^>]*-->/g, '');
+	expect(text).toMatch(/Allianz · PN-1/);
+	expect(text).not.toContain('Allianz·');
+});
+
 test.each([[50000, '500.00'], [9007199254740990, '90071992547409.90']])(
 	'edit form prefills %s cents as %s major units',
 	(cents, major) => {

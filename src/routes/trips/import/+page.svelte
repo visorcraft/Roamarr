@@ -64,7 +64,7 @@
 				<ul class="mt-3 list-inside list-disc text-sm">
 					{#each form.result.preview as p}
 						<li>
-							<strong>{p.name}</strong>{#if p.startDate} ({formatDate(p.startDate)}){/if}
+							<strong>{p.name}</strong>{#if p.startDate}{' '}({formatDate(p.startDate)}){/if}
 							{#if p.segments.length} — {p.segments.length} segment{p.segments.length === 1 ? '' : 's'}{/if}
 						</li>
 					{/each}

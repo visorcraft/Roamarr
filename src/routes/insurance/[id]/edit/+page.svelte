@@ -27,7 +27,7 @@
 <header class="page-header">
 	<div>
 		<h1 class="page-title">Edit policy</h1>
-		<p class="page-subtitle">{policy.provider}{#if policy.policyNumber} · {policy.policyNumber}{/if}</p>
+		<p class="page-subtitle">{policy.provider}{#if policy.policyNumber}{' '}· {policy.policyNumber}{/if}</p>
 	</div>
 </header>
 

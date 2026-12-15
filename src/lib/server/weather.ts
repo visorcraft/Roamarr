@@ -528,9 +528,11 @@ function loadSegmentLocations(tripId: number): SegmentLocation[] {
 // calendar day (the most specific place: a port call over the cruise, a day
 // trip over the hotel), the latest start breaking a tie; else to the open-ended
 // segment with the latest start on or before the end of the day; else null so
-// the caller falls back to the trip destination. Neither rule depends on row
-// order. Comparison is by calendar day, so a segment that starts later the
-// same day still matches that day. Malformed instants are skipped.
+// the caller falls back to the trip destination. When two closed segments have
+// the same length and the same start, or two open-ended segments have the same
+// start, the earlier row wins. Comparison is by calendar day, so a segment
+// that starts later the same day still matches that day. Malformed instants
+// are skipped.
 function findSegmentForDate(segments: SegmentLocation[], dateStr: string): SegmentLocation | null {
 	const targetDateTime = DateTime.fromISO(dateStr);
 	if (!targetDateTime.isValid) return null;

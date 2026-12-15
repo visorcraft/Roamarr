@@ -77,6 +77,27 @@ test('an import result uses the success notice', () => {
 	expect(body).not.toContain('row(s) had errors');
 });
 
+test('preview keeps the space before a trip start date', () => {
+	const { body } = render(ImportPage, {
+		props: {
+			form: {
+				success: true,
+				dryRun: true,
+				result: {
+					imported: 1,
+					segmentCount: 2,
+					preview: [{ name: 'Lisbon', startDate: '2026-01-01', segments: [{}, {}] }],
+					errors: []
+				}
+			}
+		} as any
+	});
+	// Svelte 5 trims whitespace at the start of an {#if} block, so the space must be explicit.
+	const text = body.replace(/<!--[^>]*-->/g, '');
+	expect(text).toMatch(/<strong>Lisbon<\/strong> \(2026-01-01\)/);
+	expect(text).not.toMatch(/<strong>Lisbon<\/strong>\(2026-01-01\)/);
+});
+
 test('a partial failure renders both the alert and the status', () => {
 	const { body } = render(ImportPage, {
 		props: {

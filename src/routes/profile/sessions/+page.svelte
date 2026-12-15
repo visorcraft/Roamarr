@@ -31,7 +31,7 @@
 						<p class="meta mt-0.5">
 							Created {formatDateTime(s.createdAt)} · Expires {formatDateTime(s.expiresAt)}
 							{#if s.lastIp || s.userAgent}
-								<span class="block">{s.userAgent || ''}{#if s.lastIp && s.userAgent} · {/if}{s.lastIp || ''}</span>
+								<span class="block">{s.userAgent || ''}{#if s.lastIp && s.userAgent}{' '}·{' '}{/if}{s.lastIp || ''}</span>
 							{/if}
 						</p>
 					</div>

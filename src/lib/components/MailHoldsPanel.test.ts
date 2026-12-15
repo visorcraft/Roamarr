@@ -289,7 +289,9 @@ describe('MailHoldsPanel', () => {
 		}
 
 		expect((form!.querySelector('#mail-status-new') as HTMLSelectElement).value).toBe('requested');
-		expect((form!.querySelector('#mail-carrier-new') as HTMLInputElement).value).toBe('USPS');
+		const carrier = form!.querySelector('#mail-carrier-new') as HTMLInputElement;
+		expect(carrier.value).toBe('');
+		expect(carrier.required).toBe(false);
 		expect(form!.querySelectorAll('.field').length).toBe(7);
 	});
 
@@ -359,7 +361,55 @@ describe('MailHoldsPanel', () => {
 		expect(document.querySelector('form[action="?/addNextMailHold"]')).toBeFalsy();
 	});
 
-	it('links to USPS Hold Mail', () => {
+	it('hides the coverage notes while the trip has no holds', () => {
+		const app = mountPanel({
+			holds: [],
+			coverage: {
+				awayDatesKnown: true,
+				uncoveredRanges: [{ start: '2026-12-01', end: '2026-12-10' }],
+				warnings: []
+			}
+		});
+		expect(document.body.textContent).toContain(m.mail_holds_empty());
+		expect(document.body.textContent).not.toContain('Away dates are not fully covered.');
+		expect(document.querySelector('.notice-warning')).toBeFalsy();
+
+		unmount(app);
+		mounted.splice(mounted.indexOf(app), 1);
+		document.body.innerHTML = '';
+
+		mountPanel({ holds: [], coverage: { awayDatesKnown: false, uncoveredRanges: [], warnings: [] } });
+		expect(document.body.textContent).not.toContain(m.mail_holds_coverage_unknown());
+	});
+
+	it('shows no USPS link and no carrier label for carrier-neutral holds', () => {
+		const app = mountPanel({ holds: [] });
+		expect(document.querySelector('a[href^="https://holdmail.usps.com"]')).toBeFalsy();
+
+		unmount(app);
+		mounted.splice(mounted.indexOf(app), 1);
+		document.body.innerHTML = '';
+
+		mountPanel({ holds: [{ ...hold, carrier: '' }, { ...hold, id: 8, carrier: 'Deutsche Post' }] });
+		expect(document.querySelector('a[href^="https://holdmail.usps.com"]')).toBeFalsy();
+		const labels = Array.from(document.querySelectorAll('.trip-modern-list-row strong')).map((el) => el.textContent);
+		expect(labels).toEqual(['Deutsche Post']);
+	});
+
+	it('shows the USPS link once USPS is typed as the new carrier', () => {
+		mountPanel({ holds: [] });
+		const carrier = document.querySelector('#mail-carrier-new') as HTMLInputElement;
+		carrier.value = ' usps ';
+		carrier.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+		expect(document.querySelector('a[href^="https://holdmail.usps.com"]')).toBeTruthy();
+		carrier.value = 'Royal Mail';
+		carrier.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+		expect(document.querySelector('a[href^="https://holdmail.usps.com"]')).toBeFalsy();
+	});
+
+	it('links to USPS Hold Mail when a hold uses USPS', () => {
 		mountPanel();
 		const link = document.querySelector('a[href="https://holdmail.usps.com/holdmail/"]');
 		expect(link).toBeTruthy();

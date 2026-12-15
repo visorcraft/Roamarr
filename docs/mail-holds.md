@@ -4,11 +4,11 @@
 # Mail holds
 
 A trip can record one or more mail holds so you know which days away from home
-are covered. USPS is the default carrier. Any other carrier name is allowed.
+are covered. The carrier is free text and optional; there is no default.
 
 ## Fields
 
-- carrier, default `USPS`;
+- optional carrier (empty by default);
 - start date and end date (`end` must be on or after `start`);
 - optional confirmation number, address label, and notes;
 - status: `requested`, `active`, `ended`, or `cancelled`.
@@ -23,7 +23,9 @@ When the trip has a start and an end, coverage lists each away day that no
 active, requested, or ended hold covers, plus a suggested next 30-day window
 when the latest covering hold ends before the trip does. The Prep panel and
 `roamarr_mail_hold_coverage` both use this report. **Next 30 days** creates the
-following back-to-back hold with the same carrier and address label.
+following back-to-back hold with the same carrier and address label. The Prep
+panel shows the coverage notes only once the trip has at least one hold, so a
+trip without holds shows no warning.
 
 ## Reminders
 
@@ -39,7 +41,8 @@ number, address, or notes.
 ## Access
 
 The trip **Prep** panel lists, adds, edits, and deletes holds for people who
-can edit the trip. It links to [USPS Hold Mail](https://holdmail.usps.com/holdmail/).
+can edit the trip. When a saved hold's carrier, or the carrier typed into the add
+form, is USPS, it links to [USPS Hold Mail](https://holdmail.usps.com/holdmail/).
 
 MCP tools:
 

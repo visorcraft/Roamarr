@@ -1440,7 +1440,7 @@ export const MCP_TOOL_DEFINITIONS: Tool[] = [
 	},
 	{
 		name: 'roamarr_mail_hold_create',
-		description: 'Create a mail hold for a trip. Carrier defaults to USPS. endDate must be on or after startDate. A USPS hold longer than 30 days is saved and returned with a warning.',
+		description: 'Create a mail hold for a trip. Carrier is optional (no default). endDate must be on or after startDate. A USPS hold longer than 30 days is saved and returned with a warning.',
 		inputSchema: {
 			type: 'object',
 			properties: {

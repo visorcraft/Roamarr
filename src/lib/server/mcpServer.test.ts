@@ -444,6 +444,7 @@ describe('mcpServer', () => {
 			tripId: trip.id,
 			startDate: '2026-09-01',
 			endDate: '2026-10-15',
+			carrier: 'USPS',
 			confirmationNumber: 'HOLDSECRET',
 			addressLabel: 'HOMEADDR'
 		});
@@ -589,10 +590,12 @@ describe('mcpServer', () => {
 
 		const created = await call('roamarr_mail_hold_create', {
 			tripId: trip.id,
+			carrier: 'USPS',
 			startDate: '2026-09-01',
 			endDate: '2026-10-15',
 			addressLabel: 'HOMEADDR'
 		});
+		expect(created.warning).toMatch(/30 days/);
 		const before = countAudit();
 		const noop = await call('roamarr_mail_hold_update', { holdId: created.id });
 		expect(noop.warning).toBe(created.warning);

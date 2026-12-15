@@ -58,11 +58,36 @@ test('addMailHold stores the hold and arms an end reminder', () => {
 test('a USPS hold longer than 30 days warns and still saves', () => {
 	const { u, t } = seed();
 	const { hold, warning } = addMailHold(u.id, t.id, {
+		carrier: 'USPS',
 		startDate: '2026-08-01',
 		endDate: '2026-09-15'
 	});
 	expect(hold.id).toBeGreaterThan(0);
 	expect(warning).toMatch(/30 days/);
+});
+
+test('a hold without a carrier stays carrier-neutral and gets no USPS warning', () => {
+	const { u, t } = seed();
+	for (const carrier of [undefined, '', '   ']) {
+		const { hold, warning } = addMailHold(u.id, t.id, {
+			carrier,
+			startDate: '2026-08-01',
+			endDate: '2026-09-15'
+		});
+		expect(hold.carrier).toBe('');
+		expect(warning).toBeNull();
+	}
+});
+
+test('clearing the carrier on update removes it and its USPS warning', () => {
+	const { u, t } = seed();
+	const { hold } = addMailHold(u.id, t.id, { carrier: 'USPS', startDate: '2026-08-01', endDate: '2026-09-15' });
+	const kept = updateMailHold(u.id, t.id, hold.id, { notes: 'still USPS' });
+	expect(kept.hold.carrier).toBe('USPS');
+	expect(kept.warning).toMatch(/30 days/);
+	const cleared = updateMailHold(u.id, t.id, hold.id, { carrier: '' });
+	expect(cleared.hold.carrier).toBe('');
+	expect(cleared.warning).toBeNull();
 });
 
 test('end before start is rejected', () => {

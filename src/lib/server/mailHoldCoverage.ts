@@ -120,7 +120,7 @@ export function coverMailHolds(
 	}, null);
 	const suggestedNext =
 		latest == null
-			? { ...nextMailHoldWindow(DateTime.fromISO(awayStart, { zone: 'utc' }).minus({ days: 1 }).toISODate()!), carrier: 'USPS', addressLabel: null }
+			? { ...nextMailHoldWindow(DateTime.fromISO(awayStart, { zone: 'utc' }).minus({ days: 1 }).toISODate()!), carrier: '', addressLabel: null }
 			: latest.endDate >= awayEnd
 				? null
 				: { ...nextMailHoldWindow(latest.endDate), carrier: latest.carrier, addressLabel: latest.addressLabel ?? null };

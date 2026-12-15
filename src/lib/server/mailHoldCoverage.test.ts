@@ -41,3 +41,8 @@ test('coverage is empty when the trip has no away dates', () => {
 	expect(report.uncoveredDays).toEqual([]);
 	expect(report.suggestedNext).toBeNull();
 });
+
+test('the first suggested window has no carrier until a hold names one', () => {
+	const report = coverMailHolds('2026-07-01', '2026-07-10', []);
+	expect(report.suggestedNext).toMatchObject({ startDate: '2026-07-01', carrier: '' });
+});

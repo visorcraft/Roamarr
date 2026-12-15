@@ -33,6 +33,11 @@
 	} = $props();
 
 	let editingId = $state<number | null>(null);
+	let newCarrier = $state('');
+
+	// The USPS Hold Mail link only applies to USPS holds (typed in the add form or already saved).
+	const isUsps = (carrier: string | null | undefined) => (carrier ?? '').trim().toLowerCase() === 'usps';
+	const showUspsLink = $derived(isUsps(newCarrier) || holds.some((hold) => isUsps(hold.carrier)));
 
 	const { formatDate } = (() => {
 		try {
@@ -60,6 +65,7 @@
 			if (result.type === 'redirect' || result.type === 'success') {
 				editingId = null;
 				formElement.reset();
+				newCarrier = '';
 				await applyAction({ type: 'success', status: 200, location: '' });
 				await invalidateAll();
 				return;
@@ -96,17 +102,22 @@
 <section class="trip-modern-panel">
 	<div class="trip-modern-panel-head">
 		<h2 class="trip-modern-panel-title">{m.mail_holds_title()}</h2>
-		<a href="https://holdmail.usps.com/holdmail/" target="_blank" rel="noreferrer" class="link text-sm">{m.mail_holds_usps_link()}</a>
+		{#if showUspsLink}
+			<a href="https://holdmail.usps.com/holdmail/" target="_blank" rel="noreferrer" class="link text-sm">{m.mail_holds_usps_link()}</a>
+		{/if}
 	</div>
-	{#if coverage.awayDatesKnown && coverage.uncoveredRanges.length > 0}
-		<p class="notice notice-warning mb-3">
-			{m.mail_holds_uncovered_warning()}
-			{#each coverage.uncoveredRanges as range, index (range.start)}
-				{index > 0 ? '; ' : ''}{range.start === range.end ? formatDate(range.start) : m.mail_holds_date_range({ start: formatDate(range.start), end: formatDate(range.end) })}
-			{/each}
-		</p>
-	{:else if !coverage.awayDatesKnown}
-		<p class="trip-modern-empty">{m.mail_holds_coverage_unknown()}</p>
+	<!-- Coverage only matters once the trip uses mail holds; without one there is nothing to resolve. -->
+	{#if holds.length > 0}
+		{#if coverage.awayDatesKnown && coverage.uncoveredRanges.length > 0}
+			<p class="notice notice-warning mb-3">
+				{m.mail_holds_uncovered_warning()}
+				{#each coverage.uncoveredRanges as range, index (range.start)}
+					{index > 0 ? '; ' : ''}{range.start === range.end ? formatDate(range.start) : m.mail_holds_date_range({ start: formatDate(range.start), end: formatDate(range.end) })}
+				{/each}
+			</p>
+		{:else if !coverage.awayDatesKnown}
+			<p class="trip-modern-empty">{m.mail_holds_coverage_unknown()}</p>
+		{/if}
 	{/if}
 	{#if holds.length === 0}
 		<p class="trip-modern-empty">{m.mail_holds_empty()}</p>
@@ -116,7 +127,7 @@
 				<div class="trip-modern-list-row">
 					<div class="min-w-0">
 						<div class="flex flex-wrap items-center gap-2">
-							<strong>{hold.carrier}</strong>
+							{#if hold.carrier}<strong>{hold.carrier}</strong>{/if}
 							<span class="badge badge-compact {statusClass(hold.status)}">{statusLabel(hold.status)}</span>
 							<span>{m.mail_holds_date_range({ start: formatDate(hold.startDate), end: formatDate(hold.endDate) })}</span>
 						</div>
@@ -143,7 +154,7 @@
 				{#if editingId === hold.id}
 					<form method="POST" action="?/updateMailHold" class="trip-modern-form-grid" use:enhance={mailHoldAction}>
 						<input type="hidden" name="holdId" value={hold.id} />
-						<TextField id={`mail-carrier-${hold.id}`} name="carrier" label={m.mail_holds_carrier_label()} value={hold.carrier} maxlength={40} required />
+						<TextField id={`mail-carrier-${hold.id}`} name="carrier" label={m.mail_holds_carrier_label()} value={hold.carrier} maxlength={40} />
 						<TextField id={`mail-start-${hold.id}`} name="startDate" type="date" label={m.mail_holds_start_label()} value={hold.startDate} required />
 						<TextField id={`mail-end-${hold.id}`} name="endDate" type="date" label={m.mail_holds_end_label()} value={hold.endDate} required />
 						<SelectField id={`mail-status-${hold.id}`} name="status" label={m.mail_holds_status_label()} value={hold.status}>
@@ -164,7 +175,7 @@
 		</div>
 	{/if}
 	<form method="POST" action="?/addMailHold" class="trip-modern-form-grid" use:enhance={addMailHoldFormAction}>
-		<TextField id="mail-carrier-new" name="carrier" label={m.mail_holds_carrier_label()} value="USPS" maxlength={40} required />
+		<TextField id="mail-carrier-new" name="carrier" label={m.mail_holds_carrier_label()} value="" maxlength={40} oninput={(event: Event) => (newCarrier = (event.currentTarget as HTMLInputElement).value)} />
 		<TextField id="mail-start-new" name="startDate" type="date" label={m.mail_holds_start_label()} required />
 		<TextField id="mail-end-new" name="endDate" type="date" label={m.mail_holds_end_label()} required />
 		<SelectField id="mail-status-new" name="status" label={m.mail_holds_status_label()} value="requested">

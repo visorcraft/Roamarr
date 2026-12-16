@@ -84,24 +84,35 @@ describe('MongrelDB cross-version sample database', () => {
 			const oldUser = kit.selectFrom(users).where(eq(users.email, manifest.expected.userEmail)).executeSync()[0];
 			const oldDoc = kit.insertInto(travelDocuments).values({ user_id: oldUser.id, type: 'passport', number: 'encrypted-canary', notes: 'Private notes' }).executeSync();
 
-			const rename = kit.nativeDb.renameTable.bind(kit.nativeDb);
-			const interruptedRename = vi.spyOn(kit.nativeDb, 'renameTable').mockImplementation((from, to) => {
-				if (from === '__roamarr_documents_v16') {
+			if (!manifest.migrationVersions.includes(16)) {
+				const rename = kit.nativeDb.renameTable.bind(kit.nativeDb);
+				const interruptedRename = vi
+					.spyOn(kit.nativeDb, 'renameTable')
+					.mockImplementation((from, to) => {
+						if (from === '__roamarr_documents_v16') {
+							interruptedRename.mockRestore();
+							throw new Error('Simulated interrupted document migration');
+						}
+						rename(from, to);
+					});
+				try {
+					expect(() => kit.migrateSync(schema, migrations)).toThrow(
+						'Simulated interrupted document migration'
+					);
+				} finally {
 					interruptedRename.mockRestore();
-					throw new Error('Simulated interrupted document migration');
 				}
-				rename(from, to);
-			});
-			try {
-				expect(() => kit.migrateSync(schema, migrations)).toThrow('Simulated interrupted document migration');
-			} finally {
-				interruptedRename.mockRestore();
+				expect(
+					kit
+						.selectFrom(travelDocuments)
+						.where(eq(travelDocuments.id, oldDoc.id))
+						.executeSync()[0].number
+				).toBe('encrypted-canary');
+				// Kit requires clearing a failed migration marker after its source is repaired.
+				const migrationLog = kit.nativeDb.table('__kit_schema_migrations');
+				migrationLog.deleteByPkInt64(16n);
+				migrationLog.commit();
 			}
-			expect(kit.selectFrom(travelDocuments).where(eq(travelDocuments.id, oldDoc.id)).executeSync()[0].number).toBe('encrypted-canary');
-			// Kit requires clearing a failed migration marker after its source is repaired.
-			const migrationLog = kit.nativeDb.table('__kit_schema_migrations');
-			migrationLog.deleteByPkInt64(16n);
-			migrationLog.commit();
 
 			// App migrations may have advanced past the fixture's generation era;
 			// applying them is part of the upgrade path under test.

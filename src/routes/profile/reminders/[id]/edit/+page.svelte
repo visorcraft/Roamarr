@@ -8,6 +8,7 @@
 	import type { AutocompleteSuggestion } from '$lib/components/Autocomplete.svelte';
 	import { useDateFormat } from '$lib/dateFormatContext.svelte';
 	import { toDatetimeLocal } from '$lib/segments/datetimeLocal';
+	import { m } from '$lib/paraglide/messages';
 	import type { PageData } from './$types';
 
 	const { formatDateTime } = useDateFormat();
@@ -25,16 +26,33 @@
 
 	const reminderType = $derived(reminder.refType === 'document' ? 'document' : 'trip');
 	const isSystem = $derived(reminder.kind !== 'custom');
-	const statusLabel = $derived(reminder.status.charAt(0).toUpperCase() + reminder.status.slice(1));
+	const statusMessages: Record<string, () => string> = {
+		pending: m.reminders_status_pending,
+		sending: m.reminders_status_sending,
+		sent: m.reminders_status_sent
+	};
+	const statusLabel = $derived(
+		statusMessages[reminder.status]?.() ??
+			reminder.status.charAt(0).toUpperCase() + reminder.status.slice(1)
+	);
 	const isFired = $derived(reminder.status === 'sent');
 	const kindLabel = $derived(
 		reminder.kind === 'flight_checkin'
-			? 'Flight check-in'
+			? m.reminders_kind_flight_checkin()
 			: reminder.kind === 'document_expiry'
-				? 'Document expiry'
+				? m.reminders_kind_document_expiry()
 				: reminder.kind === 'mail_hold'
-					? 'Mail hold'
-					: 'Custom'
+					? m.reminders_kind_mail_hold()
+					: m.reminders_kind_custom()
+	);
+	const systemLinkHelp = $derived(
+		reminder.refType === 'segment'
+			? m.reminders_edit_system_link_segment()
+			: reminder.refType === 'mail_hold'
+				? m.reminders_edit_system_link_mail_hold()
+				: reminderType === 'document'
+					? m.reminders_edit_system_link_document()
+					: m.reminders_edit_system_link_trip()
 	);
 
 	async function fetchTrips(q: string): Promise<AutocompleteSuggestion[]> {
@@ -54,9 +72,9 @@
 
 <header class="page-header">
 	<div>
-		<h1 class="page-title">Edit reminder</h1>
+		<h1 class="page-title">{m.reminders_edit_title()}</h1>
 		<p class="page-subtitle">
-			{#if reminder.name}{reminder.name}{:else}(unnamed){/if}
+			{#if reminder.name}{reminder.name}{:else}{m.reminders_unnamed()}{/if}
 			· {kindLabel}
 		</p>
 	</div>
@@ -65,9 +83,9 @@
 <section class="card mt-6 p-5 sm:p-6">
 	{#if isFired}
 		<div class="notice notice-info mb-4">
-			This reminder already fired on {formatDateTime(reminder.sentAt)}. Editing it
-			<strong>will not</strong> make it fire again — only future-scheduled reminders fire.
-			To fire again, delete this one and create a new reminder.
+			{m.reminders_edit_fired_notice_start({ date: formatDateTime(reminder.sentAt) })}
+			<strong>{m.reminders_edit_fired_notice_emphasis()}</strong>
+			{m.reminders_edit_fired_notice_end()}
 		</div>
 	{/if}
 
@@ -91,10 +109,10 @@
 		{#if reminder.refType === 'document'}
 			<Autocomplete
 				name="refId"
-				label="Document (optional)"
+				label={m.reminders_document_label()}
 				value={linkedName ?? ''}
 				valueId={reminder.refId || null}
-				placeholder="Search documents by type"
+				placeholder={m.reminders_document_placeholder()}
 				fetchSuggestions={fetchDocuments}
 				disabled={submitting || isSystem}
 				errors={form?.errors ?? {}}
@@ -102,17 +120,17 @@
 		{:else if reminder.refType === 'trip'}
 			<Autocomplete
 				name="refId"
-				label="Trip (optional)"
+				label={m.reminders_trip_label()}
 				value={linkedName ?? ''}
 				valueId={reminder.refId || null}
-				placeholder="Search trips by name or destination"
+				placeholder={m.reminders_trip_placeholder()}
 				fetchSuggestions={fetchTrips}
 				disabled={submitting || isSystem}
 				errors={form?.errors ?? {}}
 			/>
 		{:else}
 			<div class="field">
-				<label class="label" for="reminder-link">{reminder.refType === 'segment' ? 'Segment' : 'Mail hold'}</label>
+				<label class="label" for="reminder-link">{reminder.refType === 'segment' ? m.reminders_ref_segment() : m.reminders_ref_mail_hold()}</label>
 				<input
 					id="reminder-link"
 					class="input"
@@ -123,43 +141,37 @@
 			</div>
 		{/if}
 		{#if isSystem}
-			<p class="mt-1 field-help">
-				System-managed link (from a {reminder.refType === 'segment'
-					? 'segment'
-					: reminder.refType === 'mail_hold'
-						? 'mail hold'
-						: reminderType}). Cannot be re-pointed.
-			</p>
+			<p class="mt-1 field-help">{systemLinkHelp}</p>
 		{:else if reminder.refType === 'segment' || reminder.refType === 'mail_hold'}
 			<p class="mt-1 field-help">
-				Stays linked to this {reminder.refType === 'segment' ? 'segment' : 'mail hold'}. Saving does not change the link.
+				{reminder.refType === 'segment'
+					? m.reminders_edit_linked_segment()
+					: m.reminders_edit_linked_mail_hold()}
 			</p>
 		{/if}
 	</div>
 	<div class="field">
-		<label class="label" for="reminder-status">Status</label>
+		<label class="label" for="reminder-status">{m.reminders_edit_status_label()}</label>
 		<input
 			id="reminder-status"
 			class="input"
 			value={`${statusLabel}${reminder.sentAt ? ` · ${formatDateTime(reminder.sentAt)}` : ''}`}
 			disabled
 		/>
-		<p class="mt-1 field-help">
-			Status is set by the scheduler. Edits never re-arm a fired reminder.
-		</p>
+		<p class="mt-1 field-help">{m.reminders_edit_status_help()}</p>
 	</div>
 
 	<TextField
 		name="name"
-		label="Name"
+		label={m.reminders_name_label()}
 		value={(form?.values?.name as string | undefined) ?? reminder.name ?? ''}
-		placeholder="Reminder name"
+		placeholder={m.reminders_edit_name_placeholder()}
 		disabled={submitting}
 		errors={form?.errors ?? {}}
 	/>
 	<TextField
 		name="fireAt"
-		label="When"
+		label={m.reminders_when_label()}
 		type="datetime-local"
 		value={(form?.values?.fireAt as string | undefined) ?? toDatetimeLocal(reminder.fireAt, data.timezone)}
 		required
@@ -168,18 +180,18 @@
 	/>
 	<TextAreaField
 		name="description"
-		label="Description"
+		label={m.reminders_description_label()}
 		value={(form?.values?.description as string | undefined) ?? reminder.description ?? ''}
-		placeholder="Optional notes"
+		placeholder={m.reminders_description_placeholder()}
 		class="sm:col-span-2"
 		disabled={submitting}
 		errors={form?.errors ?? {}}
 	/>
 
 		<div class="flex flex-wrap justify-end gap-2 sm:col-span-2">
-			<CancelButton dirty={isDirty} onConfirm={() => goto('/profile/reminders')}>Cancel</CancelButton>
+			<CancelButton dirty={isDirty} onConfirm={() => goto('/profile/reminders')}>{m.common_cancel()}</CancelButton>
 			<button class="btn btn-primary" disabled={submitting} class:btn-loading={submitting}>
-				Save reminder
+				{m.reminders_edit_submit()}
 			</button>
 		</div>
 	</form>

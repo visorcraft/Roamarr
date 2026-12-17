@@ -7,6 +7,7 @@
 	import CancelButton from '$lib/components/CancelButton.svelte';
 	import Autocomplete from '$lib/components/Autocomplete.svelte';
 	import type { AutocompleteSuggestion } from '$lib/components/Autocomplete.svelte';
+	import { m } from '$lib/paraglide/messages';
 	import type { PageData } from './$types';
 
 	let { data, form }: {
@@ -49,8 +50,8 @@
 
 <header class="page-header">
 	<div>
-		<h1 class="page-title">Add reminder</h1>
-		<p class="page-subtitle">Schedule an alert for a trip or an expiring document.</p>
+		<h1 class="page-title">{m.reminders_new_title()}</h1>
+		<p class="page-subtitle">{m.reminders_new_subtitle()}</p>
 	</div>
 </header>
 
@@ -72,7 +73,7 @@
 		{#if form?.error}<p class="notice notice-error sm:col-span-2" role="alert">{form.error}</p>{/if}
 
 		<div class="sm:col-span-2">
-			<span id="reminder-type-label" class="label">Type</span>
+			<span id="reminder-type-label" class="label">{m.reminders_new_type_label()}</span>
 			<div class="mt-2 flex gap-2" role="group" aria-labelledby="reminder-type-label">
 				<button
 					type="button"
@@ -80,14 +81,14 @@
 					onclick={() => switchType('trip')}
 					aria-pressed={reminderType === 'trip'}
 					disabled={submitting}
-				>Trip reminder</button>
+				>{m.reminders_new_type_trip()}</button>
 				<button
 					type="button"
 					class="btn {reminderType === 'document' ? 'btn-primary' : 'btn-ghost'}"
 					onclick={() => switchType('document')}
 					aria-pressed={reminderType === 'document'}
 					disabled={submitting}
-				>Document reminder</button>
+				>{m.reminders_new_type_document()}</button>
 			</div>
 			<input type="hidden" name="reminderType" value={reminderType} />
 		</div>
@@ -96,10 +97,10 @@
 			{#if reminderType === 'trip'}
 				<Autocomplete
 					name="refId"
-					label="Trip (optional)"
+					label={m.reminders_trip_label()}
 					value=""
 					valueId={null}
-					placeholder="Search trips by name or destination"
+					placeholder={m.reminders_trip_placeholder()}
 					fetchSuggestions={fetchTrips}
 					disabled={submitting}
 					errors={form?.errors ?? {}}
@@ -107,10 +108,10 @@
 			{:else}
 				<Autocomplete
 					name="refId"
-					label="Document (optional)"
+					label={m.reminders_document_label()}
 					value=""
 					valueId={null}
-					placeholder="Search documents by type"
+					placeholder={m.reminders_document_placeholder()}
 					fetchSuggestions={fetchDocuments}
 					disabled={submitting}
 					errors={form?.errors ?? {}}
@@ -119,16 +120,18 @@
 		</div>
 		<TextField
 			name="name"
-			label="Name"
+			label={m.reminders_name_label()}
 			value={form?.values?.name ?? ''}
-			placeholder={reminderType === 'trip' ? 'e.g. Pack for Tokyo' : 'e.g. Renew passport'}
+			placeholder={reminderType === 'trip'
+				? m.reminders_new_name_placeholder_trip()
+				: m.reminders_new_name_placeholder_document()}
 			required
 			disabled={submitting}
 			errors={form?.errors ?? {}}
 		/>
 		<TextField
 			name="fireAt"
-			label="When"
+			label={m.reminders_when_label()}
 			type="datetime-local"
 			value={form?.values?.fireAt ?? ''}
 			required
@@ -137,17 +140,17 @@
 		/>
 		<TextAreaField
 			name="description"
-			label="Description"
+			label={m.reminders_description_label()}
 			value={form?.values?.description ?? ''}
-			placeholder="Optional notes"
+			placeholder={m.reminders_description_placeholder()}
 			class="sm:col-span-2"
 			disabled={submitting}
 			errors={form?.errors ?? {}}
 		/>
 		<div class="flex flex-wrap justify-end gap-2 sm:col-span-2">
-			<CancelButton dirty={isDirty} onConfirm={() => goto('/profile/reminders')}>Cancel</CancelButton>
+			<CancelButton dirty={isDirty} onConfirm={() => goto('/profile/reminders')}>{m.common_cancel()}</CancelButton>
 			<button class="btn btn-primary" disabled={submitting} class:btn-loading={submitting}>
-				Add reminder
+				{m.reminders_new_submit()}
 			</button>
 		</div>
 	</form>

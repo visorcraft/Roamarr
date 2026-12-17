@@ -5,40 +5,43 @@
 	import { buildTableQuery } from '$lib/tableParams';
 	import { escapeHtml } from '$lib/escapeHtml';
 	import { useDateFormat } from '$lib/dateFormatContext.svelte';
+	import { m } from '$lib/paraglide/messages';
 
 	let grid: any = $state();
 	let deleteError: string | null = $state(null);
 	const dateFilters: GridFilter[] = [
-		{ id: 'from', label: 'From', type: 'date' },
-		{ id: 'to', label: 'To', type: 'date' }
+		{ id: 'from', label: m.reminders_filter_from(), type: 'date' },
+		{ id: 'to', label: m.reminders_filter_to(), type: 'date' }
 	];
 
 	const { formatDateTime } = useDateFormat();
 
-	const kindLabel: Record<string, string> = {
-		flight_checkin: 'Flight check-in',
-		document_expiry: 'Document expiry',
-		custom: 'Custom',
-		mail_hold: 'Mail hold'
+	const kindMessages: Record<string, () => string> = {
+		flight_checkin: m.reminders_kind_flight_checkin,
+		document_expiry: m.reminders_kind_document_expiry,
+		custom: m.reminders_kind_custom,
+		mail_hold: m.reminders_kind_mail_hold
 	};
 
-	const refTypeLabel: Record<string, string> = {
-		trip: 'Trip',
-		segment: 'Segment',
-		document: 'Document',
-		mail_hold: 'Mail hold'
+	const refTypeMessages: Record<string, () => string> = {
+		trip: m.reminders_ref_trip,
+		segment: m.reminders_ref_segment,
+		document: m.reminders_ref_document,
+		mail_hold: m.reminders_ref_mail_hold
 	};
 
 	function statusText(status: string): string {
-		if (status === 'sent') return '<span class="badge badge-green badge-compact">Sent</span>';
-		if (status === 'sending') return '<span class="badge badge-amber badge-compact">Sending</span>';
-		return '<span class="badge badge-slate badge-compact">Pending</span>';
+		if (status === 'sent')
+			return `<span class="badge badge-green badge-compact">${escapeHtml(m.reminders_status_sent())}</span>`;
+		if (status === 'sending')
+			return `<span class="badge badge-amber badge-compact">${escapeHtml(m.reminders_status_sending())}</span>`;
+		return `<span class="badge badge-slate badge-compact">${escapeHtml(m.reminders_status_pending())}</span>`;
 	}
 
 	const columns = [
 		{
 			id: 'name',
-			name: 'Reminder',
+			name: m.reminders_col_name(),
 			sort: true,
 			formatter: (_cell: unknown, row: Record<string, unknown>) => {
 				const raw = row.name ? String(row.name) : '';
@@ -47,7 +50,7 @@
 					? (isDate
 							? `<span class="font-mono text-sm" style="color: var(--theme-ink)">${escapeHtml(formatDateTime(raw))}</span>`
 							: escapeHtml(raw))
-					: '<span style="color: var(--theme-readable-faint)">(unnamed)</span>';
+					: `<span style="color: var(--theme-readable-faint)">${escapeHtml(m.reminders_unnamed())}</span>`;
 				const sub = row.description ? escapeHtml(String(row.description)) : '';
 				return html(
 					`<div class="font-medium" style="color: var(--theme-strong)">${primary}</div>` +
@@ -59,34 +62,34 @@
 		},
 		{
 			id: 'refType',
-			name: 'For',
+			name: m.reminders_col_for(),
 			sort: true,
 			formatter: (_cell: unknown, row: Record<string, unknown>) => {
-				const refLabel = refTypeLabel[String(row.refType ?? '')] ?? String(row.refType ?? '');
+				const refLabel = refTypeMessages[String(row.refType ?? '')]?.() ?? String(row.refType ?? '');
 				return html(`<span style="color: var(--theme-ink)">${escapeHtml(refLabel)}</span>`);
 			}
 		},
 		{
 			id: 'kind',
-			name: 'Type',
+			name: m.reminders_col_type(),
 			sort: true,
 			formatter: (_cell: unknown, row: Record<string, unknown>) => {
 				const kind = String(row.kind ?? '');
 				return html(
-					`<div style="color: var(--theme-ink)">${escapeHtml(kindLabel[kind] ?? 'Custom')}</div>`
+					`<div style="color: var(--theme-ink)">${escapeHtml((kindMessages[kind] ?? m.reminders_kind_custom)())}</div>`
 				);
 			}
 		},
 		{
 			id: 'status',
-			name: 'Status',
+			name: m.reminders_col_status(),
 			sort: true,
 			formatter: (_cell: unknown, row: Record<string, unknown>) =>
 				html(statusText(String(row.status)))
 		},
 		{
 			id: 'fireAt',
-			name: 'When',
+			name: m.reminders_col_when(),
 			sort: true,
 			formatter: (_cell: unknown, row: Record<string, unknown>) =>
 				html(
@@ -96,16 +99,18 @@
 	];
 
 	const actions = [
-		{ id: 'edit', label: 'Edit' },
+		{ id: 'edit', label: m.reminders_action_edit() },
 		{
 			id: 'delete',
-			label: 'Delete',
+			label: m.reminders_action_delete(),
 			variant: 'danger' as const,
 			confirm: true,
-			confirmTitle: 'Delete reminder',
+			confirmTitle: m.reminders_delete_title(),
 			confirmMessage: (row: Record<string, unknown>) =>
-				`Delete ${row.name ? `"${row.name}"` : 'this reminder'}? This cannot be undone.`,
-			confirmLabel: 'Delete'
+				row.name
+					? m.reminders_delete_confirm_named({ name: String(row.name) })
+					: m.reminders_delete_confirm_unnamed(),
+			confirmLabel: m.reminders_action_delete()
 		}
 	];
 
@@ -125,8 +130,8 @@
 			if (res.ok) {
 				grid?.reload();
 			} else {
-				const body = await res.json().catch(() => ({ error: 'Delete failed.' }));
-				deleteError = body.error ?? 'Delete failed.';
+				const body = await res.json().catch(() => ({ error: m.reminders_delete_failed() }));
+				deleteError = body.error ?? m.reminders_delete_failed();
 			}
 		}
 	}
@@ -134,8 +139,8 @@
 
 <header class="page-header">
 	<div>
-		<h1 class="page-title">Reminders</h1>
-		<p class="page-subtitle">Scheduled alerts for trips, flights, and travel documents.</p>
+		<h1 class="page-title">{m.reminders_title()}</h1>
+		<p class="page-subtitle">{m.reminders_subtitle()}</p>
 	</div>
 </header>
 
@@ -152,8 +157,8 @@
 		{actions}
 		filters={dateFilters}
 		addHref="/profile/reminders/new"
-		addLabel="Add reminder"
-		emptyMessage="No reminders scheduled."
+		addLabel={m.reminders_add()}
+		emptyMessage={m.reminders_empty()}
 		onaction={handleAction}
 	/>
 </section>

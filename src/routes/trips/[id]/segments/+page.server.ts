@@ -2,7 +2,7 @@ import { fail, redirect, type Actions } from '@sveltejs/kit';
 import type { PageServerLoad } from './$types';
 import { requireUser } from '$lib/server/auth';
 import { parseTripId } from '$lib/server/params';
-import { Validator } from '$lib/server/validation';
+import { Validator, formFail } from '$lib/server/validation';
 import { deleteSegment, deleteSegments, updateSegment } from '$lib/server/segments';
 import { SEGMENT_PAYMENT_STATUSES } from '$lib/server/db/mongrelSchema';
 import { resolveCitySelection } from '$lib/server/cities';
@@ -18,7 +18,7 @@ export const actions: Actions = {
 		const f = await request.formData();
 		const v = new Validator();
 		const segmentId = v.positiveId(f.get('segmentId'), 'segmentId');
-		if (!v.ok()) return fail(400, { error: v.failMessage(), errors: v.errors });
+		if (!v.ok()) return formFail(v);
 		deleteSegment(u.id, parseTripId(params), segmentId!);
 		throw redirect(303, `/trips/${params.id}`);
 	},
@@ -28,7 +28,7 @@ export const actions: Actions = {
 		const v = new Validator();
 		const ids = f.getAll('segmentId').map((raw) => v.positiveId(raw, 'segmentId')).filter((id): id is number => id != null);
 		if (!v.ok() || ids.length === 0) {
-			return fail(400, { error: 'Select at least one segment to delete', errors: v.errors });
+			return fail(400, { error: 'Select at least one segment to delete', errors: v.formErrors() });
 		}
 		deleteSegments(u.id, parseTripId(params), ids);
 		throw redirect(303, `/trips/${params.id}`);
@@ -127,7 +127,7 @@ export const actions: Actions = {
 			}
 		}
 
-		if (!v.ok()) return fail(400, { error: v.failMessage(), errors: v.errors });
+		if (!v.ok()) return formFail(v);
 
 		updateSegment(u.id, parseTripId(params), segmentId!, {
 			title: title!,

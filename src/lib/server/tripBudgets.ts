@@ -1,9 +1,9 @@
-import { error, fail, redirect, type RequestEvent } from '@sveltejs/kit';
+import { error, redirect, type RequestEvent } from '@sveltejs/kit';
 import * as usersRepo from './repositories/usersRepo';
 import * as expensesRepo from './repositories/expensesRepo';
 import { withTripAction } from './actions';
 import { requireEditableTrip } from './ownership';
-import { Validator } from './validation';
+import { Validator, formFail } from './validation';
 import { logAudit } from './audit';
 import { publishTripChanged } from './eventBus';
 
@@ -192,7 +192,7 @@ export async function setBudgetAction(event: RequestEvent) {
 	}
 
 	if (!v.ok()) {
-		return fail(400, { error: v.failMessage(), errors: v.errors });
+		return formFail(v);
 	}
 
 	setTripBudget(u.id, tripId, category as BudgetCategory, amount!);
@@ -204,7 +204,7 @@ export async function deleteBudgetAction(event: RequestEvent) {
 	requireEditableTrip(u.id, tripId);
 	const v = new Validator();
 	const category = v.enumValue(f.get('category'), BUDGET_CATEGORIES, 'category');
-	if (!v.ok() || !category) return fail(400, { error: v.failMessage(), errors: v.errors });
+	if (!v.ok() || !category) return formFail(v);
 
 	deleteTripBudget(u.id, tripId, category);
 	throw redirect(303, `/trips/${tripId}?tab=money#money`);

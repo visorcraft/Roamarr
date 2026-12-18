@@ -1,7 +1,7 @@
 import { fail, type Actions } from '@sveltejs/kit';
 import { requireUser } from '$lib/server/auth';
 import { checkRateLimit } from '$lib/server/rateLimit';
-import { Validator } from '$lib/server/validation';
+import { Validator, formFail } from '$lib/server/validation';
 import { listPlaceCategories } from '$lib/server/places';
 import {
 	parseGeoImport,
@@ -119,7 +119,7 @@ export const actions: Actions = {
 		const categoryId = f.get('categoryId') ? v.positiveId(f.get('categoryId'), 'categoryId') : null;
 		const skipDuplicates = f.get('skipDuplicates') !== 'false';
 		if (!v.ok() || !rows) {
-			return fail(400, { error: v.failMessage(), errors: v.errors });
+			return formFail(v);
 		}
 		const result = executeGeoImport(u.id, rows, {
 			categoryId: categoryId ?? null,

@@ -1,4 +1,4 @@
-import { fail, redirect, type Actions } from '@sveltejs/kit';
+import { redirect, type Actions } from '@sveltejs/kit';
 import { requireUser } from '$lib/server/auth';
 import { requireEditableTrip } from '$lib/server/ownership';
 import { logAudit } from '$lib/server/audit';
@@ -6,7 +6,7 @@ import * as tripsRepo from '$lib/server/repositories/tripsRepo';
 import { deleteOwnedTrip } from '$lib/server/tripDeletion';
 import { nowIso } from '$lib/server/tz';
 import { parseTripId } from '$lib/server/params';
-import { Validator } from '$lib/server/validation';
+import { Validator, formFail } from '$lib/server/validation';
 import { TRIP_STATUSES, VISIBILITIES, canViewDetails } from '$lib/server/sharing';
 import { effectiveTripStatus, todayForUser } from '$lib/server/tripLifecycle';
 import { serializeTags } from '$lib/tags';
@@ -215,7 +215,7 @@ export const actions: Actions = {
 			}
 		}
 
-		if (!v.ok()) return fail(400, { error: v.failMessage(), errors: v.errors });
+		if (!v.ok()) return formFail(v);
 
 		tripsRepo.updateTrip(tripId, {
 			name: name!,

@@ -11,7 +11,7 @@ import {
 } from './repositories/tripMiscRepo';
 import { requireCompanionOnTrip, requireEditableTrip } from './ownership';
 import { logAudit } from './audit';
-import { Validator } from './validation';
+import { Validator, formFail } from './validation';
 import { parseTripId } from './params';
 
 const ITEM_TEXT_MAX = 200;
@@ -148,7 +148,7 @@ export async function addChecklistItem({ locals, params, request }: RequestEvent
 	if (assignedRaw != null && String(assignedRaw).trim() !== '') {
 		assignedToCompanionId = validator.positiveId(assignedRaw, 'assignedToCompanionId') ?? null;
 	}
-	if (!validator.ok()) return fail(400, { error: validator.failMessage(), errors: validator.errors });
+	if (!validator.ok()) return formFail(validator);
 	if (assignedToCompanionId != null) {
 		try {
 			requireCompanionOnTrip(assignedToCompanionId, tripId);

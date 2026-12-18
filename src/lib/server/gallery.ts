@@ -16,7 +16,7 @@ import { safeTripRedirect } from './params';
 import { logAudit } from './audit';
 import { attachmentEtag } from './tripPoster';
 import { publishTripChanged } from './eventBus';
-import { positiveIdFromForm, Validator } from './validation';
+import { positiveIdFromForm, Validator, formFail } from './validation';
 import type { Row, Insert } from '@visorcraft/mongreldb-kit';
 
 /** Live-sync: only trip-owned galleries feed the trip-page invalidation stream. */
@@ -493,7 +493,7 @@ export async function setGalleryCaptionAction(event: RequestEvent) {
 	requireTripGalleryImage(parsed.value, tripId);
 	const v = new Validator();
 	const caption = v.optionalString(formData.get('caption'), 'caption', { max: MAX_CAPTION_LENGTH });
-	if (!v.ok()) return fail(400, { error: v.failMessage(), errors: v.errors });
+	if (!v.ok()) return formFail(v);
 	setGalleryCaption(user.id, parsed.value, caption ?? null);
 	galleryRedirect(tripId, formData);
 }

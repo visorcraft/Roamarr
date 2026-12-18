@@ -44,7 +44,7 @@ function shareExpiryInstant(
 	const validator = new Validator();
 	const valid = validator.dateTime(text, field);
 	if (!valid) {
-		const message = validator.errors[field] ?? `${field} must be a valid datetime`;
+		const message = validator.formErrors()[field] ?? `${field} must be a valid datetime`;
 		return { ok: false, error: message, errors: { [field]: message } };
 	}
 	try {

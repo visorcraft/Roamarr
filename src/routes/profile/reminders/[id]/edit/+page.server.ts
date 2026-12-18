@@ -120,8 +120,8 @@ export const actions: Actions = {
 
 		if (!v.ok()) {
 			return fail(400, {
-				error: v.failMessage(),
-				errors: v.errors,
+				error: v.formMessage(),
+				errors: v.formErrors(),
 				values: {
 					name: String(f.get('name') || '').trim(),
 					description: String(f.get('description') || '').trim(),

@@ -1,4 +1,4 @@
-import { error, fail, redirect, type RequestEvent } from '@sveltejs/kit';
+import { error, redirect, type RequestEvent } from '@sveltejs/kit';
 import { eq, enforceForeignKeys, runSyncTxn, stagePkGuard, stageUniqueGuards, toCells } from '@visorcraft/mongreldb-kit';
 import { requireUser } from '$lib/server/auth';
 import { getDb } from './db';
@@ -8,7 +8,7 @@ import * as tripMiscRepo from './repositories/tripMiscRepo';
 import { getOrCreateChecklist } from './tripChecklists';
 import { requireEditableTrip } from './ownership';
 import { logAudit } from './audit';
-import { Validator } from './validation';
+import { Validator, formFail } from './validation';
 import { parseTripId } from './params';
 import { getConstraintKit } from './repositories/kitHelpers';
 import { publishTripChanged } from './eventBus';
@@ -185,7 +185,7 @@ export async function saveChecklistTemplate({ locals, params, request, cookies }
 	if (fromTripId == null || loadChecklistItems(tripId).length === 0) {
 		validator.addError('items', 'At least one item is required');
 	}
-	if (!validator.ok()) return fail(400, { error: validator.failMessage(), errors: validator.errors });
+	if (!validator.ok()) return formFail(validator);
 	saveTemplate(u.id, name, [], fromTripId);
 	if (cookies) setFlash(cookies, 'Packing template saved.');
 	throw redirect(303, `/trips/${tripId}?tab=prep#prep`);
@@ -198,7 +198,7 @@ export async function applyChecklistTemplate({ locals, params, request, cookies 
 	const templateIdRaw = (await request.formData()).get('templateId');
 	const validator = new Validator();
 	const templateId = validator.positiveId(templateIdRaw, 'templateId');
-	if (templateId == null) return fail(400, { error: validator.failMessage(), errors: validator.errors });
+	if (templateId == null) return formFail(validator);
 	const result = applyTemplate(templateId, tripId, u.id);
 	if (cookies) setFlash(cookies, applySummary(result));
 	throw redirect(303, `/trips/${tripId}?tab=prep#prep`);
@@ -211,7 +211,7 @@ export async function deleteChecklistTemplate({ locals, params, request, cookies
 	const templateIdRaw = (await request.formData()).get('templateId');
 	const validator = new Validator();
 	const templateId = validator.positiveId(templateIdRaw, 'templateId');
-	if (templateId == null) return fail(400, { error: validator.failMessage(), errors: validator.errors });
+	if (templateId == null) return formFail(validator);
 	deleteTemplate(u.id, templateId);
 	if (cookies) setFlash(cookies, 'Packing template deleted.');
 	throw redirect(303, `/trips/${tripId}?tab=prep#prep`);

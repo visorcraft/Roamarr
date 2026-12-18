@@ -2,7 +2,7 @@ import { fail, redirect, type Actions } from '@sveltejs/kit';
 import { requireUser } from '$lib/server/auth';
 import { checkRateLimit } from '$lib/server/rateLimit';
 import { logAudit } from '$lib/server/audit';
-import { Validator, httpUrl } from '$lib/server/validation';
+import { Validator, httpUrl, formFail } from '$lib/server/validation';
 import { findCity, resolveCitySelection } from '$lib/server/cities';
 import { safeNextPath } from '$lib/server/params';
 import { getCityByGeoNameId } from '$lib/server/repositories/travelDataRepo';
@@ -110,8 +110,8 @@ function submittedPlaceValues(f: FormData) {
 function savePlaceInvalid(v: Validator, f: FormData) {
 	return fail(400, {
 		action: 'savePlace' as const,
-		error: v.failMessage(),
-		errors: v.errors,
+		error: v.formMessage(),
+		errors: v.formErrors(),
 		values: submittedPlaceValues(f)
 	});
 }
@@ -375,7 +375,7 @@ export const actions: Actions = {
 		const f = await request.formData();
 		const v = new Validator();
 		const id = v.positiveId(f.get('id'), 'id');
-		if (!v.ok() || !id) return fail(400, { error: v.failMessage(), errors: v.errors });
+		if (!v.ok() || !id) return formFail(v);
 		if (!getPlaceById(id, u.id)) return fail(404, { error: 'Not found' });
 		await deletePlace(id, u.id);
 		logAudit(u.id, 'place_delete', 'place', id);
@@ -387,7 +387,7 @@ export const actions: Actions = {
 		const f = await request.formData();
 		const v = new Validator();
 		const id = v.positiveId(f.get('id'), 'id');
-		if (!v.ok() || !id) return fail(400, { error: v.failMessage(), errors: v.errors });
+		if (!v.ok() || !id) return formFail(v);
 		const existing = getPlaceById(id, u.id);
 		if (!existing) return fail(404, { error: 'Not found' });
 		const place = setPlaceVisited(id, u.id, existing.status !== 'visited');
@@ -400,7 +400,7 @@ export const actions: Actions = {
 		const f = await request.formData();
 		const v = new Validator();
 		const id = v.positiveId(f.get('id'), 'id');
-		if (!v.ok() || !id) return fail(400, { error: v.failMessage(), errors: v.errors });
+		if (!v.ok() || !id) return formFail(v);
 		const existing = getPlaceById(id, u.id);
 		if (!existing) return fail(404, { error: 'Not found' });
 		updatePlace(id, u.id, { favorite: !existing.favorite });
@@ -416,7 +416,7 @@ export const actions: Actions = {
 		const f = await request.formData();
 		const v = new Validator();
 		const id = v.positiveId(f.get('id'), 'id');
-		if (!v.ok() || !id) return fail(400, { error: v.failMessage(), errors: v.errors });
+		if (!v.ok() || !id) return formFail(v);
 		if (!getPlaceById(id, u.id)) return fail(404, { error: 'Not found' });
 		const file = f.get('file');
 		if (!(file instanceof File) || file.size === 0) {
@@ -431,7 +431,7 @@ export const actions: Actions = {
 		const f = await request.formData();
 		const v = new Validator();
 		const id = v.positiveId(f.get('id'), 'id');
-		if (!v.ok() || !id) return fail(400, { error: v.failMessage(), errors: v.errors });
+		if (!v.ok() || !id) return formFail(v);
 		if (!getPlaceById(id, u.id)) return fail(404, { error: 'Not found' });
 		await removePlaceGpx(u.id, id);
 		throw redirect(303, placesReturnTarget(f.get('returnTo')));
@@ -446,7 +446,7 @@ export const actions: Actions = {
 		const f = await request.formData();
 		const v = new Validator();
 		const id = v.positiveId(f.get('id'), 'id');
-		if (!v.ok() || !id) return fail(400, { error: v.failMessage(), errors: v.errors });
+		if (!v.ok() || !id) return formFail(v);
 		if (!getPlaceById(id, u.id)) return fail(404, { error: 'Not found' });
 		const files = collectGalleryFiles(f);
 		if (!files.length) return fail(400, { error: 'At least one image file is required' });
@@ -460,7 +460,7 @@ export const actions: Actions = {
 		const v = new Validator();
 		const id = v.positiveId(f.get('id'), 'id');
 		const imageId = v.positiveId(f.get('imageId'), 'imageId');
-		if (!v.ok() || !id || !imageId) return fail(400, { error: v.failMessage(), errors: v.errors });
+		if (!v.ok() || !id || !imageId) return formFail(v);
 		if (!getPlaceById(id, u.id)) return fail(404, { error: 'Not found' });
 		const image = getGalleryImage(imageId);
 		if (!image || image.ownerType !== 'place' || image.ownerId !== id) {
@@ -476,7 +476,7 @@ export const actions: Actions = {
 		const v = new Validator();
 		const id = v.positiveId(f.get('id'), 'id');
 		const imageId = v.positiveId(f.get('imageId'), 'imageId');
-		if (!v.ok() || !id || !imageId) return fail(400, { error: v.failMessage(), errors: v.errors });
+		if (!v.ok() || !id || !imageId) return formFail(v);
 		const direction = String(f.get('direction') || '');
 		if (direction !== 'earlier' && direction !== 'later') {
 			return fail(400, { error: 'direction must be earlier or later' });
@@ -497,7 +497,7 @@ export const actions: Actions = {
 		const id = v.positiveId(f.get('id'), 'id');
 		const imageId = v.positiveId(f.get('imageId'), 'imageId');
 		const caption = v.optionalString(f.get('caption'), 'caption', { max: MAX_CAPTION_LENGTH });
-		if (!v.ok() || !id || !imageId) return fail(400, { error: v.failMessage(), errors: v.errors });
+		if (!v.ok() || !id || !imageId) return formFail(v);
 		if (!getPlaceById(id, u.id)) return fail(404, { error: 'Not found' });
 		const image = getGalleryImage(imageId);
 		if (!image || image.ownerType !== 'place' || image.ownerId !== id) {
@@ -517,13 +517,13 @@ export const actions: Actions = {
 		const urlResult = httpUrl(f.get('url'), 'url');
 		if (!urlResult.ok) v.addError('url', urlResult.error);
 		if (!v.ok() || !id || !label || !urlResult.ok) {
-			return fail(400, { error: v.failMessage(), errors: v.errors });
+			return formFail(v);
 		}
 		if (!getPlaceById(id, u.id)) return fail(404, { error: 'Not found' });
 		const linkIdRaw = f.get('linkId');
 		if (linkIdRaw && String(linkIdRaw).trim()) {
 			const linkId = v.positiveId(linkIdRaw, 'linkId');
-			if (!v.ok() || !linkId) return fail(400, { error: v.failMessage(), errors: v.errors });
+			if (!v.ok() || !linkId) return formFail(v);
 			const existing = getPlaceLinkById(linkId);
 			if (!existing || existing.placeId !== id) return fail(404, { error: 'Not found' });
 			updatePlaceLink(u.id, id, linkId, { label, url: urlResult.value, notes: notes ?? null });
@@ -539,7 +539,7 @@ export const actions: Actions = {
 		const v = new Validator();
 		const id = v.positiveId(f.get('id'), 'id');
 		const linkId = v.positiveId(f.get('linkId'), 'linkId');
-		if (!v.ok() || !id || !linkId) return fail(400, { error: v.failMessage(), errors: v.errors });
+		if (!v.ok() || !id || !linkId) return formFail(v);
 		if (!getPlaceById(id, u.id)) return fail(404, { error: 'Not found' });
 		const existing = getPlaceLinkById(linkId);
 		if (!existing || existing.placeId !== id) return fail(404, { error: 'Not found' });
@@ -557,7 +557,7 @@ export const actions: Actions = {
 		const v = new Validator();
 		const name = v.requiredString(f.get('name'), 'name', { max: 100 });
 		const color = v.optionalString(f.get('color'), 'color', { max: 20 });
-		if (!v.ok()) return fail(400, { error: v.failMessage(), errors: v.errors });
+		if (!v.ok()) return formFail(v);
 		const category = createPlaceCategory(u.id, { name: name!, color });
 		logAudit(u.id, 'place_category_create', 'place_category', category.id);
 		throw redirect(303, placesReturnTarget(f.get('returnTo')));
@@ -577,7 +577,7 @@ export const actions: Actions = {
 		if (color && !/^#[0-9a-fA-F]{6}$/.test(color)) {
 			v.addError('color', 'color must be a hex color like #2f9e44');
 		}
-		if (!v.ok() || !id) return fail(400, { error: v.failMessage(), errors: v.errors });
+		if (!v.ok() || !id) return formFail(v);
 		if (!getPlaceCategoryById(id, u.id)) return fail(404, { error: 'Not found' });
 		updatePlaceCategory(id, u.id, { name: name!, color });
 		logAudit(u.id, 'place_category_update', 'place_category', id);
@@ -589,7 +589,7 @@ export const actions: Actions = {
 		const f = await request.formData();
 		const v = new Validator();
 		const id = v.positiveId(f.get('id'), 'id');
-		if (!v.ok() || !id) return fail(400, { error: v.failMessage(), errors: v.errors });
+		if (!v.ok() || !id) return formFail(v);
 		deletePlaceCategory(id, u.id);
 		logAudit(u.id, 'place_category_delete', 'place_category', id);
 		throw redirect(303, placesReturnTarget(f.get('returnTo'), id));

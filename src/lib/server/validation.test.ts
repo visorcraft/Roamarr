@@ -1,5 +1,6 @@
 import { test, expect } from 'vitest';
 import { Validator, positiveIdFromForm, httpUrl, currency, formFail } from './validation';
+import { m } from '$lib/paraglide/messages';
 
 test('requiredString rejects empty, whitespace, non-string, and enforces max', () => {
 	const v = new Validator();
@@ -149,4 +150,22 @@ test('formFail returns fail payload', () => {
 	const result = formFail(v);
 	expect(result.status).toBe(400);
 	expect(result.data).toMatchObject({ error: 'Please fix the highlighted fields.', errors: { name: 'name is required' } });
+});
+
+test('validation catalog messages render the English Validator wording', () => {
+	expect(m.validation_error_fix_fields()).toBe('Please fix the highlighted fields.');
+	expect(m.validation_error_required({ field: 'name' })).toBe('name is required');
+	expect(m.validation_error_too_long({ field: 'name', max: '200' })).toBe('name must be at most 200 characters');
+	expect(m.validation_error_not_text({ field: 'x' })).toBe('x must be a string');
+	expect(m.validation_error_one_of({ field: 'vis', allowed: 'private, public' })).toBe('vis must be one of: private, public');
+	expect(m.validation_error_timezone({ field: 'tz' })).toBe('tz must be a valid IANA timezone');
+	expect(m.validation_error_date({ field: 'd' })).toBe('d must be a valid date (YYYY-MM-DD)');
+	expect(m.validation_error_datetime({ field: 'dt' })).toBe('dt must be a valid datetime');
+	expect(m.validation_error_positive_integer({ field: 'id' })).toBe('id must be a positive integer');
+	expect(m.validation_error_country_code({ field: 'cc' })).toBe('cc must be a 2-letter country code');
+	expect(m.validation_error_latitude({ field: 'lat' })).toBe('lat must be a valid latitude');
+	expect(m.validation_error_longitude({ field: 'lng' })).toBe('lng must be a valid longitude');
+	expect(m.validation_error_date_order({ startField: 'startDate', endField: 'endDate' })).toBe(
+		'startDate must be on or before endDate'
+	);
 });

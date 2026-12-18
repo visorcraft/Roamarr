@@ -68,7 +68,7 @@ export const actions: Actions = {
 		const v = new Validator();
 		const input = contactFields(v, f);
 		if (!v.ok()) {
-			return actionFail(400, { error: v.failMessage(), errors: v.errors, formAction: 'add' as const });
+			return actionFail(400, { error: v.formMessage(), errors: v.formErrors(), formAction: 'add' as const });
 		}
 		try {
 			addEmergencyContact(u.id, input);
@@ -91,8 +91,8 @@ export const actions: Actions = {
 		const input = contactFields(v, f);
 		if (!v.ok() || id == null) {
 			return actionFail(400, {
-				error: v.failMessage(),
-				errors: v.errors,
+				error: v.formMessage(),
+				errors: v.formErrors(),
 				formAction: 'update' as const,
 				...(id != null ? { contactId: id } : {})
 			});
@@ -117,8 +117,8 @@ export const actions: Actions = {
 		const id = v.positiveId(f.get('id'), 'id');
 		if (!v.ok() || id == null) {
 			return actionFail(400, {
-				error: v.failMessage(),
-				errors: v.errors,
+				error: v.formMessage(),
+				errors: v.formErrors(),
 				formAction: 'delete' as const,
 				...(id != null ? { contactId: id } : {})
 			});

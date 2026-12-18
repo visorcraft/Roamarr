@@ -46,8 +46,8 @@ export const actions: Actions = {
 
 		if (!v.ok()) {
 			return fail(400, {
-				error: v.failMessage(),
-				errors: v.errors,
+				error: v.formMessage(),
+				errors: v.formErrors(),
 				values: {
 					programName: String(f.get('programName') || '').trim(),
 					membershipNumber: String(f.get('membershipNumber') || '').trim(),

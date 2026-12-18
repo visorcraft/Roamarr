@@ -7,7 +7,7 @@ import {
 	getEntryRequirementById
 } from './repositories/tripMiscRepo';
 import { requireEditableTrip } from './ownership';
-import { Validator, positiveIdFromForm } from './validation';
+import { Validator, positiveIdFromForm, formFail } from './validation';
 import { withTripAction } from './actions';
 import { ENTRY_REQUIREMENT_STATUSES, ENTRY_REQUIREMENT_TYPES } from './db/mongrelSchema';
 import { logAudit } from './audit';
@@ -134,7 +134,7 @@ export async function addEntryRequirementAction(event: RequestEvent) {
 	v.enumValue(status, ENTRY_REQUIREMENT_STATUSES as readonly string[], 'status');
 	v.date(dueDate, 'dueDate');
 	v.optionalString(notes, 'notes', { max: 2000 });
-	if (!v.ok()) return fail(400, { error: v.failMessage(), errors: v.errors });
+	if (!v.ok()) return formFail(v);
 	addEntryRequirement(user.id, tripId, { country, requirementType, status, dueDate, notes });
 	throw redirect(303, PREP_TAB(tripId));
 }
@@ -147,7 +147,7 @@ export async function updateEntryRequirementStatusAction(event: RequestEvent) {
 	const status = String(formData.get('status') || '');
 	const v = new Validator();
 	v.enumValue(status, ENTRY_REQUIREMENT_STATUSES as readonly string[], 'status');
-	if (!v.ok()) return fail(400, { error: v.failMessage(), errors: v.errors });
+	if (!v.ok()) return formFail(v);
 	updateEntryRequirementStatus(user.id, tripId, requirementIdResult.value, { status });
 	throw redirect(303, PREP_TAB(tripId));
 }

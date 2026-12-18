@@ -7,7 +7,7 @@ import {
 	getMedicationById
 } from './repositories/tripMiscRepo';
 import { requireCompanionOnTrip, requireEditableTrip } from './ownership';
-import { Validator, positiveIdFromForm } from './validation';
+import { Validator, positiveIdFromForm, formFail } from './validation';
 import { withTripAction } from './actions';
 import { logAudit } from './audit';
 import { effectiveZone as wallZone, normalizeWallTime } from '$lib/wallTime';
@@ -108,7 +108,7 @@ export async function addMedicationAction(event: RequestEvent) {
 	v.dateTime(startsAt, 'startsAt');
 	v.dateTime(endsAt, 'endsAt');
 	checkMedicationOrder(v, startsAt, endsAt, zone);
-	if (!v.ok()) return fail(400, { error: v.failMessage(), errors: v.errors });
+	if (!v.ok()) return formFail(v);
 	const companionRaw = formData.get('companionId');
 	let companionId: number | null = null;
 	if (companionRaw != null && String(companionRaw).trim() !== '') {

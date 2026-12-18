@@ -1,7 +1,7 @@
-import { fail, redirect, type RequestEvent } from '@sveltejs/kit';
+import { redirect, type RequestEvent } from '@sveltejs/kit';
 import { withTripAction } from '$lib/server/actions';
 import { combineDateTime, optionalEndDateTime, parseSegmentDetails } from '$lib/server/segmentForm';
-import { Validator } from '$lib/server/validation';
+import { Validator, formFail } from '$lib/server/validation';
 import type { SegmentType } from '$lib/server/db/mongrelSchema';
 import { addSegment, hasOverlappingSegment } from '$lib/server/segments';
 import { resolveCitySelection } from '$lib/server/cities';
@@ -126,7 +126,7 @@ export async function submitAddSegment(event: RequestEvent, type: SegmentType) {
 	rejectEndBeforeStart(v, localStart, startTz, endAt, endTz);
 
 	if (!v.ok()) {
-		return fail(400, { error: v.failMessage(), errors: v.errors, type });
+		return formFail(v, { type });
 	}
 
 	const effectiveEndTz = endTz ?? startTz!;

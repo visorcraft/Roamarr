@@ -13,7 +13,7 @@ import { getSegmentById } from './repositories/segmentsRepo';
 import * as docsRepo from './repositories/tripDocumentsRepo';
 import { withTripAction } from './actions';
 import { safeTripRedirect } from './params';
-import { positiveIdFromForm, Validator } from './validation';
+import { positiveIdFromForm, Validator, formFail } from './validation';
 
 const DOCUMENT_EXTENSIONS = ['.pdf', '.jpg', '.jpeg', '.png', '.webp', '.gpx'];
 
@@ -204,7 +204,7 @@ export async function uploadTripDocumentAction(event: RequestEvent) {
 		if (!parsed.ok) return fail(400, { error: parsed.error });
 		segmentId = parsed.value;
 	}
-	if (!v.ok()) return fail(400, { error: v.failMessage(), errors: v.errors });
+	if (!v.ok()) return formFail(v);
 
 	// First file uses optional label; additional files use their filenames.
 	for (let i = 0; i < files.length; i++) {
@@ -239,7 +239,7 @@ export async function updateTripDocumentAction(event: RequestEvent) {
 		if (!parsed.ok) return fail(400, { error: parsed.error, errors: { segmentId: parsed.error } });
 		segmentId = parsed.value;
 	}
-	if (!v.ok()) return fail(400, { error: v.failMessage(), errors: v.errors });
+	if (!v.ok()) return formFail(v);
 
 	await updateTripDocument(
 		user.id,

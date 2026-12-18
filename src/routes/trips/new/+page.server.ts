@@ -1,9 +1,9 @@
-import { fail, redirect, type Actions } from '@sveltejs/kit';
+import { redirect, type Actions } from '@sveltejs/kit';
 import { requireUser } from '$lib/server/auth';
 import { createTrip } from '../shared';
 import { listTripTemplates, createTripFromTemplate } from '$lib/server/tripTemplates';
 import { resolveCitySelection } from '$lib/server/cities';
-import { Validator } from '$lib/server/validation';
+import { Validator, formFail } from '$lib/server/validation';
 import type { PageServerLoad } from './$types';
 export const load: PageServerLoad = ({ locals }) => {
 	const u = requireUser(locals);
@@ -100,7 +100,7 @@ export const actions: Actions = {
 				: undefined;
 		v.dateRange(startDate, endDate);
 
-		if (!v.ok()) return fail(400, { error: v.failMessage(), errors: v.errors });
+		if (!v.ok()) return formFail(v);
 
 		let t;
 		if (templateId) {

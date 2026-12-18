@@ -1,9 +1,9 @@
-import { error, fail, redirect, type RequestEvent } from '@sveltejs/kit';
+import { error, redirect, type RequestEvent } from '@sveltejs/kit';
 import { withTripAction } from './actions';
 import * as pollsRepo from './repositories/pollsRepo';
 import { logAudit } from './audit';
 import { requireEditableTrip, requireCompanionOnTrip } from './ownership';
-import { Validator } from './validation';
+import { Validator, formFail } from './validation';
 import { bumpTripUpdatedAt } from './tripUpdatedAt';
 import { parsePositiveId } from './params';
 
@@ -104,7 +104,7 @@ export async function createPoll(event: RequestEvent) {
 	}
 
 	if (!v.ok()) {
-		return fail(400, { error: v.failMessage(), errors: v.errors });
+		return formFail(v);
 	}
 
 	createTripPoll(u.id, tripId, question!, rawOptions);

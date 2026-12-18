@@ -1,7 +1,7 @@
 import { fail, redirect, type RequestEvent } from '@sveltejs/kit';
 import { withTripAction } from '../actions';
 import { requireEditableTrip } from '../ownership';
-import { Validator } from '../validation';
+import { Validator, formFail } from '../validation';
 import { BUDGET_CATEGORIES } from '../tripBudgets';
 import { addTripExpense, deleteTripExpense } from './repository';
 
@@ -65,7 +65,7 @@ export async function addExpense(event: RequestEvent) {
 		);
 
 	if (!v.ok()) {
-		return fail(400, { error: v.failMessage(), errors: v.errors });
+		return formFail(v);
 	}
 
 	addTripExpense(u.id, tripId, {

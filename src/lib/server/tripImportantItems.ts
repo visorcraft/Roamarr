@@ -6,7 +6,7 @@ import {
 	getImportantItemById
 } from './repositories/tripMiscRepo';
 import { requireCompanionOnTrip, requireEditableTrip } from './ownership';
-import { Validator, positiveIdFromForm } from './validation';
+import { Validator, positiveIdFromForm, formFail } from './validation';
 import { withTripAction } from './actions';
 import { logAudit } from './audit';
 
@@ -75,7 +75,7 @@ export async function addImportantItemAction(event: RequestEvent) {
 	v.optionalString(serialNumber, 'serialNumber', { max: 200 });
 	v.optionalString(trackerId, 'trackerId', { max: 200 });
 	v.optionalString(notes, 'notes', { max: 2000 });
-	if (!v.ok()) return fail(400, { error: v.failMessage(), errors: v.errors });
+	if (!v.ok()) return formFail(v);
 	const companion = companionIdFromForm(formData.get('companionId'));
 	if (!companion.ok) return fail(400, { error: companion.error, errors: { companionId: companion.error } });
 	try {

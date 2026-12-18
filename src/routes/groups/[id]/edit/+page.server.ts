@@ -12,7 +12,7 @@ import { getUserByEmail } from '$lib/server/repositories/usersRepo';
 import { normalizeEmail } from '$lib/server/users';
 import { logAudit } from '$lib/server/audit';
 import { checkRateLimit } from '$lib/server/rateLimit';
-import { Validator } from '$lib/server/validation';
+import { Validator, formFail } from '$lib/server/validation';
 import type { PageServerLoad } from './$types';
 import { requirePositiveId } from '$lib/server/params';
 
@@ -44,7 +44,7 @@ export const actions: Actions = {
 		const v = new Validator();
 		const name = v.requiredString(rawName, 'name', { max: 200 });
 		if (!v.ok()) {
-			return fail(400, { error: v.failMessage(), errors: v.errors, values: { name: rawName } });
+			return formFail(v, { values: { name: rawName } });
 		}
 		updateGroup(id, { name: name! });
 		logAudit(u.id, 'group_update', 'group', id);

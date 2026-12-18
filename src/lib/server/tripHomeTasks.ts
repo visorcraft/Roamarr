@@ -8,7 +8,7 @@ import {
 } from './repositories/tripMiscRepo';
 import { requireEditableTrip } from './ownership';
 import { logAudit } from './audit';
-import { Validator, positiveIdFromForm } from './validation';
+import { Validator, positiveIdFromForm, formFail } from './validation';
 import { withTripAction } from './actions';
 
 export function listHomeTasks(tripId: number) {
@@ -65,7 +65,7 @@ export async function addHomeTaskAction(event: RequestEvent) {
 	const v = new Validator();
 	v.requiredString(text, 'text', { max: 200 });
 	v.date(dueDate, 'dueDate');
-	if (!v.ok()) return fail(400, { error: v.failMessage(), errors: v.errors });
+	if (!v.ok()) return formFail(v);
 	addHomeTask(user.id, tripId, { text, dueDate });
 	throw redirect(303, PREP_TAB(tripId));
 }

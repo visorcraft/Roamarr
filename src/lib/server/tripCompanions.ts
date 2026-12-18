@@ -1,3 +1,4 @@
+import { m } from '$lib/paraglide/messages';
 import { error, fail, redirect, type RequestEvent } from '@sveltejs/kit';
 import { eq as kitEq, and as kitAnd, asc } from '@visorcraft/mongreldb-kit';
 import { kit } from '$lib/server/db';
@@ -174,7 +175,7 @@ function validateCompanionInput(form: FormData): CompanionInput & { errors?: Rec
 			bedPreference,
 			accessibilityNeeds,
 			roomNotes,
-			errors: v.errors
+			errors: v.formErrors()
 		};
 	}
 	return {
@@ -357,7 +358,7 @@ export async function addCompanion(event: RequestEvent) {
 	const { user: u, tripId, formData: form } = await withTripAction(event);
 	const input = validateCompanionInput(form);
 	if (input.errors) {
-		return fail(400, { error: 'Please fix the highlighted fields.', errors: input.errors });
+		return fail(400, { error: m.validation_error_fix_fields(), errors: input.errors });
 	}
 	const selectedUserId = Number(form.get('selectedUserId'));
 	if (Number.isInteger(selectedUserId) && selectedUserId > 0) {
@@ -400,7 +401,7 @@ export async function updateCompanion(event: RequestEvent) {
 	if (!Number.isFinite(companionId) || companionId <= 0) throw error(400, 'Invalid companion');
 	const input = validateCompanionInput(form);
 	if (input.errors) {
-		return fail(400, { error: 'Please fix the highlighted fields.', errors: input.errors });
+		return fail(400, { error: m.validation_error_fix_fields(), errors: input.errors });
 	}
 	patchTripCompanion(u.id, tripId, companionId, input);
 	throw redirect(303, `/trips/${tripId}#people`);

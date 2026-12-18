@@ -33,8 +33,8 @@ export const actions: Actions = {
 		}
 		if (!v.ok()) {
 			return fail(400, {
-				error: v.failMessage(),
-				errors: v.errors,
+				error: v.formMessage(),
+				errors: v.formErrors(),
 				values: {
 					nickname: String(f.get('nickname') || '').trim(),
 					network: String(f.get('network') || ''),

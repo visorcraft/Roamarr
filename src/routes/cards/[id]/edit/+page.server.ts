@@ -71,8 +71,8 @@ export const actions: Actions = {
 		}
 		if (!v.ok()) {
 			return fail(400, {
-				error: v.failMessage(),
-				errors: v.errors,
+				error: v.formMessage(),
+				errors: v.formErrors(),
 				values: {
 					nickname: String(f.get('nickname') || '').trim(),
 					network: String(f.get('network') || ''),
@@ -128,8 +128,8 @@ export const actions: Actions = {
 		if (template && !postedBenefitType) {
 			if (!v.ok()) {
 				return fail(400, {
-					error: v.failMessage(),
-					errors: v.errors,
+					error: v.formMessage(),
+					errors: v.formErrors(),
 					values: {
 						benefitType: template.benefitType,
 						coverageAmount:
@@ -153,8 +153,8 @@ export const actions: Actions = {
 			}
 			if (!v.ok()) {
 				return fail(400, {
-					error: v.failMessage(),
-					errors: v.errors,
+					error: v.formMessage(),
+					errors: v.formErrors(),
 					values: {
 						benefitType,
 						coverageAmount: String(coverageRaw ?? ''),
@@ -203,8 +203,8 @@ export const actions: Actions = {
 		const notes = v.optionalString(f.get('notes'), 'notes', { max: 2000 });
 		if (!v.ok()) {
 			return fail(400, {
-				error: v.failMessage(),
-				errors: v.errors,
+				error: v.formMessage(),
+				errors: v.formErrors(),
 				values: {
 					id: idResult.value,
 					benefitType,

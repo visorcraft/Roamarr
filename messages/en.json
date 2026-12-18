@@ -589,5 +589,18 @@
 	"common_error_rate_limited": "Too many attempts. Try again later.",
 	"reminders_error_type_invalid": "Pick Trip or Document",
 	"reminders_error_fire_at_required": "fireAt is required",
-	"reminders_error_fire_at_invalid": "fireAt must be a valid date and time"
+	"reminders_error_fire_at_invalid": "fireAt must be a valid date and time",
+	"validation_error_fix_fields": "Please fix the highlighted fields.",
+	"validation_error_required": "{field} is required",
+	"validation_error_too_long": "{field} must be at most {max} characters",
+	"validation_error_not_text": "{field} must be a string",
+	"validation_error_one_of": "{field} must be one of: {allowed}",
+	"validation_error_timezone": "{field} must be a valid IANA timezone",
+	"validation_error_date": "{field} must be a valid date (YYYY-MM-DD)",
+	"validation_error_datetime": "{field} must be a valid datetime",
+	"validation_error_positive_integer": "{field} must be a positive integer",
+	"validation_error_country_code": "{field} must be a 2-letter country code",
+	"validation_error_latitude": "{field} must be a valid latitude",
+	"validation_error_longitude": "{field} must be a valid longitude",
+	"validation_error_date_order": "{startField} must be on or before {endField}"
 }

@@ -585,5 +585,9 @@
 	"reminders_edit_status_label": "Status",
 	"reminders_edit_status_help": "Status is set by the scheduler. Edits never re-arm a fired reminder.",
 	"reminders_edit_name_placeholder": "Reminder name",
-	"reminders_edit_submit": "Save reminder"
+	"reminders_edit_submit": "Save reminder",
+	"common_error_rate_limited": "Too many attempts. Try again later.",
+	"reminders_error_type_invalid": "Pick Trip or Document",
+	"reminders_error_fire_at_required": "fireAt is required",
+	"reminders_error_fire_at_invalid": "fireAt must be a valid date and time"
 }

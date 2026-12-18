@@ -14,6 +14,7 @@ import { getSegmentById } from '$lib/server/repositories/segmentsRepo';
 import { getMailHoldById } from '$lib/server/repositories/tripMiscRepo';
 import { canView } from '$lib/server/sharing';
 import { assertAuthorizedReminderRef } from '$lib/server/reminders';
+import { m } from '$lib/paraglide/messages';
 import type { PageServerLoad } from './$types';
 import { requirePositiveId } from '$lib/server/params';
 
@@ -76,7 +77,7 @@ export const actions: Actions = {
 
 		const limit = checkRateLimit(getClientAddress(), 'reminders:update');
 		if (!limit.allowed) {
-			return fail(429, { error: 'Too many attempts. Try again later.', retryAfter: limit.retryAfter });
+			return fail(429, { error: m.common_error_rate_limited(), retryAfter: limit.retryAfter });
 		}
 
 		const f = await request.formData();
@@ -88,11 +89,11 @@ export const actions: Actions = {
 		const fireAtLocal = String(f.get('fireAt') ?? '').trim();
 		let fireAtIso: string | undefined;
 		if (!fireAtLocal) {
-			v.addError('fireAt', 'fireAt is required');
+			v.addError('fireAt', m.reminders_error_fire_at_required());
 		} else {
 			const dt = DateTime.fromISO(fireAtLocal, { zone: u.timezone });
 			if (!dt.isValid) {
-				v.addError('fireAt', 'fireAt must be a valid date and time');
+				v.addError('fireAt', m.reminders_error_fire_at_invalid());
 			} else {
 				fireAtIso = dt.toUTC().toISO()!;
 			}

@@ -5,6 +5,7 @@
 	import TextAreaField from '$lib/components/TextAreaField.svelte';
 	import SelectField from '$lib/components/SelectField.svelte';
 	import CancelButton from '$lib/components/CancelButton.svelte';
+	import { m } from '$lib/paraglide/messages';
 	import type { PageData } from './$types';
 
 	let { data, form }: {
@@ -26,7 +27,7 @@
 
 <header class="page-header">
 	<div>
-		<h1 class="page-title">Edit policy</h1>
+		<h1 class="page-title">{m.insurance_edit_title()}</h1>
 		<p class="page-subtitle">{policy.provider}{#if policy.policyNumber}{' '}· {policy.policyNumber}{/if}</p>
 	</div>
 </header>
@@ -50,26 +51,26 @@
 
 		<TextField
 			name="provider"
-			label="Provider"
+			label={m.insurance_provider_label()}
 			value={(form?.values?.provider as string | undefined) ?? policy.provider}
-			placeholder="e.g. Allianz"
+			placeholder={m.insurance_provider_placeholder()}
 			required
 			disabled={submitting}
 			errors={form?.errors ?? {}}
 		/>
 		<TextField
 			name="policyNumber"
-			label="Policy number"
+			label={m.insurance_policy_number_label()}
 			value={(form?.values?.policyNumber as string | undefined) ?? policy.policyNumber ?? ''}
-			placeholder="Policy number"
+			placeholder={m.insurance_policy_number_placeholder()}
 			disabled={submitting}
 			errors={form?.errors ?? {}}
 		/>
 		<TextAreaField
 			name="coverageSummary"
-			label="Coverage summary"
+			label={m.insurance_coverage_summary_label()}
 			value={(form?.values?.coverageSummary as string | undefined) ?? policy.coverageSummary ?? ''}
-			placeholder="What's covered"
+			placeholder={m.insurance_coverage_summary_placeholder()}
 			disabled={submitting}
 			class="sm:col-span-2"
 			errors={form?.errors ?? {}}
@@ -77,33 +78,33 @@
 		<div class="grid gap-4 sm:grid-cols-2 sm:col-span-2">
 			<TextField
 				name="coverageAmount"
-				label="Coverage amount"
+				label={m.insurance_coverage_amount_label()}
 				type="number"
 				step="0.01"
 				min="0"
 				inputmode="decimal"
 				value={(form?.values?.coverageAmount as string | number | undefined) ?? centsToMajorInput(policy.coverageAmount)}
-				placeholder="0.00"
+				placeholder={m.insurance_coverage_amount_placeholder()}
 				disabled={submitting}
 				errors={form?.errors ?? {}}
 			/>
 			<TextField
 				name="currency"
-				label="Currency"
+				label={m.insurance_currency_label()}
 				value={(form?.values?.currency as string | undefined) ?? policy.currency}
-				placeholder="USD"
+				placeholder={m.insurance_currency_placeholder()}
 				disabled={submitting}
 				errors={form?.errors ?? {}}
 			/>
 		</div>
 		<SelectField
 			name="tripId"
-			label="Trip"
+			label={m.insurance_trip_label()}
 			value={(form?.values?.tripId as string | number | undefined) ?? policy.tripId ?? ''}
 			disabled={submitting}
 			errors={form?.errors ?? {}}
 		>
-			<option value="">No trip</option>
+			<option value="">{m.insurance_no_trip()}</option>
 			{#each data.trips as t (t.id)}
 				<option value={t.id} selected={policy.tripId === t.id && form?.values?.tripId == null}>
 					{t.name}
@@ -113,7 +114,7 @@
 		<div class="grid gap-4 sm:grid-cols-2">
 			<TextField
 				name="startDate"
-				label="Start date"
+				label={m.insurance_start_date_label()}
 				type="date"
 				value={(form?.values?.startDate as string | undefined) ?? policy.startDate ?? ''}
 				disabled={submitting}
@@ -121,7 +122,7 @@
 			/>
 			<TextField
 				name="endDate"
-				label="End date"
+				label={m.insurance_end_date_label()}
 				type="date"
 				value={(form?.values?.endDate as string | undefined) ?? policy.endDate ?? ''}
 				disabled={submitting}
@@ -130,17 +131,17 @@
 		</div>
 		<TextAreaField
 			name="notes"
-			label="Notes"
+			label={m.insurance_notes_label()}
 			value={(form?.values?.notes as string | undefined) ?? policy.notes ?? ''}
-			placeholder="Optional notes"
+			placeholder={m.insurance_notes_placeholder()}
 			class="sm:col-span-2"
 			disabled={submitting}
 			errors={form?.errors ?? {}}
 		/>
 		<div class="flex flex-wrap justify-end gap-2 sm:col-span-2">
-			<CancelButton dirty={isDirty} onConfirm={() => goto('/insurance')}>Cancel</CancelButton>
+			<CancelButton dirty={isDirty} onConfirm={() => goto('/insurance')}>{m.common_cancel()}</CancelButton>
 			<button class="btn btn-primary" disabled={submitting} class:btn-loading={submitting}>
-				Save policy
+				{m.insurance_edit_submit()}
 			</button>
 		</div>
 	</form>

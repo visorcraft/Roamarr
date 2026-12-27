@@ -7,6 +7,7 @@
 	import { buildTableQuery } from '$lib/tableParams';
 	import { escapeHtml } from '$lib/escapeHtml';
 	import { useDateFormat } from '$lib/dateFormatContext.svelte';
+	import { m } from '$lib/paraglide/messages';
 
 	let grid: any = $state();
 	let deleteError: string | null = $state(null);
@@ -31,8 +32,8 @@
 
 	onDestroy(clearNoticeTimer);
 	const dateFilters: GridFilter[] = [
-		{ id: 'from', label: 'From', type: 'date' },
-		{ id: 'to', label: 'To', type: 'date' }
+		{ id: 'from', label: m.insurance_filter_from(), type: 'date' },
+		{ id: 'to', label: m.insurance_filter_to(), type: 'date' }
 	];
 
 	const { formatDate } = useDateFormat();
@@ -53,10 +54,10 @@
 		const soonIso = localIsoDate(new Date(today.getFullYear(), today.getMonth(), today.getDate() + 30));
 		const dateHtml = `<span style="color: var(--theme-readable-muted)">${escapeHtml(formatDate(endDate))}</span>`;
 		if (end < todayIso) {
-			return html(`${dateHtml}<span class="badge badge-red badge-compact ml-1.5">Expired</span>`);
+			return html(`${dateHtml}<span class="badge badge-red badge-compact ml-1.5">${escapeHtml(m.insurance_badge_expired())}</span>`);
 		}
 		if (end <= soonIso) {
-			return html(`${dateHtml}<span class="badge badge-amber badge-compact ml-1.5">Expiring soon</span>`);
+			return html(`${dateHtml}<span class="badge badge-amber badge-compact ml-1.5">${escapeHtml(m.insurance_badge_expiring_soon())}</span>`);
 		}
 		return html(dateHtml);
 	}
@@ -64,7 +65,7 @@
 	const columns = [
 		{
 			id: 'provider',
-			name: 'Provider',
+			name: m.insurance_col_provider(),
 			width: '112px',
 			sort: true,
 			formatter: (_cell: unknown, row: Record<string, unknown>) =>
@@ -77,7 +78,7 @@
 		},
 		{
 			id: 'coverage',
-			name: 'Coverage',
+			name: m.insurance_col_coverage(),
 			width: '288px',
 			sort: false,
 			formatter: (_cell: unknown, row: Record<string, unknown>) => {
@@ -97,7 +98,7 @@
 		},
 		{
 			id: 'tripName',
-			name: 'Trip',
+			name: m.insurance_col_trip(),
 			width: '208px',
 			sort: false,
 			formatter: (_cell: unknown, row: Record<string, unknown>) =>
@@ -107,7 +108,7 @@
 		},
 		{
 			id: 'startDate',
-			name: 'Start',
+			name: m.insurance_col_start(),
 			width: '112px',
 			sort: true,
 			formatter: (_cell: unknown, row: Record<string, unknown>) =>
@@ -117,7 +118,7 @@
 		},
 		{
 			id: 'endDate',
-			name: 'End',
+			name: m.insurance_col_end(),
 			width: '220px',
 			sort: true,
 			formatter: (_cell: unknown, row: Record<string, unknown>) => formatEndDateCell(row.endDate)
@@ -125,17 +126,17 @@
 	];
 
 	const actions = [
-		{ id: 'copyPolicyNumber', label: 'Copy policy number' },
-		{ id: 'edit', label: 'Edit' },
+		{ id: 'copyPolicyNumber', label: m.insurance_action_copy_policy_number() },
+		{ id: 'edit', label: m.insurance_action_edit() },
 		{
 			id: 'delete',
-			label: 'Delete',
+			label: m.insurance_action_delete(),
 			variant: 'danger' as const,
 			confirm: true,
-			confirmTitle: 'Delete policy',
+			confirmTitle: m.insurance_delete_title(),
 			confirmMessage: (row: Record<string, unknown>) =>
-				`Delete ${row.provider}? This cannot be undone.`,
-			confirmLabel: 'Delete'
+				m.insurance_delete_confirm({ provider: String(row.provider) }),
+			confirmLabel: m.insurance_action_delete()
 		}
 	];
 
@@ -153,18 +154,18 @@
 		if (action === 'copyPolicyNumber') {
 			const policyNumber = typeof row.policyNumber === 'string' ? row.policyNumber.trim() : '';
 			if (!policyNumber) {
-				deleteError = 'No policy number saved for this policy.';
+				deleteError = m.insurance_copy_missing();
 				return;
 			}
 			try {
 				if (!navigator.clipboard?.writeText) {
-					deleteError = 'Could not copy policy number to clipboard.';
+					deleteError = m.insurance_copy_failed();
 					return;
 				}
 				await navigator.clipboard.writeText(policyNumber);
-				showStatusNotice('Policy number copied.');
+				showStatusNotice(m.insurance_copy_done());
 			} catch {
-				deleteError = 'Could not copy policy number to clipboard.';
+				deleteError = m.insurance_copy_failed();
 			}
 		} else if (action === 'edit') {
 			goto(`/insurance/${row.id}/edit`);
@@ -173,8 +174,8 @@
 			if (res.ok) {
 				grid?.reload();
 			} else {
-				const body = await res.json().catch(() => ({ error: 'Delete failed.' }));
-				deleteError = body.error ?? 'Delete failed.';
+				const body = await res.json().catch(() => ({ error: m.insurance_delete_failed() }));
+				deleteError = body.error ?? m.insurance_delete_failed();
 			}
 		}
 	}
@@ -182,8 +183,8 @@
 
 <header class="page-header">
 	<div>
-		<h1 class="page-title">Insurance policies</h1>
-		<p class="page-subtitle">Travel insurance providers, coverage, and linked trips.</p>
+		<h1 class="page-title">{m.insurance_title()}</h1>
+		<p class="page-subtitle">{m.insurance_subtitle()}</p>
 	</div>
 </header>
 
@@ -201,8 +202,8 @@
 		{actions}
 		filters={dateFilters}
 		addHref="/insurance/new"
-		addLabel="Add policy"
-		emptyMessage="No insurance policies saved yet."
+		addLabel={m.insurance_add()}
+		emptyMessage={m.insurance_empty()}
 		onaction={handleAction}
 	/>
 </section>

@@ -17,6 +17,7 @@ import { weatherCache } from './db/mongrelSchema';
 import { checkRateLimit, resetRateLimit } from './rateLimit';
 import { makeUser, makeTrip, makeShare, makeCard, makeInsurancePolicy } from '../../../tests/helpers';
 import { createCardBenefit } from './repositories/profileRepo';
+import { DateTime } from 'luxon';
 
 describe('buildTripDetail', () => {
 	beforeEach(() => {
@@ -27,7 +28,9 @@ describe('buildTripDetail', () => {
 
 	test('includes weather in the trip detail payload', async () => {
 		const u = makeUser(ctx.kit);
-		const today = new Date().toISOString().slice(0, 10);
+		// Match weather.ts (local calendar days). UTC `toISOString()` midnight
+		// can fall on the previous local day east of UTC.
+		const today = DateTime.now().toISODate()!;
 		fetchMock.mockResolvedValue({
 			ok: true,
 			json: async () => ({
@@ -59,7 +62,7 @@ describe('buildTripDetail', () => {
 
 	test('still loads trip detail when weather overview is rate limited', async () => {
 		const u = makeUser(ctx.kit);
-		const today = new Date().toISOString().slice(0, 10);
+		const today = DateTime.now().toISODate()!;
 		const t = makeTrip(ctx.kit, u.id, {
 			destinationCityLat: 48.86,
 			destinationCityLng: 2.35,

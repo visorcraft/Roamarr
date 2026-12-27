@@ -177,7 +177,9 @@ describe('weather', () => {
 
 	test('tripWeatherOverview returns forecast for a current/future trip', async () => {
 		const u = makeUser(ctx.kit);
-		const today = new Date().toISOString().slice(0, 10);
+		// Match weather.ts (local calendar days). UTC `toISOString()` midnight
+		// can fall on the previous local day east of UTC.
+		const today = DateTime.now().toISODate()!;
 		fetchMock.mockResolvedValue({
 			ok: true,
 			json: async () => mockForecastResponse([today, today])
@@ -659,7 +661,7 @@ describe('weather', () => {
 
 	test('tripWeatherOverview marks degraded when stale cache is used', async () => {
 		const u = makeUser(ctx.kit);
-		const today = new Date().toISOString().slice(0, 10);
+		const today = DateTime.now().toISODate()!;
 		const t = makeTrip(ctx.kit, u.id, {
 			destinationCityLat: 48.86,
 			destinationCityLng: 2.35,
@@ -695,7 +697,7 @@ describe('weather', () => {
 
 	test('tripWeatherOverview flags freezing when tempMin <= 0', async () => {
 		const u = makeUser(ctx.kit);
-		const today = new Date().toISOString().slice(0, 10);
+		const today = DateTime.now().toISODate()!;
 		fetchMock.mockResolvedValue({
 			ok: true,
 			json: async () => ({
@@ -724,7 +726,7 @@ describe('weather', () => {
 
 	test('tripWeatherOverview does not flag freeze when tempMin > 0', async () => {
 		const u = makeUser(ctx.kit);
-		const today = new Date().toISOString().slice(0, 10);
+		const today = DateTime.now().toISODate()!;
 		fetchMock.mockResolvedValue({
 			ok: true,
 			json: async () => ({
@@ -893,7 +895,7 @@ describe('weather', () => {
 	test('tripWeatherOverview converts to Fahrenheit when the user prefers it', async () => {
 		const u = makeUser(ctx.kit);
 		ctx.kit.updateTable(users).set({ temperature_unit: 'f' }).where(eq(users.id, BigInt(u.id))).executeSync();
-		const today = new Date().toISOString().slice(0, 10);
+		const today = DateTime.now().toISODate()!;
 		fetchMock.mockResolvedValue({
 			ok: true,
 			json: async () => mockForecastResponse([today])

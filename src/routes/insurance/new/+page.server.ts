@@ -5,23 +5,24 @@ import { logAudit } from '$lib/server/audit';
 import { Validator, currency as parseCurrency } from '$lib/server/validation';
 import * as tripsRepo from '$lib/server/repositories/tripsRepo';
 import { addPolicy } from '$lib/server/insurancePolicies';
+import { m } from '$lib/paraglide/messages';
 import type { PageServerLoad } from './$types';
 
 function parseCoverageAmount(raw: FormDataEntryValue | null, v: Validator): number | null {
 	const str = String(raw ?? '').trim();
 	if (!str) return null;
 	if (Number(str) < 0) {
-		v.addError('coverageAmount', 'Coverage amount cannot be negative');
+		v.addError('coverageAmount', m.insurance_error_coverage_negative());
 		return null;
 	}
 	if (!/^\d+(\.\d{1,2})?$/.test(str)) {
-		v.addError('coverageAmount', 'Coverage amount must be a number with up to two decimal places');
+		v.addError('coverageAmount', m.insurance_error_coverage_format());
 		return null;
 	}
 	const [whole, fraction = ''] = str.split('.');
 	const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
 	if (!Number.isSafeInteger(cents) || cents < 0) {
-		v.addError('coverageAmount', 'Coverage amount is too large');
+		v.addError('coverageAmount', m.insurance_error_coverage_too_large());
 		return null;
 	}
 	return cents;
@@ -39,7 +40,7 @@ export const actions: Actions = {
 		const u = requireUser(locals);
 		const limit = checkRateLimit(getClientAddress(), 'insurance:create');
 		if (!limit.allowed) {
-			return fail(429, { error: 'Too many attempts. Try again later.', retryAfter: limit.retryAfter });
+			return fail(429, { error: m.common_error_rate_limited(), retryAfter: limit.retryAfter });
 		}
 
 		const f = await request.formData();

@@ -144,6 +144,18 @@ test('currency accepts 3-letter codes', () => {
 	expect(currency('', 'currency')).toEqual({ ok: false, error: 'currency must be a 3-letter currency code' });
 });
 
+test('Validator.currency normalizes valid codes and records the parser message', () => {
+	const v = new Validator();
+	expect(v.currency(' eur ', 'currency')).toBe('EUR');
+	expect(v.ok()).toBe(true);
+	expect(v.currency('US', 'currency')).toBeUndefined();
+	expect(v.currency(null, 'other')).toBeUndefined();
+	expect(v.errors).toEqual({
+		currency: 'currency must be a 3-letter currency code',
+		other: 'other must be a 3-letter currency code'
+	});
+});
+
 test('formFail returns fail payload', () => {
 	const v = new Validator();
 	v.requiredString('', 'name');
@@ -163,6 +175,7 @@ test('validation catalog messages render the English Validator wording', () => {
 	expect(m.validation_error_datetime({ field: 'dt' })).toBe('dt must be a valid datetime');
 	expect(m.validation_error_positive_integer({ field: 'id' })).toBe('id must be a positive integer');
 	expect(m.validation_error_country_code({ field: 'cc' })).toBe('cc must be a 2-letter country code');
+	expect(m.validation_error_currency({ field: 'currency' })).toBe('currency must be a 3-letter currency code');
 	expect(m.validation_error_latitude({ field: 'lat' })).toBe('lat must be a valid latitude');
 	expect(m.validation_error_longitude({ field: 'lng' })).toBe('lng must be a valid longitude');
 	expect(m.validation_error_date_order({ startField: 'startDate', endField: 'endDate' })).toBe(

@@ -10,12 +10,14 @@ describe('Validator messages for forms vs API', () => {
 		v.optionalString('x'.repeat(5), 'notes', { max: 2 });
 		v.enumValue('secret', ['private', 'public'] as const, 'visibility');
 		v.dateRange('2026-02-01', '2026-01-01');
+		v.currency('US', 'currency');
 
 		const english = {
 			name: 'name is required',
 			notes: 'notes must be at most 2 characters',
 			visibility: 'visibility must be one of: private, public',
-			startDate: 'startDate must be on or before endDate'
+			startDate: 'startDate must be on or before endDate',
+			currency: 'currency must be a 3-letter currency code'
 		};
 		expect(v.errors).toEqual(english);
 		expect(v.formErrors()).toEqual(english);

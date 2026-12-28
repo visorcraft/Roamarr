@@ -14,6 +14,7 @@
 	import { enhance } from '$app/forms';
 	import { onDestroy, untrack } from 'svelte';
 	import type { PageData, ActionData, SubmitFunction } from './$types';
+	import { m } from '$lib/paraglide/messages';
 
 	let { data, form }: { data: PageData; form?: ActionData } = $props();
 
@@ -280,7 +281,7 @@
 			searchWarning = body.warning ?? '';
 		} catch {
 			searchResults = [];
-			searchError = 'Place search is unavailable';
+			searchError = m.places_lookup_unavailable();
 		} finally {
 			searching = false;
 		}
@@ -387,21 +388,21 @@
 		)
 	);
 	const emptyMessage = $derived(
-		hasActiveFilters ? 'No places match these filters.' : 'No saved places yet.'
+		hasActiveFilters ? m.places_empty_filtered() : m.places_empty()
 	);
 </script>
 
 <header class="page-header">
 	<div>
-		<h1 class="page-title">Places</h1>
-		<p class="page-subtitle">Your saved places library — reuse them on trips later.</p>
+		<h1 class="page-title">{m.page_title_places()}</h1>
+		<p class="page-subtitle">{m.places_subtitle()}</p>
 	</div>
 	<div class="flex items-center gap-2">
 		<a href="/places/import" class="btn btn-secondary">
-			<Icon name="import" class="h-4 w-4" />Import
+			<Icon name="import" class="h-4 w-4" />{m.places_import()}
 		</a>
 		<button type="button" class="btn btn-primary" onclick={openCreate}>
-			<Icon name="plus" class="h-4 w-4" />Add place
+			<Icon name="plus" class="h-4 w-4" />{m.places_add()}
 		</button>
 	</div>
 </header>
@@ -409,31 +410,31 @@
 <section class="card mt-6 p-5 sm:p-6">
 	<form method="GET" action="/places" class="flex flex-wrap items-end gap-3">
 		<div class="field min-w-48 flex-1">
-			<label class="label" for="places-q">Search</label>
-			<input id="places-q" name="q" class="input" type="search" value={data.filters.q} placeholder="Name, address, or notes" />
+			<label class="label" for="places-q">{m.places_filter_search_label()}</label>
+			<input id="places-q" name="q" class="input" type="search" value={data.filters.q} placeholder={m.places_filter_search_placeholder()} />
 		</div>
 		<div class="field">
-			<label class="label" for="places-status">Status</label>
+			<label class="label" for="places-status">{m.places_status_label()}</label>
 			<select id="places-status" name="status" class="input" value={data.filters.status ?? ''}>
-				<option value="">All</option>
-				<option value="planned">Planned</option>
-				<option value="visited">Visited</option>
+				<option value="">{m.places_status_all()}</option>
+				<option value="planned">{m.places_status_planned()}</option>
+				<option value="visited">{m.places_status_visited()}</option>
 			</select>
 		</div>
 		<label class="checkbox-label pb-2">
 			<input type="checkbox" name="favorite" value="1" class="checkbox" checked={data.filters.favorite} />
-			Favorites only
+			{m.places_favorites_only()}
 		</label>
 		{#if data.filters.categoryId != null}
 			<input type="hidden" name="category" value={data.filters.categoryId} />
 		{/if}
-		<button type="submit" class="btn btn-secondary"><Icon name="search" class="h-4 w-4" />Filter</button>
+		<button type="submit" class="btn btn-secondary"><Icon name="search" class="h-4 w-4" />{m.places_filter_submit()}</button>
 	</form>
 	<div class="mt-3 flex flex-wrap gap-2">
 		<a
 			href={filterHref({ category: '' })}
 			class="badge badge-compact {data.filters.categoryId == null ? 'badge-brand' : 'badge-slate'}"
-		>All categories</a>
+		>{m.places_all_categories()}</a>
 		{#each data.categories as c (c.id)}
 			<a
 				href={filterHref({ category: String(c.id) })}
@@ -465,7 +466,7 @@
 	<EmptyState
 		message={emptyMessage}
 		actionHref={hasActiveFilters ? '/places' : undefined}
-		actionLabel={hasActiveFilters ? 'Clear filters' : 'Add place'}
+		actionLabel={hasActiveFilters ? m.places_clear_filters() : m.places_add()}
 		onAction={hasActiveFilters ? undefined : openCreate}
 	>
 		{#snippet icon()}<Icon name="location" class="h-6 w-6" />{/snippet}
@@ -485,9 +486,9 @@
 					<span
 						class="inline-block h-3 w-3 shrink-0 rounded-full"
 						style:background-color={category?.color ?? '#64748b'}
-						title={category?.name ?? 'Uncategorized'}
+						title={category?.name ?? m.places_uncategorized()}
 						role={category ? undefined : 'img'}
-						aria-label={category ? undefined : 'Uncategorized'}
+						aria-label={category ? undefined : m.places_uncategorized()}
 						aria-hidden={category ? 'true' : undefined}
 					></span>
 					<div class="min-w-0 flex-1">
@@ -496,18 +497,18 @@
 							{#if place.favorite}
 								<span class="inline-flex items-center">
 									<Icon name="star" class="h-4 w-4 fill-current text-[var(--theme-readable-warning)]" />
-									<span class="sr-only">Favorite</span>
+									<span class="sr-only">{m.places_favorite()}</span>
 								</span>
 							{/if}
 							<span class="badge badge-compact {place.status === 'visited' ? 'badge-green' : 'badge-slate'}">
-								{place.status === 'visited' ? 'Visited' : 'Planned'}
+								{place.status === 'visited' ? m.places_status_visited() : m.places_status_planned()}
 							</span>
 							{#if category}<span class="badge badge-compact badge-slate">{category.name}</span>{/if}
 							{#if place.durationMin != null}
-								<span class="badge badge-compact badge-slate">{place.durationMin} min</span>
+								<span class="badge badge-compact badge-slate">{m.places_duration_badge({ minutes: place.durationMin })}</span>
 							{/if}
 							{#if place.priceCents != null}
-								<span class="badge badge-compact badge-slate">{place.priceCents === 0 ? 'Free' : (place.priceCents / 100).toFixed(2)}</span>
+								<span class="badge badge-compact badge-slate">{place.priceCents === 0 ? m.places_price_free() : (place.priceCents / 100).toFixed(2)}</span>
 							{/if}
 						</div>
 						{#if place.address}<p class="truncate muted">{place.address}</p>{/if}
@@ -519,8 +520,8 @@
 								href={externalMapHref(place.lat, place.lng, data.placeSearchProvider)}
 								target="_blank"
 								rel="noopener noreferrer"
-								title="Open on map"
-								aria-label={`Open ${place.name} on map`}
+								title={m.places_open_on_map()}
+								aria-label={m.places_open_on_map_named({ name: place.name })}
 								class="btn btn-ghost btn-sm"
 							>
 								<Icon name="location" class="h-4 w-4" />
@@ -530,9 +531,9 @@
 							type="button"
 							class="btn btn-ghost btn-sm"
 							onclick={() => toggleGallery(place.id)}
-							title="Photos"
+							title={m.places_photos()}
 							aria-expanded={galleryOpenFor === place.id}
-							aria-label={`Photos (${photoCount}) for ${place.name}`}
+							aria-label={m.places_photos_named({ count: photoCount, name: place.name })}
 						>
 							<Icon name="image" class="h-4 w-4" />
 							<span class="text-xs">{photoCount}</span>
@@ -541,9 +542,9 @@
 							type="button"
 							class="btn btn-ghost btn-sm"
 							onclick={() => toggleLinks(place.id)}
-							title="Links"
+							title={m.places_links()}
 							aria-expanded={linksOpenFor === place.id}
-							aria-label={`Links (${linkCount}) for ${place.name}`}
+							aria-label={m.places_links_named({ count: linkCount, name: place.name })}
 						>
 							<Icon name="link" class="h-4 w-4" />
 							<span class="text-xs">{linkCount}</span>
@@ -552,8 +553,8 @@
 							<a
 								href={`/places/${place.id}/gpx`}
 								class="btn btn-ghost btn-sm"
-								title="Download GPX track"
-								aria-label={`Download GPX track for ${place.name}`}
+								title={m.places_gpx_download()}
+								aria-label={m.places_gpx_download_named({ name: place.name })}
 								download
 							>
 								<Icon name="download" class="h-4 w-4" />
@@ -563,10 +564,10 @@
 								<input type="hidden" name="returnTo" value={currentReturnTo} />
 								<ConfirmButton
 									class="btn btn-ghost btn-sm btn-ghost-danger"
-									title="Remove GPX track"
-									aria-label={`Remove GPX track for ${place.name}`}
-									message={`Remove the GPX track from ${place.name}?`}
-									confirmLabel="Remove"
+									title={m.places_gpx_remove()}
+									aria-label={m.places_gpx_remove_named({ name: place.name })}
+									message={m.places_gpx_remove_confirm({ name: place.name })}
+									confirmLabel={m.places_gpx_remove_confirm_label()}
 								>
 									<Icon name="close" class="h-3.5 w-3.5" /><span class="text-xs font-semibold">GPX</span>
 								</ConfirmButton>
@@ -575,9 +576,9 @@
 							<form method="POST" action="?/uploadGpx" enctype="multipart/form-data" use:enhance={enhancePreserve}>
 								<input type="hidden" name="id" value={place.id} />
 								<input type="hidden" name="returnTo" value={currentReturnTo} />
-								<label class="btn btn-ghost btn-sm cursor-pointer focus-within:ring-2 focus-within:ring-(--theme-brand) focus-within:ring-offset-2 focus-within:ring-offset-canvas" title="Attach GPX track">
+								<label class="btn btn-ghost btn-sm cursor-pointer focus-within:ring-2 focus-within:ring-(--theme-brand) focus-within:ring-offset-2 focus-within:ring-offset-canvas" title={m.places_gpx_attach()}>
 									<Icon name="upload" class="h-4 w-4" />
-									<span class="sr-only">Attach GPX track</span>
+									<span class="sr-only">{m.places_gpx_attach()}</span>
 									<input
 										type="file"
 										name="file"
@@ -591,18 +592,18 @@
 						<form method="POST" action="?/toggleFavorite" use:enhance={enhancePreserve}>
 							<input type="hidden" name="id" value={place.id} />
 							<input type="hidden" name="returnTo" value={currentReturnTo} />
-							<button type="submit" class="btn btn-ghost btn-sm {place.favorite ? 'text-[var(--theme-readable-warning)]' : ''}" aria-label={`Favorite ${place.name}`} aria-pressed={place.favorite} title={place.favorite ? 'Remove from favorites' : 'Add to favorites'}>
+							<button type="submit" class="btn btn-ghost btn-sm {place.favorite ? 'text-[var(--theme-readable-warning)]' : ''}" aria-label={m.places_favorite_named({ name: place.name })} aria-pressed={place.favorite} title={place.favorite ? m.places_favorite_remove() : m.places_favorite_add()}>
 								<Icon name="star" class={`h-4 w-4 ${place.favorite ? 'fill-current' : ''}`} />
 							</button>
 						</form>
 						<form method="POST" action="?/toggleVisited" use:enhance={enhancePreserve}>
 							<input type="hidden" name="id" value={place.id} />
 							<input type="hidden" name="returnTo" value={currentReturnTo} />
-							<button type="submit" class="btn btn-ghost btn-sm {place.status === 'visited' ? 'text-[var(--theme-readable-success)]' : ''}" aria-label={`Visited ${place.name}`} aria-pressed={place.status === 'visited'} title={place.status === 'visited' ? 'Mark as planned' : 'Mark as visited'}>
+							<button type="submit" class="btn btn-ghost btn-sm {place.status === 'visited' ? 'text-[var(--theme-readable-success)]' : ''}" aria-label={m.places_visited_named({ name: place.name })} aria-pressed={place.status === 'visited'} title={place.status === 'visited' ? m.places_mark_planned() : m.places_mark_visited()}>
 								<Icon name="check" class="h-4 w-4" />
 							</button>
 						</form>
-						<button type="button" class="btn btn-ghost btn-sm" onclick={() => openEdit(place)} aria-label={`Edit ${place.name}`} title="Edit">
+						<button type="button" class="btn btn-ghost btn-sm" onclick={() => openEdit(place)} aria-label={m.places_edit_named({ name: place.name })} title={m.places_edit()}>
 							<Icon name="edit" class="h-4 w-4" />
 						</button>
 						<form method="POST" action="?/deletePlace" use:enhance={enhancePreserve}>
@@ -610,10 +611,10 @@
 							<input type="hidden" name="returnTo" value={currentReturnTo} />
 							<ConfirmButton
 								class="icon-button icon-button-danger"
-								title="Delete place"
-								aria-label={`Delete ${place.name}`}
-								message={`Delete ${place.name}? This cannot be undone.`}
-								confirmLabel="Delete"
+								title={m.places_delete_title()}
+								aria-label={m.places_delete_named({ name: place.name })}
+								message={m.places_delete_confirm({ name: place.name })}
+								confirmLabel={m.places_delete()}
 							>
 								<Icon name="close" class="h-4 w-4" />
 							</ConfirmButton>
@@ -629,7 +630,7 @@
 								moveAction="?/moveGalleryImage"
 								captionAction="?/setGalleryCaption"
 								hiddenFields={{ id: place.id, returnTo: currentReturnTo }}
-								emptyMessage="No photos yet. Add the first one below."
+								emptyMessage={m.places_gallery_empty()}
 							/>
 						</div>
 					{/if}
@@ -650,8 +651,8 @@
 															<button
 																type="button"
 																class="icon-button icon-button-sm"
-																title="Edit link"
-																aria-label={`Edit link ${link.label ?? ''}`}
+																title={m.places_link_edit()}
+																aria-label={m.places_link_edit_named({ label: link.label ?? '' })}
 																onclick={() => startEditLink(place.id, link)}
 															>
 																<Icon name="edit" class="h-3 w-3" />
@@ -662,10 +663,10 @@
 																<input type="hidden" name="returnTo" value={currentReturnTo} />
 																<ConfirmButton
 																	class="btn btn-ghost btn-sm btn-ghost-danger"
-																	title="Delete link"
-																	aria-label={`Delete link ${link.label ?? ''}`}
-																	message={`Delete link ${link.label}?`}
-																	confirmLabel="Delete"
+																	title={m.places_link_delete()}
+																	aria-label={m.places_link_delete_named({ label: link.label ?? '' })}
+																	message={m.places_link_delete_confirm({ label: link.label })}
+																	confirmLabel={m.places_delete()}
 																>
 																	<Icon name="close" class="h-3 w-3" />
 																</ConfirmButton>
@@ -678,7 +679,7 @@
 									{/each}
 								</div>
 							{:else}
-								<p class="mb-3 text-sm muted">No links yet.</p>
+								<p class="mb-3 text-sm muted">{m.places_links_empty()}</p>
 							{/if}
 							{#key editing?.linkId}
 								<form method="POST" action="?/saveLink" class="flex flex-wrap items-end gap-2" use:enhance={enhanceSaveLink}>
@@ -686,19 +687,19 @@
 									<input type="hidden" name="returnTo" value={currentReturnTo} />
 									{#if editing}<input type="hidden" name="linkId" value={editing.linkId} />{/if}
 									<div class="field">
-										<label class="label" for={`link-label-${place.id}`}>Label</label>
+										<label class="label" for={`link-label-${place.id}`}>{m.places_link_label_label()}</label>
 										<input
 											id={`link-label-${place.id}`}
 											name="label"
 											class="input text-sm"
 											required
 											maxlength="200"
-											placeholder="Official site"
+											placeholder={m.places_link_label_placeholder()}
 											value={editing?.label ?? ''}
 										/>
 									</div>
 									<div class="field min-w-48">
-										<label class="label" for={`link-url-${place.id}`}>URL</label>
+										<label class="label" for={`link-url-${place.id}`}>{m.places_link_url_label()}</label>
 										<input
 											id={`link-url-${place.id}`}
 											name="url"
@@ -711,7 +712,7 @@
 										/>
 									</div>
 									<div class="field">
-										<label class="label" for={`link-notes-${place.id}`}>Notes</label>
+										<label class="label" for={`link-notes-${place.id}`}>{m.places_notes_label()}</label>
 										<input
 											id={`link-notes-${place.id}`}
 											name="notes"
@@ -721,10 +722,10 @@
 										/>
 									</div>
 									{#if editing}
-										<button type="button" class="btn btn-ghost" onclick={() => (editingLink = null)}>Cancel</button>
+										<button type="button" class="btn btn-ghost" onclick={() => (editingLink = null)}>{m.common_cancel()}</button>
 									{/if}
 									<button type="submit" class="btn btn-secondary">
-										<Icon name="plus" class="h-4 w-4" />{editing ? 'Save link' : 'Add link'}
+										<Icon name="plus" class="h-4 w-4" />{editing ? m.places_link_save() : m.places_link_add()}
 									</button>
 								</form>
 							{/key}
@@ -737,7 +738,7 @@
 {/if}
 
 <section class="card mt-6 p-5 sm:p-6">
-	<h2 class="section-title mb-3">Categories</h2>
+	<h2 class="section-title mb-3">{m.places_categories_title()}</h2>
 	<ul class="mb-4 flex flex-wrap gap-2">
 		{#each data.categories as c (c.id)}
 			<li>
@@ -755,18 +756,18 @@
 							class="input text-sm"
 							maxlength="100"
 							required
-							aria-label={`Category name for ${c.name}`}
+							aria-label={m.places_category_name_named({ name: c.name })}
 							bind:value={editingCategory.name}
 						/>
 						<input
 							name="color"
 							type="color"
 							class="input h-8 w-12 p-1"
-							aria-label={`Category color for ${c.name}`}
+							aria-label={m.places_category_color_named({ name: c.name })}
 							bind:value={editingCategory.color}
 						/>
-						<button type="button" class="btn btn-ghost btn-sm" onclick={() => (editingCategory = null)}>Cancel</button>
-						<button type="submit" class="btn btn-secondary btn-sm">Save</button>
+						<button type="button" class="btn btn-ghost btn-sm" onclick={() => (editingCategory = null)}>{m.common_cancel()}</button>
+						<button type="submit" class="btn btn-secondary btn-sm">{m.places_category_save()}</button>
 					</form>
 				{:else}
 					<span class="badge badge-compact badge-slate flex items-center gap-1.5">
@@ -775,8 +776,8 @@
 						<button
 							type="button"
 							class="icon-button icon-button-sm"
-							title="Edit category"
-							aria-label={`Edit category ${c.name}`}
+							title={m.places_category_edit()}
+							aria-label={m.places_category_edit_named({ name: c.name })}
 							onclick={() => (editingCategory = { id: c.id, name: c.name, color: c.color })}
 						>
 							<Icon name="edit" class="h-3 w-3" />
@@ -786,10 +787,10 @@
 							<input type="hidden" name="returnTo" value={currentReturnTo} />
 							<ConfirmButton
 								class="icon-button icon-button-sm icon-button-danger"
-								title="Delete category"
-								aria-label={`Delete category ${c.name}`}
-								message={`Delete category ${c.name}? Places in it are kept but unlinked.`}
-								confirmLabel="Delete"
+								title={m.places_category_delete()}
+								aria-label={m.places_category_delete_named({ name: c.name })}
+								message={m.places_category_delete_confirm({ name: c.name })}
+								confirmLabel={m.places_delete()}
 							>
 								<Icon name="close" class="h-3 w-3" />
 							</ConfirmButton>
@@ -802,18 +803,18 @@
 	<form method="POST" action="?/createCategory" class="flex flex-wrap items-end gap-3" use:enhance={enhancePreserve}>
 		<input type="hidden" name="returnTo" value={currentReturnTo} />
 		<div class="field">
-			<label class="label" for="category-name">New category</label>
-			<input id="category-name" name="name" class="input" maxlength="100" required placeholder="Category name" />
+			<label class="label" for="category-name">{m.places_category_new()}</label>
+			<input id="category-name" name="name" class="input" maxlength="100" required placeholder={m.places_category_name_placeholder()} />
 		</div>
 		<div class="field">
-			<label class="label" for="category-color">Color</label>
+			<label class="label" for="category-color">{m.places_category_color()}</label>
 			<input id="category-color" name="color" type="color" class="input h-9 w-16 p-1" value="#2f9e44" />
 		</div>
-		<button type="submit" class="btn btn-secondary"><Icon name="plus" class="h-4 w-4" />Add category</button>
+		<button type="submit" class="btn btn-secondary"><Icon name="plus" class="h-4 w-4" />{m.places_category_add()}</button>
 	</form>
 </section>
 
-<Modal bind:open={dialogOpen} title={formState.id ? 'Edit place' : 'Add place'}>
+<Modal bind:open={dialogOpen} title={formState.id ? m.places_edit_title() : m.places_add()}>
 	{#key formState.id}
 		<form id="place-form" method="POST" action="?/savePlace" class="grid gap-4 sm:grid-cols-2" use:enhance={enhanceSavePlace}>
 			<input type="hidden" name="returnTo" value={currentReturnTo} />
@@ -823,13 +824,13 @@
 			{/if}
 
 			<div class="field sm:col-span-2">
-				<label class="label" for="place-search">Find on {data.placeSearchProvider === 'google' ? 'Google Places' : 'OpenStreetMap'} (optional prefill)</label>
+				<label class="label" for="place-search">{m.places_lookup_label({ provider: data.placeSearchProvider === 'google' ? 'Google Places' : 'OpenStreetMap' })}</label>
 				<div class="flex gap-2">
 					<input
 						id="place-search"
 						class="input flex-1"
 						type="search"
-						placeholder="e.g. Eiffel Tower"
+						placeholder={m.places_lookup_placeholder()}
 						bind:value={searchQuery}
 						onkeydown={(e) => {
 							if (e.key === 'Enter') {
@@ -839,7 +840,7 @@
 						}}
 					/>
 					<button type="button" class="btn btn-secondary" onclick={runSearch} disabled={searching}>
-						{searching ? 'Searching…' : 'Search'}
+						{searching ? m.places_lookup_searching() : m.places_lookup_search()}
 					</button>
 				</div>
 				{#if searchError}<p class="field-error">{searchError}</p>{/if}
@@ -864,8 +865,8 @@
 
 			<TextField
 				name="name"
-				label="Name"
-				placeholder="Eiffel Tower"
+				label={m.places_name_label()}
+				placeholder={m.places_name_placeholder()}
 				required
 				value={formState.name}
 				errors={fieldErrors}
@@ -876,36 +877,36 @@
 				}}
 			/>
 
-			<SelectField name="categoryId" label="Category" value={formState.categoryId} errors={fieldErrors}>
-				<option value="">Uncategorized</option>
+			<SelectField name="categoryId" label={m.places_category_label()} value={formState.categoryId} errors={fieldErrors}>
+				<option value="">{m.places_uncategorized()}</option>
 				{#each data.categories as c (c.id)}
 					<option value={c.id}>{c.name}</option>
 				{/each}
 			</SelectField>
 
-			<SelectField name="status" label="Status" value={formState.status} errors={fieldErrors}>
-				<option value="planned">Planned</option>
-				<option value="visited">Visited</option>
+			<SelectField name="status" label={m.places_status_label()} value={formState.status} errors={fieldErrors}>
+				<option value="planned">{m.places_status_planned()}</option>
+				<option value="visited">{m.places_status_visited()}</option>
 			</SelectField>
 
-			<TextField name="address" label="Address" placeholder="Street, area, or landmark" value={formState.address} maxlength="300" errors={fieldErrors} class="sm:col-span-2" />
+			<TextField name="address" label={m.places_address_label()} placeholder={m.places_address_placeholder()} value={formState.address} maxlength="300" errors={fieldErrors} class="sm:col-span-2" />
 
 			{#if formState.id != null && formState.hasLinkedCity}
 				<label class="checkbox-label sm:col-span-2">
 					<input type="checkbox" name="clearCity" value="1" class="checkbox" bind:checked={formState.clearCity} />
-					Clear linked city
+					{m.places_clear_city()}
 				</label>
 			{/if}
 
 			<SelectField
 				name="countryCode"
-				label="Country (for city lookup)"
+				label={m.places_country_label()}
 				value={formState.countryCode}
 				onchange={(event: Event & { currentTarget: HTMLSelectElement }) => (formState.countryCode = event.currentTarget.value)}
 				disabled={formState.clearCity}
 				errors={fieldErrors}
 			>
-				<option value="">None</option>
+				<option value="">{m.places_country_none()}</option>
 				{#each COUNTRIES as c (c.code)}
 					<option value={c.code}>{c.name}</option>
 				{/each}
@@ -923,23 +924,23 @@
 				errors={fieldErrors}
 			/>
 
-			<TextField name="lat" label="Latitude" placeholder="48.8583" value={formState.lat} errors={fieldErrors} />
-			<TextField name="lng" label="Longitude" placeholder="2.2945" value={formState.lng} errors={fieldErrors} />
+			<TextField name="lat" label={m.places_lat_label()} placeholder="48.8583" value={formState.lat} errors={fieldErrors} />
+			<TextField name="lng" label={m.places_lng_label()} placeholder="2.2945" value={formState.lng} errors={fieldErrors} />
 
-			<TextField name="durationMin" label="Typical visit (minutes)" placeholder="90" value={formState.durationMin} errors={fieldErrors} />
-			<TextField name="price" label="Price (e.g. 12.50)" placeholder="0.00" value={formState.price} errors={fieldErrors} />
+			<TextField name="durationMin" label={m.places_duration_label()} placeholder="90" value={formState.durationMin} errors={fieldErrors} />
+			<TextField name="price" label={m.places_price_label()} placeholder="0.00" value={formState.price} errors={fieldErrors} />
 
-			<TextAreaField name="description" label="Notes" rows={3} placeholder="Opening hours, tips, booking links…" hint="Markdown supported" value={formState.description} errors={fieldErrors} class="sm:col-span-2" />
+			<TextAreaField name="description" label={m.places_notes_label()} rows={3} placeholder={m.places_notes_placeholder()} hint={m.places_notes_hint()} value={formState.description} errors={fieldErrors} class="sm:col-span-2" />
 
 			<label class="checkbox-label sm:col-span-2">
 				<input type="checkbox" name="favorite" class="checkbox" checked={formState.favorite} />
-				Favorite
+				{m.places_favorite()}
 			</label>
 
 		</form>
 	{/key}
 	{#snippet actions()}
-		<button type="button" class="btn btn-ghost" onclick={() => (dialogOpen = false)}>Cancel</button>
-		<button type="submit" form="place-form" class="btn btn-primary">{formState.id ? 'Save changes' : 'Add place'}</button>
+		<button type="button" class="btn btn-ghost" onclick={() => (dialogOpen = false)}>{m.common_cancel()}</button>
+		<button type="submit" form="place-form" class="btn btn-primary">{formState.id ? m.places_save_changes() : m.places_add()}</button>
 	{/snippet}
 </Modal>

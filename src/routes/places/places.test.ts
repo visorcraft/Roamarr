@@ -120,13 +120,15 @@ test('savePlace rejects invalid input with errors object', async () => {
 	const f = new FormData();
 	f.set('name', '');
 	f.set('price', '-4');
+	f.set('durationMin', '1.5');
 	const result = (await actions.savePlace(event(user.user, f))) as {
 		status: number;
 		data: { errors: Record<string, string> };
 	};
 	expect(result.status).toBe(400);
 	expect(result.data.errors.name).toBe('name is required');
-	expect(result.data.errors.price).toBeTruthy();
+	expect(result.data.errors.price).toBe('price must be a non-negative number');
+	expect(result.data.errors.durationMin).toBe('duration must be a non-negative whole number of minutes');
 	expect(ctx.kit.selectFrom(places).executeSync()).toHaveLength(0);
 });
 
@@ -1025,4 +1027,43 @@ test('place actions redirect to a safe /places returnTo and deleteCategory drops
 		status: 303,
 		location: '/places?status=visited&favorite=1&q=tower'
 	});
+});
+
+test.each([
+	['savePlace', 'places:save'],
+	['uploadGpx', 'places:gpx'],
+	['uploadGalleryImages', 'places:gallery'],
+	['createCategory', 'places:category']
+] as const)('%s returns the rate limit message', async (action, bucket) => {
+	const user = makeUserLocals(ctx.kit);
+	for (let i = 0; i < DEFAULT_MAX_ATTEMPTS; i++) checkRateLimit('127.0.0.1', bucket);
+	const result = (await actions[action](event(user.user, new FormData()))) as {
+		status: number;
+		data: { error: string };
+	};
+	expect(result.status).toBe(429);
+	expect(result.data.error).toBe('Too many attempts. Try again later.');
+});
+
+test('uploadGpx and uploadGalleryImages without a file return their messages', async () => {
+	const user = makeUserLocals(ctx.kit);
+	const own = ctx.kit
+		.insertInto(places)
+		.values({ user_id: BigInt(user.user.id), name: 'Mine' } as any)
+		.executeSync();
+	const gpx = new FormData();
+	gpx.set('id', String(Number(own.id)));
+	const gpxResult = (await actions.uploadGpx(event(user.user, gpx))) as {
+		status: number;
+		data: { error: string };
+	};
+	expect(gpxResult.status).toBe(400);
+	expect(gpxResult.data.error).toBe('A GPX file is required');
+
+	const gallery = (await actions.uploadGalleryImages(event(user.user, galleryForm(own.id)))) as {
+		status: number;
+		data: { error: string };
+	};
+	expect(gallery.status).toBe(400);
+	expect(gallery.data.error).toBe('At least one image file is required');
 });

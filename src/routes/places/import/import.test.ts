@@ -81,12 +81,13 @@ test('preview accepts pasted Google Maps links instead of a file', async () => {
 	const result = (await actions.preview(event(f))) as any;
 	expect(result.format).toBe('url-list');
 	expect(result.preview[0]).toMatchObject({ name: 'Colosseum', lat: 41.8902 });
+	expect(result.sourceName).toBe('Pasted links');
 });
 
 test('preview rejects requests without a file or links', async () => {
 	const result = (await actions.preview(event(new FormData()))) as any;
 	expect(result.status).toBe(400);
-	expect(result.data.error).toContain('Choose a file');
+	expect(result.data.error).toBe('Choose a file or paste Google Maps links.');
 });
 
 test('preview rejects oversized files', async () => {
@@ -94,7 +95,7 @@ test('preview rejects oversized files', async () => {
 	f.append('file', new File([new Uint8Array(20 * 1024 * 1024 + 1)], 'big.csv'));
 	const result = (await actions.preview(event(f))) as any;
 	expect(result.status).toBe(400);
-	expect(result.data.error).toContain('20 MB');
+	expect(result.data.error).toBe('Import file must be 20 MB or smaller.');
 });
 
 test('preview rejects unparseable files with a clear error', async () => {
@@ -114,7 +115,20 @@ test('preview is rate limited', async () => {
 	f.append('file', new File([CSV], 'Saved.csv'));
 	const result = (await actions.preview(event(f, userId, ip))) as any;
 	expect(result.status).toBe(429);
-	expect(result.data.error).toMatch(/too many/i);
+	expect(result.data.error).toBe('Too many attempts. Try again later.');
+});
+
+test('confirm is rate limited', async () => {
+	const ip = '8.8.4.4';
+	for (let i = 0; i < 10; i++) {
+		checkRateLimit(ip, 'places:import', { maxAttempts: 10, windowMs: 60_000 });
+	}
+	const f = new FormData();
+	f.set('rows', JSON.stringify([{ name: 'Colosseum', lat: 41.8902, lng: 12.4922 }]));
+	const result = (await actions.confirm(event(f, userId, ip))) as any;
+	expect(result.status).toBe(429);
+	expect(result.data.error).toBe('Too many attempts. Try again later.');
+	expect(kitDb().selectFrom(places).executeSync()).toHaveLength(0);
 });
 
 test('confirm creates the submitted rows and skips duplicates by default', async () => {

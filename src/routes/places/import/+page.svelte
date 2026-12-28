@@ -2,6 +2,7 @@
 	import { enhance } from '$app/forms';
 	import Icon from '$lib/components/Icon.svelte';
 	import type { PageData, ActionData } from './$types';
+	import { m } from '$lib/paraglide/messages';
 
 	let { data, form }: { data: PageData; form?: ActionData } = $props();
 	let previewSubmitting = $state(false);
@@ -65,10 +66,10 @@
 
 <header class="page-header">
 	<div>
-		<a href="/places" class="back-link"><Icon name="back" class="h-4 w-4" />Back to places</a>
-		<h1 class="page-title">Import places</h1>
+		<a href="/places" class="back-link"><Icon name="back" class="h-4 w-4" />{m.places_import_back()}</a>
+		<h1 class="page-title">{m.page_title_places_import()}</h1>
 		<p class="page-subtitle">
-			Import saved places from Google Takeout (CSV), KML/KMZ, GeoJSON, or pasted Google Maps links.
+			{m.places_import_subtitle()}
 		</p>
 	</div>
 </header>
@@ -89,7 +90,7 @@
 		}}
 	>
 		<div class="field">
-			<label class="label" for="file">File</label>
+			<label class="label" for="file">{m.places_import_file_label()}</label>
 			<input
 				id="file"
 				name="file"
@@ -98,23 +99,22 @@
 				class="input"
 			/>
 			<p class="field-help mt-1">
-				Google Takeout “Saved” CSV, KML/KMZ, or a GeoJSON FeatureCollection. Up to 20 MB and
-				10,000 rows.
+				{m.places_import_file_help()}
 			</p>
 		</div>
 		<div class="field">
-			<label class="label" for="urlList">…or paste Google Maps links</label>
+			<label class="label" for="urlList">{m.places_import_urls_label()}</label>
 			<textarea
 				id="urlList"
 				name="urlList"
 				class="textarea"
 				rows="4"
-				placeholder="https://www.google.com/maps/place/… (one per line)"
+				placeholder={m.places_import_urls_placeholder()}
 			></textarea>
 		</div>
 		<div class="flex flex-wrap gap-2">
 			<button type="submit" class="btn btn-primary" disabled={previewSubmitting} class:btn-loading={previewSubmitting}>
-				<Icon name="import" class="h-4 w-4" />Preview import
+				<Icon name="import" class="h-4 w-4" />{m.places_import_preview_submit()}
 			</button>
 		</div>
 	</form>
@@ -127,22 +127,21 @@
 {#if preview}
 	<section class="card mt-6 p-5 sm:p-6">
 		<h2 class="section-title">
-			Preview — {preview.length} row{preview.length === 1 ? '' : 's'} from {form?.sourceName}
+			{m.places_import_preview_title({ count: preview.length, source: form?.sourceName ?? '' })}
 		</h2>
 		<p class="mt-1 muted">
-			{duplicateCount} possible duplicate{duplicateCount === 1 ? '' : 's'} detected
-			(exact name or within 50 m of an existing place).
+			{m.places_import_duplicates_found({ count: duplicateCount })}
 		</p>
 
 		{#if form?.parseWarnings?.length}
 			<div class="notice notice-warning mt-3">
-				<p class="font-semibold">{form.parseWarnings.length} parse warning(s):</p>
+				<p class="font-semibold">{m.places_import_parse_warnings({ count: form.parseWarnings.length })}</p>
 				<ul class="mt-1 list-inside list-disc text-sm">
 					{#each form.parseWarnings.slice(0, 20) as w}
 						<li>{w}</li>
 					{/each}
 					{#if form.parseWarnings.length > 20}
-						<li>…and {form.parseWarnings.length - 20} more</li>
+						<li>{m.places_import_parse_warnings_more({ count: form.parseWarnings.length - 20 })}</li>
 					{/if}
 				</ul>
 			</div>
@@ -156,7 +155,7 @@
 							<input
 								type="checkbox"
 								class="checkbox"
-								aria-label="Select all places"
+								aria-label={m.places_import_select_all()}
 								checked={allIncluded}
 								indeterminate={included.size > 0 && !allIncluded}
 								disabled={preview.length === 0}
@@ -164,11 +163,11 @@
 									included = new Set(event.currentTarget.checked ? preview.map((row) => row.index) : []);
 								}}
 							/>
-							Include
+							{m.places_import_col_include()}
 						</th>
-						<th>Name</th>
-						<th>Coordinates</th>
-						<th>Notes</th>
+						<th>{m.places_import_col_name()}</th>
+						<th>{m.places_import_col_coordinates()}</th>
+						<th>{m.places_import_col_notes()}</th>
 					</tr>
 				</thead>
 				<tbody>
@@ -180,14 +179,14 @@
 									class="checkbox"
 									checked={included.has(row.index)}
 									onchange={() => toggleRow(row.index)}
-									aria-label={`Include ${row.name}`}
+									aria-label={m.places_import_include_row({ name: row.name })}
 								/>
 							</td>
 							<td>
 								<span class="font-medium">{row.name}</span>
 								{#if row.address}<span class="block muted">{row.address}</span>{/if}
 								{#if row.sourceUrl}
-									<a href={row.sourceUrl} target="_blank" rel="noopener noreferrer" class="link text-sm">Source link</a>
+									<a href={row.sourceUrl} target="_blank" rel="noopener noreferrer" class="link text-sm">{m.places_import_source_link()}</a>
 								{/if}
 							</td>
 							<td class="text-sm">
@@ -199,7 +198,7 @@
 							</td>
 							<td class="text-sm">
 								{#if row.duplicate}
-									<span class="badge badge-compact badge-amber">Duplicate</span>
+									<span class="badge badge-compact badge-amber">{m.places_import_duplicate()}</span>
 									{#if row.duplicateReason}<span class="block muted">{row.duplicateReason}</span>{/if}
 								{/if}
 								{#each row.warnings as w}
@@ -228,9 +227,9 @@
 			<input type="hidden" name="rows" value={rowsValue} />
 			<input type="hidden" name="skipDuplicates" value={skipDuplicates ? 'true' : 'false'} />
 			<div class="field">
-				<label class="label" for="categoryId">Assign category</label>
+				<label class="label" for="categoryId">{m.places_import_category_label()}</label>
 				<select id="categoryId" name="categoryId" class="input">
-					<option value="">Keep as parsed</option>
+					<option value="">{m.places_import_category_keep()}</option>
 					{#each data.categories as c (c.id)}
 						<option value={c.id}>{c.name}</option>
 					{/each}
@@ -243,12 +242,12 @@
 					checked={skipDuplicates}
 					onchange={toggleSkipDuplicates}
 				/>
-				Skip duplicates
+				{m.places_import_skip_duplicates()}
 			</label>
 			<div class="ml-auto flex flex-wrap items-center gap-2">
-				<a href="/places/import" class="btn btn-ghost">Start over</a>
+				<a href="/places/import" class="btn btn-ghost">{m.places_import_start_over()}</a>
 				<button type="submit" class="btn btn-primary" disabled={included.size === 0 || confirmSubmitting} class:btn-loading={confirmSubmitting}>
-					Import {included.size} place{included.size === 1 ? '' : 's'}
+					{m.places_import_submit({ count: included.size })}
 				</button>
 			</div>
 		</form>
@@ -259,20 +258,20 @@
 	<section class="card mt-6 p-5 sm:p-6">
 		<div class="notice {form.imported.errors.length ? 'notice-warning' : 'notice-success'}">
 			<p>
-				Imported {form.imported.created} place{form.imported.created === 1 ? '' : 's'}
+				{m.places_import_result_imported({ count: form.imported.created })}
 				{#if form.imported.skippedDuplicates > 0}
-					— skipped {form.imported.skippedDuplicates} duplicate{form.imported.skippedDuplicates === 1 ? '' : 's'}
+					{m.places_import_result_skipped({ count: form.imported.skippedDuplicates })}
 				{/if}.
 			</p>
 			{#if form.imported.errors.length}
-				<p class="mt-2 font-semibold">{form.imported.errors.length} row(s) failed:</p>
+				<p class="mt-2 font-semibold">{m.places_import_result_failed({ count: form.imported.errors.length })}</p>
 				<ul class="mt-1 list-inside list-disc text-sm">
 					{#each form.imported.errors as e}
-						<li>Row {e.index + 1} (“{e.name}”): {e.message}</li>
+						<li>{m.places_import_result_row_error({ row: e.index + 1, name: e.name, message: e.message })}</li>
 					{/each}
 				</ul>
 			{/if}
 		</div>
-		<a href="/places" class="btn btn-secondary mt-4">Go to places</a>
+		<a href="/places" class="btn btn-secondary mt-4">{m.places_import_go_to_places()}</a>
 	</section>
 {/if}

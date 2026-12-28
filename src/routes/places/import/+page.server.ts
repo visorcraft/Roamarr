@@ -2,6 +2,7 @@ import { fail, type Actions } from '@sveltejs/kit';
 import { requireUser } from '$lib/server/auth';
 import { checkRateLimit } from '$lib/server/rateLimit';
 import { Validator, formFail } from '$lib/server/validation';
+import { m } from '$lib/paraglide/messages';
 import { listPlaceCategories } from '$lib/server/places';
 import {
 	parseGeoImport,
@@ -68,7 +69,7 @@ export const actions: Actions = {
 		const u = requireUser(locals);
 		const limit = checkRateLimit(getClientAddress(), 'places:import', IMPORT_RATE_LIMIT);
 		if (!limit.allowed) {
-			return fail(429, { error: 'Too many attempts. Try again later.', retryAfter: limit.retryAfter });
+			return fail(429, { error: m.common_error_rate_limited(), retryAfter: limit.retryAfter });
 		}
 		const f = await request.formData();
 		const file = f.get('file');
@@ -77,7 +78,7 @@ export const actions: Actions = {
 		try {
 			if (file instanceof File && file.size > 0) {
 				if (file.size > GEO_IMPORT_MAX_BYTES) {
-					return fail(400, { error: 'Import file must be 20 MB or smaller.' });
+					return fail(400, { error: m.places_import_error_file_too_large() });
 				}
 				const buffer = Buffer.from(await file.arrayBuffer());
 				const parsed = await parseGeoImport(file.name, buffer);
@@ -94,15 +95,15 @@ export const actions: Actions = {
 					preview: previewGeoImport(u.id, parsed.candidates),
 					format: parsed.format,
 					parseWarnings: parsed.warnings,
-					sourceName: 'Pasted links'
+					sourceName: m.places_import_source_pasted()
 				};
 			}
-			return fail(400, { error: 'Choose a file or paste Google Maps links.' });
+			return fail(400, { error: m.places_import_error_no_input() });
 		} catch (e) {
 			const message =
 				(e as { body?: { message?: string } })?.body?.message ??
 				(e as Error)?.message ??
-				'Could not parse the import.';
+				m.places_import_error_parse_failed();
 			return fail(400, { error: message });
 		}
 	},
@@ -111,7 +112,7 @@ export const actions: Actions = {
 		const u = requireUser(locals);
 		const limit = checkRateLimit(getClientAddress(), 'places:import', IMPORT_RATE_LIMIT);
 		if (!limit.allowed) {
-			return fail(429, { error: 'Too many attempts. Try again later.', retryAfter: limit.retryAfter });
+			return fail(429, { error: m.common_error_rate_limited(), retryAfter: limit.retryAfter });
 		}
 		const f = await request.formData();
 		const v = new Validator();

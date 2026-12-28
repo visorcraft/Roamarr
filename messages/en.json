@@ -600,6 +600,7 @@
 	"validation_error_datetime": "{field} must be a valid datetime",
 	"validation_error_positive_integer": "{field} must be a positive integer",
 	"validation_error_country_code": "{field} must be a 2-letter country code",
+	"validation_error_currency": "{field} must be a 3-letter currency code",
 	"validation_error_latitude": "{field} must be a valid latitude",
 	"validation_error_longitude": "{field} must be a valid longitude",
 	"validation_error_date_order": "{startField} must be on or before {endField}",

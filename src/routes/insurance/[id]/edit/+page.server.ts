@@ -2,7 +2,7 @@ import { error, fail, redirect, type Actions } from '@sveltejs/kit';
 import { requireUser } from '$lib/server/auth';
 import { checkRateLimit } from '$lib/server/rateLimit';
 import { logAudit } from '$lib/server/audit';
-import { Validator, currency as parseCurrency } from '$lib/server/validation';
+import { Validator } from '$lib/server/validation';
 import * as tripsRepo from '$lib/server/repositories/tripsRepo';
 import { getInsurancePolicyById } from '$lib/server/repositories/profileRepo';
 import { updatePolicy } from '$lib/server/insurancePolicies';
@@ -63,13 +63,7 @@ export const actions: Actions = {
 		const coverageRaw = f.get('coverageAmount');
 		const coverageAmount = parseCoverageAmount(coverageRaw, v);
 
-		const currencyResult = parseCurrency(f.get('currency'), 'currency');
-		let currencyValue: string | undefined;
-		if (!currencyResult.ok) {
-			v.addError('currency', currencyResult.error);
-		} else {
-			currencyValue = currencyResult.value;
-		}
+		const currencyValue = v.currency(f.get('currency'), 'currency');
 
 		let tripId: number | null | undefined;
 		const tripIdRaw = f.get('tripId');

@@ -156,6 +156,15 @@ export class Validator {
 		return v;
 	}
 
+	currency(raw: unknown, field: string): string | undefined {
+		const result = currency(typeof raw === 'string' ? raw : null, field);
+		if (!result.ok) {
+			this.set(field, result.error, () => m.validation_error_currency({ field }));
+			return undefined;
+		}
+		return result.value;
+	}
+
 	latitude(raw: unknown, field: string): number | undefined {
 		const n = Number(raw);
 		if (!Number.isFinite(n) || n < -90 || n > 90) {

@@ -258,9 +258,8 @@
 	<section class="card mt-6 p-5 sm:p-6">
 		<div class="notice {form.imported.errors.length ? 'notice-warning' : 'notice-success'}">
 			<p>
-				{m.places_import_result_imported({ count: form.imported.created })}
-				{#if form.imported.skippedDuplicates > 0}
-					{m.places_import_result_skipped({ count: form.imported.skippedDuplicates })}
+				{m.places_import_result_imported({ count: form.imported.created })}{#if form.imported.skippedDuplicates > 0}
+					{' '}{m.places_import_result_skipped({ count: form.imported.skippedDuplicates })}
 				{/if}.
 			</p>
 			{#if form.imported.errors.length}

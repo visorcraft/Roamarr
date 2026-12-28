@@ -145,4 +145,10 @@ describe('places import catalog', () => {
 		expect(shown).toContain('Row 3 (“Louvre”): bad');
 		expect(shown).toContain('Go to places');
 	});
+
+	it('puts the full stop right after the count when nothing was skipped', () => {
+		const form = { imported: { created: 1, skippedDuplicates: 0, errors: [] } };
+		const body = render(Page, { props: { data, form } as any }).body;
+		expect(tight(body)).toContain('<p>Imported 1 place.</p>');
+	});
 });

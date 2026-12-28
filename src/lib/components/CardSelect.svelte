@@ -1,11 +1,12 @@
 <script lang="ts">
 	import { resolveFieldAria } from '$lib/fieldAria';
+	import { m } from '$lib/paraglide/messages';
 
 	let {
 		cards,
 		name,
 		value,
-		label = 'Linked card',
+		label = m.card_select_label(),
 		errors = {},
 		errorKey = [name] as string | string[],
 		hint = '',
@@ -47,7 +48,7 @@
 		aria-invalid={aria.invalid ? 'true' : undefined}
 		aria-describedby={aria.describedBy}
 	>
-		<option value="" selected={!value}>No card</option>
+		<option value="" selected={!value}>{m.card_select_none()}</option>
 		{#each cards as c (c.id)}
 			<option value={c.id} selected={value === c.id}>
 				{c.nickname}

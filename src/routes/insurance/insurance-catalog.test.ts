@@ -45,9 +45,9 @@ describe('insurance pages catalog', () => {
 		insurance_end_date_label: 'End date',
 		insurance_notes_label: 'Notes',
 		insurance_notes_placeholder: 'Optional notes',
-		insurance_error_coverage_negative: 'Coverage amount cannot be negative',
-		insurance_error_coverage_format: 'Coverage amount must be a number with up to two decimal places',
-		insurance_error_coverage_too_large: 'Coverage amount is too large',
+		common_error_coverage_negative: 'Coverage amount cannot be negative',
+		common_error_coverage_format: 'Coverage amount must be a number with up to two decimal places',
+		common_error_coverage_too_large: 'Coverage amount is too large',
 		common_cancel: 'Cancel',
 		common_error_rate_limited: 'Too many attempts. Try again later.'
 	};

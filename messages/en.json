@@ -471,6 +471,28 @@
 	"card_benefit_action_update": "Update",
 	"card_benefit_action_delete": "Delete",
 	"card_benefit_delete_confirm": "Delete this benefit?",
+	"cards_list_subtitle": "Payment cards and their travel benefits.",
+	"cards_empty": "No cards saved yet.",
+	"card_action_edit": "Edit",
+	"card_action_delete": "Delete",
+	"card_delete_title": "Delete card",
+	"card_delete_confirm": "Delete {nickname}? This will also remove all its benefits.",
+	"card_delete_failed": "Delete failed.",
+	"card_benefits_none": "No benefits",
+	"card_benefit_count": [
+		{
+			"declarations": ["input count", "local countPlural = count: plural"],
+			"selectors": ["countPlural"],
+			"match": {
+				"countPlural=one": "{count} benefit",
+				"countPlural=other": "{count} benefits"
+			}
+		}
+	],
+	"card_error_last4_format": "last4 must be exactly 4 digits",
+	"card_error_template_not_found": "Template not found",
+	"card_select_label": "Linked card",
+	"card_select_none": "No card",
 	"users_disable_two_factor_confirm": "Disable two-factor authentication for this user? They will be able to sign in with their password alone.",
 	"mail_holds_title": "Mail holds",
 	"mail_holds_usps_link": "USPS Hold Mail",
@@ -646,7 +668,7 @@
 	"insurance_end_date_label": "End date",
 	"insurance_notes_label": "Notes",
 	"insurance_notes_placeholder": "Optional notes",
-	"insurance_error_coverage_negative": "Coverage amount cannot be negative",
-	"insurance_error_coverage_format": "Coverage amount must be a number with up to two decimal places",
-	"insurance_error_coverage_too_large": "Coverage amount is too large"
+	"common_error_coverage_negative": "Coverage amount cannot be negative",
+	"common_error_coverage_format": "Coverage amount must be a number with up to two decimal places",
+	"common_error_coverage_too_large": "Coverage amount is too large"
 }

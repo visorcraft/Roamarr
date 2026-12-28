@@ -116,6 +116,7 @@ test('create action rate limits', async () => {
 		data: { error: string };
 	};
 	expect(result.status).toBe(429);
+	expect(result.data.error).toBe('Too many attempts. Try again later.');
 });
 
 test.each([['0', 0n], ['  ', null]])('create stores balance %j as %s', async (raw, balance) => {

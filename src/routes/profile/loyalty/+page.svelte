@@ -8,6 +8,7 @@
 	import { buildTableQuery } from '$lib/tableParams';
 	import { escapeHtml } from '$lib/escapeHtml';
 	import { useDateFormat } from '$lib/dateFormatContext.svelte';
+	import { m } from '$lib/paraglide/messages';
 
 	let grid: any = $state();
 	let deleteError: string | null = $state(null);
@@ -49,7 +50,7 @@
 	const columns = [
 		{
 			id: 'programName',
-			name: 'Program',
+			name: m.loyalty_col_program(),
 			sort: true,
 			formatter: (_cell: unknown, row: Record<string, unknown>) =>
 				html(
@@ -61,7 +62,7 @@
 		},
 		{
 			id: 'balance',
-			name: 'Balance',
+			name: m.loyalty_balance_label(),
 			sort: true,
 			formatter: (_cell: unknown, row: Record<string, unknown>) =>
 				row.balance == null
@@ -70,7 +71,7 @@
 		},
 		{
 			id: 'balanceUpdatedAt',
-			name: 'Last updated',
+			name: m.loyalty_col_last_updated(),
 			sort: true,
 			formatter: (_cell: unknown, row: Record<string, unknown>) =>
 				row.balanceUpdatedAt
@@ -78,11 +79,11 @@
 							`<div style="color: var(--theme-readable-muted)">${escapeHtml(formatDateTime(String(row.balanceUpdatedAt)))}</div>` +
 								`<div class="text-xs" style="color: var(--theme-readable-faint)">${escapeHtml(timeAgo(String(row.balanceUpdatedAt)))}</div>`
 						)
-					: html('<span style="color: var(--theme-readable-faint)">Never</span>')
+					: html(`<span style="color: var(--theme-readable-faint)">${escapeHtml(m.loyalty_never())}</span>`)
 		},
 		{
 			id: 'notes',
-			name: 'Notes',
+			name: m.loyalty_notes_label(),
 			sort: false,
 			formatter: (_cell: unknown, row: Record<string, unknown>) =>
 				row.notes
@@ -95,31 +96,31 @@
 		const then = Date.parse(iso);
 		if (!Number.isFinite(then)) return '';
 		const seconds = Math.max(0, Math.floor((Date.now() - then) / 1000));
-		if (seconds < 60) return 'just now';
+		if (seconds < 60) return m.loyalty_time_just_now();
 		const minutes = Math.floor(seconds / 60);
-		if (minutes < 60) return `${minutes}m ago`;
+		if (minutes < 60) return m.loyalty_time_minutes_ago({ count: minutes });
 		const hours = Math.floor(minutes / 60);
-		if (hours < 48) return `${hours}h ago`;
+		if (hours < 48) return m.loyalty_time_hours_ago({ count: hours });
 		const days = Math.floor(hours / 24);
-		if (days < 30) return `${days}d ago`;
+		if (days < 30) return m.loyalty_time_days_ago({ count: days });
 		const months = Math.floor(days / 30);
-		if (months < 12) return `${months}mo ago`;
-		return `${Math.floor(months / 12)}y ago`;
+		if (months < 12) return m.loyalty_time_months_ago({ count: months });
+		return m.loyalty_time_years_ago({ count: Math.floor(months / 12) });
 	}
 
 	const actions = [
-		{ id: 'copyMembershipNumber', label: 'Copy membership number' },
-		{ id: 'updateBalance', label: 'Update balance' },
-		{ id: 'edit', label: 'Edit' },
+		{ id: 'copyMembershipNumber', label: m.loyalty_action_copy_membership_number() },
+		{ id: 'updateBalance', label: m.loyalty_action_update_balance() },
+		{ id: 'edit', label: m.loyalty_action_edit() },
 		{
 			id: 'delete',
-			label: 'Delete',
+			label: m.loyalty_action_delete(),
 			variant: 'danger' as const,
 			confirm: true,
-			confirmTitle: 'Delete program',
+			confirmTitle: m.loyalty_delete_title(),
 			confirmMessage: (row: Record<string, unknown>) =>
-				`Delete ${row.programName}? This cannot be undone.`,
-			confirmLabel: 'Delete'
+				m.loyalty_delete_confirm({ name: String(row.programName) }),
+			confirmLabel: m.loyalty_action_delete()
 		}
 	];
 
@@ -137,18 +138,18 @@
 		if (action === 'copyMembershipNumber') {
 			const membershipNumber = typeof row.membershipNumber === 'string' ? row.membershipNumber.trim() : '';
 			if (!membershipNumber) {
-				deleteError = 'No membership number saved for this program.';
+				deleteError = m.loyalty_copy_missing();
 				return;
 			}
 			try {
 				if (!navigator.clipboard?.writeText) {
-					deleteError = 'Could not copy membership number to clipboard.';
+					deleteError = m.loyalty_copy_failed();
 					return;
 				}
 				await navigator.clipboard.writeText(membershipNumber);
-				showStatusNotice('Membership number copied.');
+				showStatusNotice(m.loyalty_copy_done());
 			} catch {
-				deleteError = 'Could not copy membership number to clipboard.';
+				deleteError = m.loyalty_copy_failed();
 			}
 		} else if (action === 'updateBalance') {
 			editingRow = row;
@@ -163,8 +164,8 @@
 			if (res.ok) {
 				grid?.reload();
 			} else {
-				const body = await res.json().catch(() => ({ error: 'Delete failed.' }));
-				deleteError = body.error ?? 'Delete failed.';
+				const body = await res.json().catch(() => ({ error: m.loyalty_delete_failed() }));
+				deleteError = body.error ?? m.loyalty_delete_failed();
 			}
 		}
 	}
@@ -175,7 +176,7 @@
 		const trimmed = balanceInput.trim();
 		const parsed = Number(trimmed);
 		if (!trimmed || !Number.isInteger(parsed) || parsed < 0) {
-			balanceError = 'Balance must be a non-negative integer.';
+			balanceError = m.loyalty_balance_invalid();
 			return;
 		}
 		balanceSaving = true;
@@ -189,16 +190,16 @@
 			if (res.ok) {
 				balanceOpen = false;
 				grid?.reload();
-				showStatusNotice('Balance updated.');
+				showStatusNotice(m.loyalty_balance_updated());
 				return;
 			}
 			const body = (await res.json().catch(() => ({}))) as {
 				error?: string;
 				errors?: { balance?: string };
 			};
-			balanceError = body.errors?.balance ?? body.error ?? 'Failed to update balance.';
+			balanceError = body.errors?.balance ?? body.error ?? m.loyalty_balance_update_failed();
 		} catch {
-			balanceError = 'Failed to update balance.';
+			balanceError = m.loyalty_balance_update_failed();
 		} finally {
 			balanceSaving = false;
 		}
@@ -207,8 +208,8 @@
 
 <header class="page-header">
 	<div>
-		<h1 class="page-title">Loyalty programs</h1>
-		<p class="page-subtitle">Frequent-flyer and rewards balances. Update the balance to track when you last checked.</p>
+		<h1 class="page-title">{m.page_title_loyalty()}</h1>
+		<p class="page-subtitle">{m.loyalty_subtitle()}</p>
 	</div>
 </header>
 
@@ -225,15 +226,15 @@
 		{fetchData}
 		{actions}
 		addHref="/profile/loyalty/new"
-		addLabel="Add program"
-		emptyMessage="No loyalty programs saved yet."
+		addLabel={m.loyalty_add()}
+		emptyMessage={m.loyalty_empty()}
 		onaction={handleAction}
 	/>
 </section>
 
 <Modal
 	bind:open={balanceOpen}
-	title={`Update balance — ${editingRow?.programName ?? ''}`}
+	title={m.loyalty_balance_dialog_title({ name: String(editingRow?.programName ?? '') })}
 	onclose={() => {
 		balanceError = '';
 	}}
@@ -241,7 +242,7 @@
 	<form id="loyalty-balance-form" onsubmit={saveBalance}>
 		<TextField
 			name="balance"
-			label="Balance"
+			label={m.loyalty_balance_label()}
 			type="number"
 			min="0"
 			step="1"
@@ -256,7 +257,7 @@
 		/>
 	</form>
 	{#snippet actions()}
-		<button type="button" class="btn btn-ghost" onclick={() => (balanceOpen = false)}>Cancel</button>
+		<button type="button" class="btn btn-ghost" onclick={() => (balanceOpen = false)}>{m.common_cancel()}</button>
 		<button
 			type="submit"
 			class="btn btn-primary"
@@ -264,7 +265,7 @@
 			disabled={balanceSaving}
 			class:btn-loading={balanceSaving}
 		>
-			Save balance
+			{m.loyalty_balance_save()}
 		</button>
 	{/snippet}
 </Modal>

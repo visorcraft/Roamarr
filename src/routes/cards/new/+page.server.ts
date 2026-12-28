@@ -4,6 +4,7 @@ import { createCard } from '$lib/server/repositories/profileRepo';
 import { logAudit } from '$lib/server/audit';
 import { checkRateLimit } from '$lib/server/rateLimit';
 import { Validator, sanitizeLast4 } from '$lib/server/validation';
+import { m } from '$lib/paraglide/messages';
 import type { PageServerLoad } from './$types';
 
 const allowedNetworks = ['visa', 'mc', 'amex', 'disc', 'other'] as const;
@@ -19,7 +20,7 @@ export const actions: Actions = {
 
 		const limit = checkRateLimit(getClientAddress(), 'cards:create');
 		if (!limit.allowed) {
-			return fail(429, { error: 'Too many attempts. Try again later.', retryAfter: limit.retryAfter });
+			return fail(429, { error: m.common_error_rate_limited(), retryAfter: limit.retryAfter });
 		}
 
 		const f = await request.formData();
@@ -29,7 +30,7 @@ export const actions: Actions = {
 		const last4Raw = v.optionalString(f.get('last4'), 'last4');
 		const notes = v.optionalString(f.get('notes'), 'notes', { max: 2000 });
 		if (last4Raw && !/^\d{4}$/.test(last4Raw)) {
-			v.addError('last4', 'last4 must be exactly 4 digits');
+			v.addError('last4', m.card_error_last4_format());
 		}
 		if (!v.ok()) {
 			return fail(400, {

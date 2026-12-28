@@ -12,17 +12,17 @@ function parseCoverageAmount(raw: FormDataEntryValue | null, v: Validator): numb
 	const str = String(raw ?? '').trim();
 	if (!str) return null;
 	if (Number(str) < 0) {
-		v.addError('coverageAmount', m.insurance_error_coverage_negative());
+		v.addError('coverageAmount', m.common_error_coverage_negative());
 		return null;
 	}
 	if (!/^\d+(\.\d{1,2})?$/.test(str)) {
-		v.addError('coverageAmount', m.insurance_error_coverage_format());
+		v.addError('coverageAmount', m.common_error_coverage_format());
 		return null;
 	}
 	const [whole, fraction = ''] = str.split('.');
 	const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
 	if (!Number.isSafeInteger(cents) || cents < 0) {
-		v.addError('coverageAmount', m.insurance_error_coverage_too_large());
+		v.addError('coverageAmount', m.common_error_coverage_too_large());
 		return null;
 	}
 	return cents;

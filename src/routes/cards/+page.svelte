@@ -4,6 +4,7 @@
 	import GridTable, { type FetchOpts } from '$lib/components/GridTable.svelte';
 	import { buildTableQuery } from '$lib/tableParams';
 	import { escapeHtml } from '$lib/escapeHtml';
+	import { m } from '$lib/paraglide/messages';
 
 	let grid: any = $state();
 	let deleteError: string | null = $state(null);
@@ -13,19 +14,19 @@
 		mc: 'Mastercard',
 		amex: 'Amex',
 		disc: 'Discover',
-		other: 'Other'
+		other: m.common_other()
 	};
 
 	const columns = [
 		{
 			id: 'nickname',
-			name: 'Nickname',
+			name: m.card_nickname_label(),
 			sort: true,
 			formatter: (_cell: unknown, row: Record<string, unknown>) => String(row.nickname ?? '')
 		},
 		{
 			id: 'network',
-			name: 'Network',
+			name: m.card_network_label(),
 			sort: true,
 			formatter: (_cell: unknown, row: Record<string, unknown>) => {
 				const label = networkLabel[String(row.network)] ?? String(row.network);
@@ -34,32 +35,33 @@
 		},
 		{
 			id: 'last4',
-			name: 'Last 4',
+			name: m.card_last4_label(),
 			sort: true,
 			formatter: (_cell: unknown, row: Record<string, unknown>) =>
 				row.last4 ? `…${row.last4}` : '—'
 		},
 		{
 			id: 'benefits',
-			name: 'Benefits',
+			name: m.card_benefits_title(),
 			sort: false,
 			formatter: (_cell: unknown, row: Record<string, unknown>) => {
 				const count = Number(row.benefitCount ?? 0);
-				return count === 0 ? 'No benefits' : `${count} benefit${count === 1 ? '' : 's'}`;
+				return count === 0 ? m.card_benefits_none() : m.card_benefit_count({ count });
 			}
 		}
 	];
 
 	const actions = [
-		{ id: 'edit', label: 'Edit' },
+		{ id: 'edit', label: m.card_action_edit() },
 		{
 			id: 'delete',
-			label: 'Delete',
+			label: m.card_action_delete(),
 			variant: 'danger' as const,
 			confirm: true,
-			confirmTitle: 'Delete card',
-			confirmMessage: (row: Record<string, unknown>) => `Delete ${row.nickname}? This will also remove all its benefits.`,
-			confirmLabel: 'Delete'
+			confirmTitle: m.card_delete_title(),
+			confirmMessage: (row: Record<string, unknown>) =>
+				m.card_delete_confirm({ nickname: String(row.nickname) }),
+			confirmLabel: m.card_action_delete()
 		}
 	];
 
@@ -79,8 +81,8 @@
 			if (res.ok) {
 				grid?.reload();
 			} else {
-				const body = await res.json().catch(() => ({ error: 'Delete failed.' }));
-				deleteError = body.error ?? 'Delete failed.';
+				const body = await res.json().catch(() => ({ error: m.card_delete_failed() }));
+				deleteError = body.error ?? m.card_delete_failed();
 			}
 		}
 	}
@@ -88,8 +90,8 @@
 
 <header class="page-header">
 	<div>
-		<h1 class="page-title">Cards</h1>
-		<p class="page-subtitle">Payment cards and their travel benefits.</p>
+		<h1 class="page-title">{m.page_title_cards()}</h1>
+		<p class="page-subtitle">{m.cards_list_subtitle()}</p>
 	</div>
 </header>
 
@@ -105,8 +107,8 @@
 		{fetchData}
 		{actions}
 		addHref="/cards/new"
-		addLabel="Add card"
-		emptyMessage="No cards saved yet."
+		addLabel={m.card_action_add()}
+		emptyMessage={m.cards_empty()}
 		onaction={handleAction}
 	/>
 </section>

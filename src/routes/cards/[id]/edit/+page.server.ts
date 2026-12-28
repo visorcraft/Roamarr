@@ -12,6 +12,7 @@ import { listBenefitTemplates, getBenefitTemplate } from '$lib/server/benefitTem
 import { Validator, sanitizeLast4, positiveIdFromForm, currency } from '$lib/server/validation';
 import { logAudit } from '$lib/server/audit';
 import { checkRateLimit } from '$lib/server/rateLimit';
+import { m } from '$lib/paraglide/messages';
 import type { PageServerLoad } from './$types';
 import { requirePositiveId } from '$lib/server/params';
 
@@ -22,17 +23,17 @@ function parseCoverageAmount(raw: FormDataEntryValue | null, v: Validator): numb
 	const str = String(raw ?? '').trim();
 	if (!str) return null;
 	if (Number(str) < 0) {
-		v.addError('coverageAmount', 'Coverage amount cannot be negative');
+		v.addError('coverageAmount', m.common_error_coverage_negative());
 		return null;
 	}
 	if (!/^\d+(\.\d{1,2})?$/.test(str)) {
-		v.addError('coverageAmount', 'Coverage amount must be a number with up to two decimal places');
+		v.addError('coverageAmount', m.common_error_coverage_format());
 		return null;
 	}
 	const [whole, fraction = ''] = str.split('.');
 	const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
 	if (!Number.isSafeInteger(cents) || cents < 0) {
-		v.addError('coverageAmount', 'Coverage amount is too large');
+		v.addError('coverageAmount', m.common_error_coverage_too_large());
 		return null;
 	}
 	return cents;
@@ -57,7 +58,7 @@ export const actions: Actions = {
 
 		const limit = checkRateLimit(getClientAddress(), 'cards:update');
 		if (!limit.allowed) {
-			return fail(429, { error: 'Too many attempts. Try again later.', retryAfter: limit.retryAfter });
+			return fail(429, { error: m.common_error_rate_limited(), retryAfter: limit.retryAfter });
 		}
 
 		const f = await request.formData();
@@ -67,7 +68,7 @@ export const actions: Actions = {
 		const last4Raw = v.optionalString(f.get('last4'), 'last4');
 		const notes = v.optionalString(f.get('notes'), 'notes', { max: 2000 });
 		if (last4Raw && !/^\d{4}$/.test(last4Raw)) {
-			v.addError('last4', 'last4 must be exactly 4 digits');
+			v.addError('last4', m.card_error_last4_format());
 		}
 		if (!v.ok()) {
 			return fail(400, {
@@ -96,7 +97,7 @@ export const actions: Actions = {
 
 		const limit = checkRateLimit(getClientAddress(), 'cards:addBenefit');
 		if (!limit.allowed) {
-			return fail(429, { error: 'Too many attempts. Try again later.', retryAfter: limit.retryAfter });
+			return fail(429, { error: m.common_error_rate_limited(), retryAfter: limit.retryAfter });
 		}
 
 		const f = await request.formData();
@@ -112,7 +113,7 @@ export const actions: Actions = {
 		let template: ReturnType<typeof getBenefitTemplate> | null = null;
 		if (templateId != null) {
 			template = getBenefitTemplate(templateId);
-			if (!template) return fail(404, { error: 'Template not found' });
+			if (!template) return fail(404, { error: m.card_error_template_not_found() });
 		}
 
 		const v = new Validator();
@@ -181,7 +182,7 @@ export const actions: Actions = {
 
 		const limit = checkRateLimit(getClientAddress(), 'cards:updateBenefit');
 		if (!limit.allowed) {
-			return fail(429, { error: 'Too many attempts. Try again later.', retryAfter: limit.retryAfter });
+			return fail(429, { error: m.common_error_rate_limited(), retryAfter: limit.retryAfter });
 		}
 
 		const f = await request.formData();
@@ -229,7 +230,7 @@ export const actions: Actions = {
 
 		const limit = checkRateLimit(getClientAddress(), 'cards:deleteBenefit');
 		if (!limit.allowed) {
-			return fail(429, { error: 'Too many attempts. Try again later.', retryAfter: limit.retryAfter });
+			return fail(429, { error: m.common_error_rate_limited(), retryAfter: limit.retryAfter });
 		}
 
 		const f = await request.formData();

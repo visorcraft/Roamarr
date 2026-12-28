@@ -4,6 +4,7 @@
 	import TextField from '$lib/components/TextField.svelte';
 	import TextAreaField from '$lib/components/TextAreaField.svelte';
 	import CancelButton from '$lib/components/CancelButton.svelte';
+	import { m } from '$lib/paraglide/messages';
 	import type { PageData } from './$types';
 
 	let { data, form }: {
@@ -17,8 +18,8 @@
 
 <header class="page-header">
 	<div>
-		<h1 class="page-title">Add loyalty program</h1>
-		<p class="page-subtitle">Track a frequent-flyer or rewards program and its current balance.</p>
+		<h1 class="page-title">{m.page_title_loyalty_new()}</h1>
+		<p class="page-subtitle">{m.loyalty_new_subtitle()}</p>
 	</div>
 </header>
 
@@ -41,46 +42,46 @@
 
 		<TextField
 			name="programName"
-			label="Program name"
+			label={m.loyalty_program_name_label()}
 			value={form?.values?.programName ?? ''}
-			placeholder="e.g. United MileagePlus"
+			placeholder={m.loyalty_program_name_placeholder()}
 			required
 			disabled={submitting}
 			errors={form?.errors ?? {}}
 		/>
 		<TextField
 			name="membershipNumber"
-			label="Membership number"
+			label={m.loyalty_membership_number_label()}
 			value={form?.values?.membershipNumber ?? ''}
-			placeholder="Membership number"
+			placeholder={m.loyalty_membership_number_placeholder()}
 			disabled={submitting}
 			errors={form?.errors ?? {}}
 		/>
 		<TextField
 			name="balance"
-			label="Balance"
+			label={m.loyalty_balance_label()}
 			type="number"
 			min="0"
 			step="1"
 			inputmode="numeric"
 			value={form?.values?.balance ?? ''}
-			placeholder="0"
+			placeholder={m.loyalty_balance_placeholder()}
 			disabled={submitting}
 			errors={form?.errors ?? {}}
 		/>
 		<TextAreaField
 			name="notes"
-			label="Notes"
+			label={m.loyalty_notes_label()}
 			value={form?.values?.notes ?? ''}
-			placeholder="Optional notes"
+			placeholder={m.loyalty_notes_placeholder()}
 			class="sm:col-span-2"
 			disabled={submitting}
 			errors={form?.errors ?? {}}
 		/>
 		<div class="flex flex-wrap justify-end gap-2 sm:col-span-2">
-			<CancelButton dirty={isDirty} onConfirm={() => goto('/profile/loyalty')}>Cancel</CancelButton>
+			<CancelButton dirty={isDirty} onConfirm={() => goto('/profile/loyalty')}>{m.common_cancel()}</CancelButton>
 			<button class="btn btn-primary" disabled={submitting} class:btn-loading={submitting}>
-				Add program
+				{m.loyalty_new_submit()}
 			</button>
 		</div>
 	</form>

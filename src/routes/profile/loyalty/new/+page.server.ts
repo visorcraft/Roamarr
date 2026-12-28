@@ -4,6 +4,7 @@ import { checkRateLimit } from '$lib/server/rateLimit';
 import { Validator } from '$lib/server/validation';
 import { logAudit } from '$lib/server/audit';
 import { createLoyaltyProgram } from '$lib/server/repositories/profileRepo';
+import { m } from '$lib/paraglide/messages';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = ({ locals }) => {
@@ -16,7 +17,7 @@ export const actions: Actions = {
 		const u = requireUser(locals);
 		const limit = checkRateLimit(getClientAddress(), 'loyalty:create');
 		if (!limit.allowed) {
-			return fail(429, { error: 'Too many attempts. Try again later.', retryAfter: limit.retryAfter });
+			return fail(429, { error: m.common_error_rate_limited(), retryAfter: limit.retryAfter });
 		}
 
 		const f = await request.formData();
@@ -31,9 +32,9 @@ export const actions: Actions = {
 		if (trimmed) {
 			const n = Number(trimmed);
 			if (Number.isFinite(n) && n < 0) {
-				v.addError('balance', 'Balance cannot be negative');
+				v.addError('balance', m.loyalty_error_balance_negative());
 			} else if (!Number.isSafeInteger(n) || !/^\d+$/.test(trimmed)) {
-				v.addError('balance', 'Balance must be a non-negative integer');
+				v.addError('balance', m.loyalty_error_balance_format());
 			} else {
 				balance = n;
 			}

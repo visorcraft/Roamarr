@@ -4,6 +4,7 @@
 	import TextField from '$lib/components/TextField.svelte';
 	import TextAreaField from '$lib/components/TextAreaField.svelte';
 	import CancelButton from '$lib/components/CancelButton.svelte';
+	import { m } from '$lib/paraglide/messages';
 	import { useDateFormat } from '$lib/dateFormatContext.svelte';
 	import type { PageData } from './$types';
 
@@ -22,7 +23,7 @@
 
 <header class="page-header">
 	<div>
-		<h1 class="page-title">Edit loyalty program</h1>
+		<h1 class="page-title">{m.page_title_loyalty_edit()}</h1>
 		<p class="page-subtitle">{program.programName}</p>
 	</div>
 </header>
@@ -46,58 +47,58 @@
 
 		<TextField
 			name="programName"
-			label="Program name"
+			label={m.loyalty_program_name_label()}
 			value={(form?.values?.programName as string | undefined) ?? program.programName}
-			placeholder="e.g. United MileagePlus"
+			placeholder={m.loyalty_program_name_placeholder()}
 			required
 			disabled={submitting}
 			errors={form?.errors ?? {}}
 		/>
 		<TextField
 			name="membershipNumber"
-			label="Membership number"
+			label={m.loyalty_membership_number_label()}
 			value={(form?.values?.membershipNumber as string | undefined) ?? program.membershipNumber ?? ''}
-			placeholder="Membership number"
+			placeholder={m.loyalty_membership_number_placeholder()}
 			disabled={submitting}
 			errors={form?.errors ?? {}}
 		/>
 		<TextField
 			name="balance"
-			label="Balance"
+			label={m.loyalty_balance_label()}
 			type="number"
 			min="0"
 			step="1"
 			inputmode="numeric"
 			value={(form?.values?.balance as string | number | undefined) ?? program.balance ?? ''}
-			placeholder="0"
+			placeholder={m.loyalty_balance_placeholder()}
 			disabled={submitting}
 			errors={form?.errors ?? {}}
 		/>
 		<div class="field">
-			<label class="label" for="balanceUpdatedAt">Balance last updated</label>
+			<label class="label" for="balanceUpdatedAt">{m.loyalty_balance_updated_at_label()}</label>
 			<input
 				id="balanceUpdatedAt"
 				class="input"
-				value={program.balanceUpdatedAt ? formatDateTime(program.balanceUpdatedAt) : 'Never'}
+				value={program.balanceUpdatedAt ? formatDateTime(program.balanceUpdatedAt) : m.loyalty_never()}
 				disabled
 			/>
 			<p class="mt-1 field-help">
-				Saving with a changed balance stamps this timestamp. Use it to remember when you last checked.
+				{m.loyalty_balance_updated_at_help()}
 			</p>
 		</div>
 		<TextAreaField
 			name="notes"
-			label="Notes"
+			label={m.loyalty_notes_label()}
 			value={(form?.values?.notes as string | undefined) ?? program.notes ?? ''}
-			placeholder="Optional notes"
+			placeholder={m.loyalty_notes_placeholder()}
 			class="sm:col-span-2"
 			disabled={submitting}
 			errors={form?.errors ?? {}}
 		/>
 		<div class="flex flex-wrap justify-end gap-2 sm:col-span-2">
-			<CancelButton dirty={isDirty} onConfirm={() => goto('/profile/loyalty')}>Cancel</CancelButton>
+			<CancelButton dirty={isDirty} onConfirm={() => goto('/profile/loyalty')}>{m.common_cancel()}</CancelButton>
 			<button class="btn btn-primary" disabled={submitting} class:btn-loading={submitting}>
-				Save program
+				{m.loyalty_edit_submit()}
 			</button>
 		</div>
 	</form>

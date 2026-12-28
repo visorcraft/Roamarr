@@ -456,7 +456,7 @@ test('addBenefit action rejects invalid benefit fields', async () => {
 		data: { error: string; errors: Record<string, string> };
 	};
 	expect(currencyResult.status).toBe(400);
-	expect(currencyResult.data.errors.currency).toContain('3-letter currency code');
+	expect(currencyResult.data.errors.currency).toBe('currency must be a 3-letter currency code');
 
 	expect(ctx.kit.selectFrom(cardBenefits).executeSync()).toHaveLength(0);
 	expect(ctx.kit.selectFrom(auditLogs).executeSync()).toHaveLength(0);
@@ -479,7 +479,7 @@ test('updateBenefit action rejects invalid benefit fields', async () => {
 	expect(result.status).toBe(400);
 	expect(result.data.errors.benefitType).toContain('trip_delay');
 	expect(result.data.errors.coverageAmount).toBe('Coverage amount must be a number with up to two decimal places');
-	expect(result.data.errors.currency).toContain('3-letter currency code');
+	expect(result.data.errors.currency).toBe('currency must be a 3-letter currency code');
 	expect(result.data.values?.id).toBe(benefit.id);
 
 	const negative = new FormData();

@@ -9,7 +9,7 @@ import {
 	listBenefitsForCard
 } from '$lib/server/repositories/profileRepo';
 import { listBenefitTemplates, getBenefitTemplate } from '$lib/server/benefitTemplates';
-import { Validator, sanitizeLast4, positiveIdFromForm, currency } from '$lib/server/validation';
+import { Validator, sanitizeLast4, positiveIdFromForm } from '$lib/server/validation';
 import { logAudit } from '$lib/server/audit';
 import { checkRateLimit } from '$lib/server/rateLimit';
 import { m } from '$lib/paraglide/messages';
@@ -146,12 +146,7 @@ export const actions: Actions = {
 		} else {
 			benefitType = v.enumValue(f.get('benefitType'), allowedBenefitTypes, 'benefitType');
 			coverageAmount = parseCoverageAmount(coverageRaw, v);
-			const currencyResult = currency(f.get('currency'), 'currency');
-			if (!currencyResult.ok) {
-				v.addError('currency', currencyResult.error);
-			} else {
-				currencyValue = currencyResult.value;
-			}
+			currencyValue = v.currency(f.get('currency'), 'currency');
 			if (!v.ok()) {
 				return fail(400, {
 					error: v.formMessage(),
@@ -194,13 +189,7 @@ export const actions: Actions = {
 		const benefitType = v.enumValue(f.get('benefitType'), allowedBenefitTypes, 'benefitType');
 		const coverageRaw = f.get('coverageAmount');
 		const coverageAmount = parseCoverageAmount(coverageRaw, v);
-		const currencyResult = currency(f.get('currency'), 'currency');
-		let currencyValue: string | undefined;
-		if (!currencyResult.ok) {
-			v.addError('currency', currencyResult.error);
-		} else {
-			currencyValue = currencyResult.value;
-		}
+		const currencyValue = v.currency(f.get('currency'), 'currency');
 		const notes = v.optionalString(f.get('notes'), 'notes', { max: 2000 });
 		if (!v.ok()) {
 			return fail(400, {

@@ -810,5 +810,83 @@
 	"insurance_notes_placeholder": "Optional notes",
 	"common_error_coverage_negative": "Coverage amount cannot be negative",
 	"common_error_coverage_format": "Coverage amount must be a number with up to two decimal places",
-	"common_error_coverage_too_large": "Coverage amount is too large"
+	"common_error_coverage_too_large": "Coverage amount is too large",
+	"places_import_back": "Back to places",
+	"places_import_subtitle": "Import saved places from Google Takeout (CSV), KML/KMZ, GeoJSON, or pasted Google Maps links.",
+	"places_import_file_label": "File",
+	"places_import_file_help": "Google Takeout “Saved” CSV, KML/KMZ, or a GeoJSON FeatureCollection. Up to 20 MB and 10,000 rows.",
+	"places_import_urls_label": "…or paste Google Maps links",
+	"places_import_urls_placeholder": "https://www.google.com/maps/place/… (one per line)",
+	"places_import_preview_submit": "Preview import",
+	"places_import_preview_title": [
+		{
+			"declarations": ["input count", "local countPlural = count: plural"],
+			"selectors": ["countPlural"],
+			"match": {
+				"countPlural=one": "Preview — {count} row from {source}",
+				"countPlural=other": "Preview — {count} rows from {source}"
+			}
+		}
+	],
+	"places_import_duplicates_found": [
+		{
+			"declarations": ["input count", "local countPlural = count: plural"],
+			"selectors": ["countPlural"],
+			"match": {
+				"countPlural=one": "{count} possible duplicate detected (exact name or within 50 m of an existing place).",
+				"countPlural=other": "{count} possible duplicates detected (exact name or within 50 m of an existing place)."
+			}
+		}
+	],
+	"places_import_parse_warnings": "{count} parse warning(s):",
+	"places_import_parse_warnings_more": "…and {count} more",
+	"places_import_select_all": "Select all places",
+	"places_import_col_include": "Include",
+	"places_import_col_name": "Name",
+	"places_import_col_coordinates": "Coordinates",
+	"places_import_col_notes": "Notes",
+	"places_import_include_row": "Include {name}",
+	"places_import_source_link": "Source link",
+	"places_import_duplicate": "Duplicate",
+	"places_import_category_label": "Assign category",
+	"places_import_category_keep": "Keep as parsed",
+	"places_import_skip_duplicates": "Skip duplicates",
+	"places_import_start_over": "Start over",
+	"places_import_submit": [
+		{
+			"declarations": ["input count", "local countPlural = count: plural"],
+			"selectors": ["countPlural"],
+			"match": {
+				"countPlural=one": "Import {count} place",
+				"countPlural=other": "Import {count} places"
+			}
+		}
+	],
+	"places_import_result_imported": [
+		{
+			"declarations": ["input count", "local countPlural = count: plural"],
+			"selectors": ["countPlural"],
+			"match": {
+				"countPlural=one": "Imported {count} place",
+				"countPlural=other": "Imported {count} places"
+			}
+		}
+	],
+	"places_import_result_skipped": [
+		{
+			"declarations": ["input count", "local countPlural = count: plural"],
+			"selectors": ["countPlural"],
+			"match": {
+				"countPlural=one": "— skipped {count} duplicate",
+				"countPlural=other": "— skipped {count} duplicates"
+			}
+		}
+	],
+	"places_import_result_failed": "{count} row(s) failed:",
+	"places_import_result_row_error": "Row {row} (“{name}”): {message}",
+	"places_import_go_to_places": "Go to places",
+	"places_import_source_pasted": "Pasted links",
+	"places_import_error_file_too_large": "Import file must be 20 MB or smaller.",
+	"places_import_error_no_input": "Choose a file or paste Google Maps links.",
+	"places_import_error_parse_failed": "Could not parse the import."
 }

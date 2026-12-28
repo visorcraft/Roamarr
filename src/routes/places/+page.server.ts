@@ -3,6 +3,7 @@ import { requireUser } from '$lib/server/auth';
 import { checkRateLimit } from '$lib/server/rateLimit';
 import { logAudit } from '$lib/server/audit';
 import { Validator, httpUrl, formFail } from '$lib/server/validation';
+import { m } from '$lib/paraglide/messages';
 import { findCity, resolveCitySelection } from '$lib/server/cities';
 import { safeNextPath } from '$lib/server/params';
 import { getCityByGeoNameId } from '$lib/server/repositories/travelDataRepo';
@@ -136,7 +137,7 @@ function parsePriceCents(v: Validator, raw: FormDataEntryValue | null): number |
 	if (!s) return null;
 	const n = Number(s);
 	if (!Number.isFinite(n) || n < 0) {
-		v.addError('price', 'price must be a non-negative number');
+		v.addError('price', m.places_error_price());
 		return undefined;
 	}
 	return Math.round(n * 100);
@@ -147,7 +148,7 @@ function parseDurationMin(v: Validator, raw: FormDataEntryValue | null): number 
 	if (!s) return null;
 	const n = Number(s);
 	if (!Number.isInteger(n) || n < 0) {
-		v.addError('durationMin', 'duration must be a non-negative whole number of minutes');
+		v.addError('durationMin', m.places_error_duration());
 		return undefined;
 	}
 	return n;
@@ -221,7 +222,7 @@ function parsePlaceForm(
 	}
 
 	if ((lat == null) !== (lng == null)) {
-		const message = 'Latitude and longitude must be set together';
+		const message = m.places_error_coords_pair();
 		if (lat == null && !v.errors.lat) v.addError('lat', message);
 		if (lng == null && !v.errors.lng) v.addError('lng', message);
 	}
@@ -336,7 +337,7 @@ export const actions: Actions = {
 		if (!limit.allowed) {
 			return fail(429, {
 				action: 'savePlace' as const,
-				error: 'Too many attempts. Try again later.',
+				error: m.common_error_rate_limited(),
 				retryAfter: limit.retryAfter
 			});
 		}
@@ -411,7 +412,7 @@ export const actions: Actions = {
 		const u = requireUser(locals);
 		const limit = checkRateLimit(getClientAddress(), 'places:gpx');
 		if (!limit.allowed) {
-			return fail(429, { error: 'Too many attempts. Try again later.', retryAfter: limit.retryAfter });
+			return fail(429, { error: m.common_error_rate_limited(), retryAfter: limit.retryAfter });
 		}
 		const f = await request.formData();
 		const v = new Validator();
@@ -420,7 +421,7 @@ export const actions: Actions = {
 		if (!getPlaceById(id, u.id)) return fail(404, { error: 'Not found' });
 		const file = f.get('file');
 		if (!(file instanceof File) || file.size === 0) {
-			return fail(400, { error: 'A GPX file is required' });
+			return fail(400, { error: m.places_error_gpx_required() });
 		}
 		await attachPlaceGpx(u.id, id, file);
 		throw redirect(303, placesReturnTarget(f.get('returnTo')));
@@ -441,7 +442,7 @@ export const actions: Actions = {
 		const u = requireUser(locals);
 		const limit = checkRateLimit(getClientAddress(), 'places:gallery');
 		if (!limit.allowed) {
-			return fail(429, { error: 'Too many attempts. Try again later.', retryAfter: limit.retryAfter });
+			return fail(429, { error: m.common_error_rate_limited(), retryAfter: limit.retryAfter });
 		}
 		const f = await request.formData();
 		const v = new Validator();
@@ -449,7 +450,7 @@ export const actions: Actions = {
 		if (!v.ok() || !id) return formFail(v);
 		if (!getPlaceById(id, u.id)) return fail(404, { error: 'Not found' });
 		const files = collectGalleryFiles(f);
-		if (!files.length) return fail(400, { error: 'At least one image file is required' });
+		if (!files.length) return fail(400, { error: m.places_error_images_required() });
 		await addGalleryImages(u.id, 'place', id, files);
 		throw redirect(303, placesReturnTarget(f.get('returnTo')));
 	},
@@ -551,7 +552,7 @@ export const actions: Actions = {
 		const u = requireUser(locals);
 		const limit = checkRateLimit(getClientAddress(), 'places:category');
 		if (!limit.allowed) {
-			return fail(429, { error: 'Too many attempts. Try again later.', retryAfter: limit.retryAfter });
+			return fail(429, { error: m.common_error_rate_limited(), retryAfter: limit.retryAfter });
 		}
 		const f = await request.formData();
 		const v = new Validator();
@@ -567,7 +568,7 @@ export const actions: Actions = {
 		const u = requireUser(locals);
 		const limit = checkRateLimit(getClientAddress(), 'places:category');
 		if (!limit.allowed) {
-			return fail(429, { error: 'Too many attempts. Try again later.', retryAfter: limit.retryAfter });
+			return fail(429, { error: m.common_error_rate_limited(), retryAfter: limit.retryAfter });
 		}
 		const f = await request.formData();
 		const v = new Validator();
@@ -575,7 +576,7 @@ export const actions: Actions = {
 		const name = v.requiredString(f.get('name'), 'name', { max: 100 });
 		const color = v.optionalString(f.get('color'), 'color', { max: 20 });
 		if (color && !/^#[0-9a-fA-F]{6}$/.test(color)) {
-			v.addError('color', 'color must be a hex color like #2f9e44');
+			v.addError('color', m.places_error_color());
 		}
 		if (!v.ok() || !id) return formFail(v);
 		if (!getPlaceCategoryById(id, u.id)) return fail(404, { error: 'Not found' });

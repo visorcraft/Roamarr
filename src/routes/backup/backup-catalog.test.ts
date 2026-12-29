@@ -153,5 +153,46 @@ describe('backup page catalog', () => {
 		expect(withAttachments).toContain('Cancel restore');
 		const databaseOnly = renderPage({ pendingRestore: { stagedAt: null, hasAttachments: false } });
 		expect(databaseOnly).toContain('<p>Database only.</p>');
+		expect(text(databaseOnly)).not.toContain('Staged at');
+	});
+
+	// Sentences with inline markup stay one message each (tags inside the message), rendered
+	// through ParaglideMessage, so a translator sees the whole sentence.
+	it('markup messages keep the English sentence as plain text', () => {
+		expect(m.backup_download_help()).toBe(
+			'Point-in-time archive of the MongrelDB database directory and attachments. The GeoNames city catalog is omitted (re-import under Configuration → Maps if needed). Maps under /data/maps are not included. Size is dominated by the engine write-ahead log (WAL), not trip row count — run Flush then Garbage collect on Database Maintenance to reclaim old WAL segments before downloading if the file is large.'
+		);
+		expect(m.backup_auto_help({ directory: '/data/backups' })).toBe(
+			'When enabled, the scheduler writes auto-*.mongreldb.tar.gz archives to /data/backups on the configured interval and keeps the newest archives up to the retention count. Files without the auto- prefix are never pruned.'
+		);
+		expect(m.backup_restore_help()).toBe(
+			'Upload a previously downloaded .mongreldb.tar.gz file. The current database directory will be replaced and the app must be restarted.'
+		);
+		expect(m.backup_pending_staged_at({ stagedAt: '2026-12-29 10:15' })).toBe('Staged at 2026-12-29 10:15.');
+	});
+
+	it('renders the help paragraphs with their inline markup', () => {
+		const body = text(renderPage());
+		expect(body).toContain(
+			'Maps under <code class="md-code-inline">/data/maps</code> are not included. Size is dominated by the engine write-ahead log (WAL), not trip row count — run <strong>Flush</strong> then <strong>Garbage collect</strong> on Database Maintenance'
+		);
+		expect(body).toContain(
+			'the scheduler writes <code class="md-code-inline">auto-*.mongreldb.tar.gz</code> archives to <code class="md-code-inline">/data/backups</code> on the configured interval'
+		);
+		expect(body).toContain('Files without the <code class="md-code-inline">auto-</code> prefix are never pruned.');
+		expect(body).toContain(
+			'Upload a previously downloaded <code class="md-code-inline">.mongreldb.tar.gz</code> file. The current database directory will be replaced'
+		);
+	});
+
+	it('escapes a message input rendered inside markup', () => {
+		const body = renderPage({ autoBackup: autoBackup({ directory: '/data/<b>x</b>' }) });
+		expect(body).toContain('<code class="md-code-inline">/data/&lt;b>x&lt;/b></code>');
+		expect(body).not.toContain('<b>x</b>');
+	});
+
+	it('renders the staged time inside the sentence', () => {
+		const body = text(renderPage({ pendingRestore: { stagedAt: '2026-12-29T10:15:00Z', hasAttachments: true } }));
+		expect(body).toMatch(/<p>\s?Staged at <time datetime="2026-12-29T10:15:00Z">[^<]+<\/time>\.\s?<\/p>/);
 	});
 });

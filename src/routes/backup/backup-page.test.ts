@@ -73,7 +73,8 @@ test('shows restore status and its cancel form only when a restore is pending', 
 		props: { data: { autoBackup, pendingRestore: { stagedAt, hasAttachments: true } }, form: null } as any
 	});
 	expect(body).toContain('The restore will be applied on the next restart.');
-	expect(body).toContain(`<time datetime="${stagedAt}">2026-11-29 12:00 PM</time>`);
+	// The staged time is rendered inside a catalog sentence, so SSR hydration comments sit around the text.
+	expect(body.replace(/<!--[\s\S]*?-->/g, '')).toContain(`<time datetime="${stagedAt}">2026-11-29 12:00 PM</time>`);
 	expect(body).toContain('Attachments included.');
 	expect(body).toMatch(/<form method="POST" action="\?\/cancelRestore"/);
 	expect(body).toContain('Cancel pending restore');

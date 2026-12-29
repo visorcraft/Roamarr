@@ -316,6 +316,43 @@ test.each<{ label: string; entry: Partial<Header> & Pick<Header, 'name'> }>([
 	expect(existsSync(join(testRoot, 'escape.txt'))).toBe(false);
 });
 
+test('restore explains a missing upload, a wrong file type and an archive without a database', async () => {
+	const dbDir = join(testRoot, 'roamarr-db');
+	process.env.DATABASE_PATH = dbDir;
+	const restoreWith = (form: FormData) =>
+		actions.restore({
+			locals: adminLocals(),
+			request: new Request('http://localhost/backup', { method: 'POST', body: form }),
+			cookies: { set: vi.fn() },
+			getClientAddress: () => '127.0.0.1'
+		} as any);
+
+	await expect(restoreWith(new FormData())).resolves.toMatchObject({
+		status: 400,
+		data: { error: 'Upload a file' }
+	});
+
+	const zip = new FormData();
+	zip.append('file', new File([Buffer.from('zip')], 'backup.zip', { type: 'application/zip' }));
+	await expect(restoreWith(zip)).resolves.toMatchObject({
+		status: 400,
+		data: { error: 'Upload a Roamarr MongrelDB backup (.mongreldb.tar.gz)' }
+	});
+
+	const archivePath = join(testRoot, 'no-db.tar.gz');
+	const archive = pack();
+	archive.entry({ name: 'notes.txt' }, 'no database here');
+	archive.finalize();
+	await pipeline(archive, createGzip(), createWriteStream(archivePath));
+	const noDb = new FormData();
+	noDb.append('file', fileFrom(archivePath, 'no-db.mongreldb.tar.gz'));
+	await expect(restoreWith(noDb)).resolves.toMatchObject({
+		status: 400,
+		data: { error: 'Backup does not contain a MongrelDB database directory' }
+	});
+	expect(existsSync(getRestoreMarkerPath(dbDir))).toBe(false);
+});
+
 test('restore rejects oversized archives before extracting when a cap is set', async () => {
 	const dbDir = makeDbDir();
 	process.env.DATABASE_PATH = dbDir;
@@ -334,7 +371,7 @@ test('restore rejects oversized archives before extracting when a cap is set', a
 		getClientAddress: () => '127.0.0.1'
 	} as any);
 	expect(result?.status).toBe(400);
-	expect(result?.data.error).toContain('1024 bytes or smaller');
+	expect(result?.data.error).toBe('Backup file must be 1024 bytes or smaller');
 	delete process.env.ROAMARR_MAX_RESTORE_BYTES;
 });
 
@@ -381,6 +418,7 @@ test('restore is rate limited before parsing the archive', async () => {
 		getClientAddress: () => ip
 	} as any);
 	expect(result?.status).toBe(429);
+	expect(result?.data.error).toBe('Too many attempts. Try again later.');
 	expect(result?.data.retryAfter).toBeGreaterThan(0);
 });
 
@@ -409,6 +447,7 @@ test('restore accepts a valid backup and writes a pending restore marker', async
 	process.env.DATABASE_PATH = targetDbDir;
 
 	const archivePath = await createBackupArchive(sourceDbDir);
+	const restoreCookies = { set: vi.fn() };
 
 	function stageRestore() {
 		const form = new FormData();
@@ -416,11 +455,16 @@ test('restore accepts a valid backup and writes a pending restore marker', async
 		return actions.restore({
 			locals: adminLocals(),
 			request: new Request('http://localhost/backup', { method: 'POST', body: form }),
-			cookies: { set: vi.fn() },
+			cookies: restoreCookies,
 			getClientAddress: () => '127.0.0.1'
 		} as any);
 	}
 	await expect(stageRestore()).rejects.toMatchObject({ status: 303, location: '/backup' });
+	expect(restoreCookies.set).toHaveBeenLastCalledWith(
+		expect.any(String),
+		'Restore pending. Restart the app to complete.',
+		expect.any(Object)
+	);
 
 	const markerPath = getRestoreMarkerPath(targetDbDir);
 	expect(existsSync(markerPath)).toBe(true);
@@ -561,7 +605,7 @@ test('saveAutoBackup validates interval and retention bounds', async () => {
 		cookies: { set: vi.fn() }
 	} as any);
 	expect(r1?.status).toBe(400);
-	expect(r1?.data.error).toContain('interval');
+	expect(r1?.data.error).toBe('Backup interval must be an integer between 1 and 720 hours');
 
 	const badRetention = new Request('http://localhost/backup', {
 		method: 'POST',
@@ -573,7 +617,7 @@ test('saveAutoBackup validates interval and retention bounds', async () => {
 		cookies: { set: vi.fn() }
 	} as any);
 	expect(r2?.status).toBe(400);
-	expect(r2?.data.error).toContain('Retention');
+	expect(r2?.data.error).toBe('Retention must be an integer between 1 and 100 backups');
 });
 
 test('saveAutoBackup persists valid settings and redirects', async () => {
@@ -585,6 +629,7 @@ test('saveAutoBackup persists valid settings and redirects', async () => {
 	await expect(
 		actions.saveAutoBackup({ locals: adminLocals(), request, cookies } as any)
 	).rejects.toMatchObject({ status: 303, location: '/backup' });
+	expect(cookies.set).toHaveBeenLastCalledWith(expect.any(String), 'Auto-backup settings saved.', expect.any(Object));
 
 	const s = getSettings();
 	expect(s.backupAutoEnabled).toBe(true);
@@ -681,11 +726,19 @@ test('run backup now packs while scheduling is disabled and rejects an overlappi
 	const event = { locals, cookies: { set: vi.fn() }, getClientAddress: () => '127.0.0.1' } as any;
 	try {
 		const first = expect(actions.runAutoBackupNow(event)).rejects.toMatchObject({ status: 303, location: '/backup' });
-		await expect(actions.runAutoBackupNow(event)).resolves.toMatchObject({ status: 409 });
+		await expect(actions.runAutoBackupNow(event)).resolves.toMatchObject({
+			status: 409,
+			data: { error: 'An automatic backup is already in progress.' }
+		});
 		await first;
 		const dir = getAutoBackupDir();
 		const names = readdirSync(dir).sort();
 		const [name] = names;
+		expect(event.cookies.set).toHaveBeenLastCalledWith(
+			expect.any(String),
+			`Automatic backup created (${name}).`,
+			expect.any(Object)
+		);
 		expect(name).toMatch(/^auto-roamarr-backup-.+\.mongreldb\.tar\.gz$/);
 		expect(names).toEqual([name, `${name}.sha256`]);
 		const sha256 = createHash('sha256').update(readFileSync(join(dir, name))).digest('hex');
@@ -763,20 +816,26 @@ test('deleting a stored backup removes its archive and sidecar while preserving 
 	const manualNames = ['roamarr-backup-manual.mongreldb.tar.gz', 'auto-other.mongreldb.tar.gz'];
 	const manualPaths = manualNames.map((name) => storeBackup(name).path);
 	const locals = adminLocals();
+	const cookies = { set: vi.fn() };
 	function remove(name: string) {
 		return actions.deleteAutoBackup({
 			locals,
-			cookies: { set: vi.fn() },
+			cookies,
 			request: new Request('http://localhost/backup', { method: 'POST', body: new URLSearchParams({ file: name }) })
 		} as any);
 	}
 	for (const name of [...manualNames, `../${storedName}`]) {
-		await expect(remove(name)).resolves.toMatchObject({ status: 400 });
+		await expect(remove(name)).resolves.toMatchObject({ status: 400, data: { error: 'Invalid backup filename.' } });
 	}
 	await expect(remove(storedName)).rejects.toMatchObject({ status: 303, location: '/backup' });
+	expect(cookies.set).toHaveBeenLastCalledWith(
+		expect.any(String),
+		`Deleted automatic backup ${storedName}.`,
+		expect.any(Object)
+	);
 	expect(existsSync(path)).toBe(false);
 	expect(existsSync(`${path}.sha256`)).toBe(false);
-	await expect(remove(storedName)).resolves.toMatchObject({ status: 404 });
+	await expect(remove(storedName)).resolves.toMatchObject({ status: 404, data: { error: 'Backup file not found.' } });
 	for (const manualPath of manualPaths) {
 		expect(existsSync(manualPath)).toBe(true);
 		expect(existsSync(`${manualPath}.sha256`)).toBe(true);

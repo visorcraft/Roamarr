@@ -24,11 +24,13 @@ import {
 import { updateSettings } from '$lib/server/settings';
 import { autoBackupStatus, deleteAutoBackup, isValidAutoBackupFilename, listAutoBackupDetails, runAutoBackupNow } from '$lib/server/autoBackup';
 import { extract } from 'tar-stream';
+import { m } from '$lib/paraglide/messages';
 import type { PageServerLoad } from './$types';
 
-function userFacingError(e: unknown, fallback: string): string {
-	console.error(fallback, e);
-	return fallback;
+/** Logs `logMessage` (English, for the server log) and returns the catalog `message` for the form. */
+function userFacingError(e: unknown, logMessage: string, message: string): string {
+	console.error(logMessage, e);
+	return message;
 }
 
 const ALLOWED_BACKUP_EXTENSIONS = ['.mongreldb.tar.gz', '.tar.gz'];
@@ -107,16 +109,16 @@ export const actions: Actions = {
 		const backupIntervalHours = Number(f.get('backupIntervalHours') ?? 24);
 		const backupRetentionCount = Number(f.get('backupRetentionCount') ?? 7);
 		if (!Number.isInteger(backupIntervalHours) || backupIntervalHours < 1 || backupIntervalHours > 720) {
-			return fail(400, { error: 'Backup interval must be an integer between 1 and 720 hours' });
+			return fail(400, { error: m.backup_error_interval() });
 		}
 		if (!Number.isInteger(backupRetentionCount) || backupRetentionCount < 1 || backupRetentionCount > 100) {
-			return fail(400, { error: 'Retention must be an integer between 1 and 100 backups' });
+			return fail(400, { error: m.backup_error_retention() });
 		}
 		updateSettings({ backupAutoEnabled, backupIntervalHours, backupRetentionCount });
 		logAudit(u.id, 'settings_update', 'settings', 1, {
 			changed: ['backupAutoEnabled', 'backupIntervalHours', 'backupRetentionCount']
 		});
-		setFlash(cookies, 'Auto-backup settings saved.');
+		setFlash(cookies, m.backup_flash_auto_saved());
 		throw redirect(303, '/backup');
 	},
 
@@ -125,9 +127,9 @@ export const actions: Actions = {
 		const { cancelled, removedDirs } = cancelPendingRestore();
 		if (cancelled) {
 			logAudit(u.id, 'db_restore_cancel', 'settings', 1, { removedDirs: removedDirs.length });
-			setFlash(cookies, 'Pending restore cancelled.');
+			setFlash(cookies, m.backup_flash_restore_cancelled());
 		} else {
-			setFlash(cookies, 'No pending restore to cancel.');
+			setFlash(cookies, m.backup_flash_no_pending_restore());
 		}
 		throw redirect(303, '/backup');
 	},
@@ -136,28 +138,28 @@ export const actions: Actions = {
 		const u = requireAdmin(locals);
 		const limit = checkRateLimit(getClientAddress(), 'backup:run-now', { maxAttempts: 3, windowMs: 60_000 });
 		if (!limit.allowed) {
-			return fail(429, { error: 'Too many attempts. Try again later.', retryAfter: limit.retryAfter });
+			return fail(429, { error: m.common_error_rate_limited(), retryAfter: limit.retryAfter });
 		}
 		try {
 			const res = await runAutoBackupNow();
-			if (!res.ran) return fail(409, { error: 'An automatic backup is already in progress.' });
+			if (!res.ran) return fail(409, { error: m.backup_error_run_in_progress() });
 			const file = basename(res.file);
 			logAudit(u.id, 'db_auto_backup_run', 'settings', 1, { file, sha256: res.sha256, pruned: res.pruned.length });
-			setFlash(cookies, `Automatic backup created (${file}).`);
+			setFlash(cookies, m.backup_flash_auto_created({ file }));
 			throw redirect(303, '/backup');
 		} catch (e) {
 			if (isRedirect(e) || isHttpError(e)) throw e;
-			return fail(400, { error: userFacingError(e, 'Failed to run automatic backup') });
+			return fail(400, { error: userFacingError(e, 'Failed to run automatic backup', m.backup_error_run_failed()) });
 		}
 	},
 
 	deleteAutoBackup: async ({ locals, request, cookies }) => {
 		const u = requireAdmin(locals);
 		const name = String((await request.formData()).get('file') ?? '').trim();
-		if (!isValidAutoBackupFilename(name)) return fail(400, { error: 'Invalid backup filename.' });
-		if (!deleteAutoBackup(name)) return fail(404, { error: 'Backup file not found.' });
+		if (!isValidAutoBackupFilename(name)) return fail(400, { error: m.backup_error_invalid_filename() });
+		if (!deleteAutoBackup(name)) return fail(404, { error: m.backup_error_not_found() });
 		logAudit(u.id, 'db_auto_backup_delete', 'settings', 1, { file: name });
-		setFlash(cookies, `Deleted automatic backup ${name}.`);
+		setFlash(cookies, m.backup_flash_auto_deleted({ name }));
 		throw redirect(303, '/backup');
 	},
 
@@ -165,18 +167,18 @@ export const actions: Actions = {
 		const u = requireAdmin(locals);
 		const limit = checkRateLimit(getClientAddress(), 'backup:restore', RESTORE_RATE_LIMIT);
 		if (!limit.allowed) {
-			return fail(429, { error: 'Too many attempts. Try again later.', retryAfter: limit.retryAfter });
+			return fail(429, { error: m.common_error_rate_limited(), retryAfter: limit.retryAfter });
 		}
 		const f = await request.formData();
 		const file = f.get('file');
-		if (!(file instanceof File)) return fail(400, { error: 'Upload a file' });
+		if (!(file instanceof File)) return fail(400, { error: m.backup_error_upload_required() });
 		if (!isBackupFilename(file.name.toLowerCase())) {
-			return fail(400, { error: 'Upload a Roamarr MongrelDB backup (.mongreldb.tar.gz)' });
+			return fail(400, { error: m.backup_error_wrong_type() });
 		}
 		const restoreLimit = maxRestoreBytes();
 		if (restoreLimit !== null && file.size > restoreLimit) {
 			return fail(400, {
-				error: `Backup file must be ${restoreLimit} bytes or smaller`
+				error: m.backup_error_too_large({ limit: restoreLimit })
 			});
 		}
 
@@ -195,7 +197,7 @@ export const actions: Actions = {
 
 			const restoredDbPath = findMongrelDbDirectory(extractRoot);
 			if (!restoredDbPath) {
-				return fail(400, { error: 'Backup does not contain a MongrelDB database directory' });
+				return fail(400, { error: m.backup_error_no_database() });
 			}
 
 			try {
@@ -204,7 +206,7 @@ export const actions: Actions = {
 				const original = e instanceof Error ? e.message : String(e);
 				console.error('Backup integrity check failed:', original);
 				return fail(400, {
-					error: userFacingError(e, 'Backup integrity check failed')
+					error: userFacingError(e, 'Backup integrity check failed', m.backup_error_integrity())
 				});
 			}
 
@@ -215,13 +217,13 @@ export const actions: Actions = {
 			cleanupStagedRestoreWrapper(previousMarker, dbPath, { exclude: extractRoot });
 
 			logAudit(u.id, 'db_restore', 'settings', 1);
-			setFlash(cookies, 'Restore pending. Restart the app to complete.');
+			setFlash(cookies, m.backup_flash_restore_pending());
 			throw redirect(303, '/backup');
 		} catch (e) {
 			if (e && typeof e === 'object' && 'status' in e) throw e;
 			const original = e instanceof Error ? e.message : String(e);
 			console.error('Restore failed:', original);
-			return fail(400, { error: userFacingError(e, 'Restore failed') });
+			return fail(400, { error: userFacingError(e, 'Restore failed', m.backup_error_restore_failed()) });
 		} finally {
 			if (uploadRoot) {
 				try {

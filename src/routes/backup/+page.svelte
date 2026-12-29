@@ -1,8 +1,10 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import { formatFileSize } from '$lib/fileSize';
 	import { useDateFormat } from '$lib/dateFormatContext.svelte';
 	import ConfirmButton from '$lib/components/ConfirmButton.svelte';
 	import { m } from '$lib/paraglide/messages';
+	import { ParaglideMessage } from '@inlang/paraglide-js-svelte';
 
 	const { formatDateTime } = useDateFormat();
 
@@ -11,6 +13,9 @@
 	const pendingRestore = $derived(data.pendingRestore ?? null);
 	const storedBackups = $derived(data.storedBackups ?? []);
 </script>
+
+{#snippet code({ children }: { children?: Snippet })}<code class="md-code-inline">{@render children?.()}</code>{/snippet}
+{#snippet strong({ children }: { children?: Snippet })}<strong>{@render children?.()}</strong>{/snippet}
 
 <header class="page-header">
 	<div>
@@ -26,7 +31,11 @@
 		<h2 id="pending-restore-title" class="font-semibold">{m.backup_pending_title()}</h2>
 		<p>{m.backup_pending_text()}</p>
 		{#if pendingRestore.stagedAt}
-			<p>Staged at <time datetime={pendingRestore.stagedAt}>{formatDateTime(pendingRestore.stagedAt)}</time>.</p>
+			<p>
+				<ParaglideMessage message={m.backup_pending_staged_at} inputs={{ stagedAt: formatDateTime(pendingRestore.stagedAt) }}>
+					{#snippet time({ children })}<time datetime={pendingRestore.stagedAt}>{@render children?.()}</time>{/snippet}
+				</ParaglideMessage>
+			</p>
 		{/if}
 		<p>{pendingRestore.hasAttachments ? m.backup_pending_attachments() : m.backup_pending_database_only()}</p>
 		<form method="POST" action="?/cancelRestore" class="mt-3">
@@ -38,12 +47,7 @@
 <section class="card mt-6 p-5 sm:p-6">
 	<h2 class="section-title">{m.backup_download_title()}</h2>
 	<p class="mt-1 text-sm text-[var(--theme-readable-muted)]">
-		Point-in-time archive of the MongrelDB database directory and attachments.
-		The GeoNames city catalog is omitted (re-import under Configuration → Maps if needed).
-		Maps under <code class="md-code-inline">/data/maps</code> are not included. Size is dominated by the
-		engine write-ahead log (WAL), not trip row count — run <strong>Flush</strong> then
-		<strong>Garbage collect</strong> on Database Maintenance to reclaim old WAL segments
-		before downloading if the file is large.
+		<ParaglideMessage message={m.backup_download_help} {code} {strong} />
 	</p>
 	<div class="mt-4">
 		<a href="/backup" download class="btn btn-primary">{m.backup_download_button()}</a>
@@ -53,10 +57,7 @@
 <section class="card mt-6 p-5 sm:p-6">
 	<h2 class="section-title">{m.backup_auto_title()}</h2>
 	<p class="mt-1 text-sm text-[var(--theme-readable-muted)]">
-		When enabled, the scheduler writes <code class="md-code-inline">auto-*.mongreldb.tar.gz</code> archives to
-		<code class="md-code-inline">{data.autoBackup.directory}</code> on the configured interval and keeps the newest
-		archives up to the retention count. Files without the <code class="md-code-inline">auto-</code> prefix are never
-		pruned.
+		<ParaglideMessage message={m.backup_auto_help} inputs={{ directory: data.autoBackup.directory }} {code} />
 	</p>
 	<p class="mt-2 text-sm text-[var(--theme-readable-muted)]">
 		{#if data.autoBackup.enabled}
@@ -153,7 +154,7 @@
 <section class="card mt-6 p-5 sm:p-6">
 	<h2 class="section-title">{m.backup_restore_title()}</h2>
 	<p class="mt-1 text-sm text-[var(--theme-readable-muted)]">
-		Upload a previously downloaded <code class="md-code-inline">.mongreldb.tar.gz</code> file. The current database directory will be replaced and the app must be restarted.
+		<ParaglideMessage message={m.backup_restore_help} {code} />
 	</p>
 
 	<form method="POST" action="?/restore" enctype="multipart/form-data" class="mt-4 space-y-4">

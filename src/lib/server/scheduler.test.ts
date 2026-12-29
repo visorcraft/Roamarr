@@ -129,8 +129,12 @@ test('runTick prunes old runs keeping the most recent 100', async () => {
 
 test('runTick prefetches weather for upcoming trips with coordinates', async () => {
 	const kit = getKit();
-	const today = new Date().toISOString().slice(0, 10);
-	const farFuture = DateTime.now().plus({ days: 20 }).toISODate()!;
+	// Match refreshWeatherCache (local calendar days). UTC `toISOString()`
+	// midnight can fall on the previous local day east of UTC, so a trip
+	// dated that way looks finished and is skipped.
+	const now = new Date();
+	const today = DateTime.fromJSDate(now).toISODate()!;
+	const farFuture = DateTime.fromJSDate(now).plus({ days: 20 }).toISODate()!;
 	const u = makeUser(kit);
 
 	// Upcoming trip with coordinates -- should be prefetched.
@@ -171,7 +175,7 @@ test('runTick prefetches weather for upcoming trips with coordinates', async () 
 		})
 	});
 
-	await runTick(new Date());
+	await runTick(now);
 
 	const parisKey = locationKey(48.86, 2.35);
 	const nyKey = locationKey(40.71, -74.01);

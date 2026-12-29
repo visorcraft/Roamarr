@@ -195,7 +195,7 @@ describe('security page catalog', () => {
 	};
 
 	it.each(Object.entries(markupMessages))('markup message %s keeps the English sentence and its tags', (key, [plain, tags]) => {
-		const fn = (m as Record<string, MarkupMessage>)[key];
+		const fn = (m as unknown as Record<string, MarkupMessage>)[key];
 		expect(fn()).toBe(plain);
 		const parts = fn.parts();
 		expect(parts.filter((p) => p.type === 'markup-start').map((p) => p.name)).toEqual(tags);
@@ -207,7 +207,7 @@ describe('security page catalog', () => {
 			const out: string[] = [];
 			let open = false;
 			let current = '';
-			for (const p of (m as Record<string, MarkupMessage>)[key].parts()) {
+			for (const p of (m as unknown as Record<string, MarkupMessage>)[key].parts()) {
 				if (p.type === 'markup-start') {
 					open = true;
 					current = '';

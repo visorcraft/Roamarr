@@ -31,6 +31,7 @@ import {
 	type Scope
 } from '$lib/server/oauth';
 import { SCOPE_DESCRIPTIONS } from '$lib/oauthScopes';
+import { m } from '$lib/paraglide/messages';
 import type { PageServerLoad } from './$types';
 
 function securityUrl(tab: string) {
@@ -47,7 +48,7 @@ function clientIp(getClientAddress?: () => string): string {
 
 function rateLimited(limit: { retryAfter?: number }, errors?: Record<string, string>) {
 	return fail(429, {
-		error: 'Too many attempts. Try again later.',
+		error: m.common_error_rate_limited(),
 		retryAfter: limit.retryAfter,
 		...(errors ? { errors } : {})
 	});
@@ -85,20 +86,20 @@ export const actions: Actions = {
 		const token = cookies.get('session');
 		if (!token) throw redirect(302, '/login');
 		const errors: Record<string, string> = {};
-		if (!oldPassword) errors.oldPassword = 'Enter your current password.';
+		if (!oldPassword) errors.oldPassword = m.security_password_error_current_required();
 		const newPasswordBytes = Buffer.byteLength(newPassword, 'utf8');
-		if (newPasswordBytes < 8) errors.newPassword = 'Use at least 8 characters.';
-		else if (newPasswordBytes > 1024) errors.newPassword = 'Password is too long.';
-		if (newPassword !== confirmPassword) errors.confirmPassword = 'Passwords do not match.';
+		if (newPasswordBytes < 8) errors.newPassword = m.security_password_error_too_short();
+		else if (newPasswordBytes > 1024) errors.newPassword = m.security_password_error_too_long();
+		if (newPassword !== confirmPassword) errors.confirmPassword = m.security_password_error_mismatch();
 		if (Object.keys(errors).length > 0) {
-			return fail(400, { error: 'Password not changed. Fix the highlighted fields.', errors });
+			return fail(400, { error: m.security_password_error_summary(), errors });
 		}
 		try {
 			await _updatePassword(u.id, token, { oldPassword, newPassword, confirmPassword });
 		} catch (e) {
-			return fail(400, { error: e instanceof Error ? e.message : 'Password update failed', errors: {} });
+			return fail(400, { error: e instanceof Error ? e.message : m.security_password_error_failed(), errors: {} });
 		}
-		setFlash(cookies, 'Password changed.');
+		setFlash(cookies, m.security_password_flash_changed());
 		throw redirect(303, securityUrl('password'));
 	},
 
@@ -110,11 +111,11 @@ export const actions: Actions = {
 		const secret = String(f.get('secret') ?? '');
 		const token = String(f.get('token') ?? '').replace(/\s+/g, '');
 		if (!secret || !/^\d{6}$/.test(token)) {
-			return fail(400, { error: 'Enter the 6-digit code from your authenticator app.' });
+			return fail(400, { error: m.security_2fa_error_enable_code() });
 		}
 		const result = enableTwoFactor(u.id, secret, token);
 		if (!result.ok) return fail(400, { error: result.error });
-		setFlash(cookies, 'Two-factor authentication enabled. Save your backup codes.');
+		setFlash(cookies, m.security_2fa_flash_enabled());
 		return { backupCodes: result.backupCodes };
 	},
 
@@ -126,13 +127,13 @@ export const actions: Actions = {
 		const password = String(f.get('password') ?? '');
 		const totpCode = String(f.get('totpCode') ?? '').trim();
 		if (!(await verifyPassword(u.passwordHash, password))) {
-			return fail(401, { error: 'Incorrect password.' });
+			return fail(401, { error: m.security_2fa_error_incorrect_password() });
 		}
 		if (!verifyTwoFactor(u.id, totpCode)) {
-			return fail(401, { error: 'Invalid TOTP code or backup code.' });
+			return fail(401, { error: m.security_2fa_error_invalid_code() });
 		}
 		disableTwoFactor(u.id);
-		setFlash(cookies, 'Two-factor authentication disabled.');
+		setFlash(cookies, m.security_2fa_flash_disabled());
 		throw redirect(303, securityUrl('2fa'));
 	},
 
@@ -143,11 +144,11 @@ export const actions: Actions = {
 		const f = await request.formData();
 		const token = String(f.get('token') ?? '').replace(/\s+/g, '');
 		if (!/^\d{6}$/.test(token)) {
-			return fail(400, { error: 'Enter your current 6-digit code to regenerate backup codes.' });
+			return fail(400, { error: m.security_2fa_error_regenerate_code() });
 		}
 		const result = regenerateBackupCodes(u.id, token);
 		if (!result.ok) return fail(400, { error: result.error });
-		setFlash(cookies, 'Backup codes regenerated. Save the new codes.');
+		setFlash(cookies, m.security_2fa_flash_regenerated());
 		return { backupCodes: result.backupCodes };
 	},
 
@@ -156,12 +157,12 @@ export const actions: Actions = {
 		const f = await request.formData();
 		const id = Number(f.get('id'));
 		const name = String(f.get('name') || '').trim();
-		if (!Number.isFinite(id) || id <= 0) return fail(400, { error: 'Invalid passkey' });
-		if (!name) return fail(400, { error: 'Name is required' });
-		if (name.length > MAX_PASSKEY_NAME_LENGTH) return fail(400, { error: 'Name is too long' });
+		if (!Number.isFinite(id) || id <= 0) return fail(400, { error: m.security_passkey_error_invalid() });
+		if (!name) return fail(400, { error: m.security_passkey_error_name_required() });
+		if (name.length > MAX_PASSKEY_NAME_LENGTH) return fail(400, { error: m.security_passkey_error_name_too_long() });
 		const ok = renamePasskey(u.id, id, name);
-		if (!ok) return fail(400, { error: 'Passkey not found' });
-		setFlash(cookies, 'Passkey renamed.');
+		if (!ok) return fail(400, { error: m.security_passkey_error_not_found() });
+		setFlash(cookies, m.security_passkey_flash_renamed());
 		throw redirect(303, securityUrl('passkeys'));
 	},
 
@@ -169,15 +170,15 @@ export const actions: Actions = {
 		const u = requireUser(locals);
 		const f = await request.formData();
 		const id = Number(f.get('id'));
-		if (!Number.isFinite(id) || id <= 0) return fail(400, { error: 'Invalid passkey' });
+		if (!Number.isFinite(id) || id <= 0) return fail(400, { error: m.security_passkey_error_invalid() });
 		const count = passkeyCount(u.id);
 		const hasPassword = Boolean(u.passwordHash);
 		if (count <= 1 && !hasPassword) {
-			return fail(400, { error: 'Cannot delete your last credential without a password on the account.' });
+			return fail(400, { error: m.security_passkey_error_last_credential() });
 		}
 		const ok = deletePasskey(u.id, id);
-		if (!ok) return fail(400, { error: 'Passkey not found' });
-		setFlash(cookies, 'Passkey deleted.');
+		if (!ok) return fail(400, { error: m.security_passkey_error_not_found() });
+		setFlash(cookies, m.security_passkey_flash_deleted());
 		throw redirect(303, securityUrl('passkeys'));
 	},
 
@@ -193,15 +194,15 @@ export const actions: Actions = {
 		const scopes = f.getAll('scopes').map(String) as Scope[];
 		const isPublic = f.get('isPublic') === 'on';
 
-		if (!clientName) return fail(400, { error: 'Client name is required' });
-		if (redirectUris.length === 0) return fail(400, { error: 'At least one redirect URI is required' });
+		if (!clientName) return fail(400, { error: m.security_mcp_error_name_required() });
+		if (redirectUris.length === 0) return fail(400, { error: m.security_mcp_error_redirect_required() });
 
 		try {
 			const result = createClient(u.id, { clientName, redirectUris, scopes, isPublic });
-			setFlash(cookies, `Client created. Save the secret — it won't be shown again.`);
+			setFlash(cookies, m.security_mcp_flash_created());
 			return { clientSecret: result.plaintextSecret, clientId: result.client.clientId };
 		} catch (e) {
-			return fail(400, { error: e instanceof Error ? e.message : 'Failed to create client' });
+			return fail(400, { error: e instanceof Error ? e.message : m.security_mcp_error_create_failed() });
 		}
 	},
 
@@ -211,7 +212,7 @@ export const actions: Actions = {
 		const f = await request.formData();
 		const clientId = String(f.get('clientId') ?? '');
 		deleteClient(u.id, clientId);
-		setFlash(cookies, 'Client and all its tokens deleted.');
+		setFlash(cookies, m.security_mcp_flash_deleted());
 		throw redirect(303, '/profile/mcp-clients');
 	},
 
@@ -220,10 +221,10 @@ export const actions: Actions = {
 		if (!getSettings().allowUserMcpClients) throw error(404, 'MCP Clients are disabled by the administrator.');
 		const f = await request.formData();
 		const tokenId = Number(f.get('tokenId') ?? '');
-		if (!Number.isFinite(tokenId) || tokenId <= 0) return fail(400, { error: 'Token ID is required' });
+		if (!Number.isFinite(tokenId) || tokenId <= 0) return fail(400, { error: m.security_mcp_error_token_id() });
 		const revoked = revokeTokenByIdForUser(u.id, tokenId);
-		if (!revoked) return fail(400, { error: 'Token not found or not owned by you' });
-		setFlash(cookies, 'Token revoked.');
+		if (!revoked) return fail(400, { error: m.security_mcp_error_token_not_found() });
+		setFlash(cookies, m.security_mcp_flash_token_revoked());
 		throw redirect(303, '/profile/mcp-clients');
 	}
 };

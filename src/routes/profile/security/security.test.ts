@@ -346,7 +346,7 @@ test('2FA UI uses theme tokens instead of hard-coded palette colors', async () =
 test('backup-code UI requires an explicit saved acknowledgment', async () => {
 	const { readFile } = await import('node:fs/promises');
 	const source = await readFile(new URL('./+page.svelte', import.meta.url), 'utf-8');
-	expect(source).toContain('I saved these backup codes');
+	expect(source).toContain('{m.security_2fa_codes_saved()}');
 	expect(source).toContain('bind:checked={savedAck}');
 	expect(source).toContain('aria-disabled={!savedAck}');
 });

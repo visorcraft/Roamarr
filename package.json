@@ -1,7 +1,7 @@
 {
 	"name": "roamarr",
 	"private": true,
-	"version": "0.63.0",
+	"version": "0.64.0",
 	"license": "GPL-3.0-only",
 	"type": "module",
 	"engines": {
@@ -59,8 +59,8 @@
 		"@node-rs/argon2": "^2.2.2",
 		"@simplewebauthn/browser": "^14.0.0",
 		"@simplewebauthn/server": "^14.1.0",
-		"@visorcraft/mongreldb": "^0.71.0",
-		"@visorcraft/mongreldb-kit": "^0.71.0",
+		"@visorcraft/mongreldb": "^0.71.1",
+		"@visorcraft/mongreldb-kit": "^0.71.1",
 		"gridjs": "^6.2.0",
 		"imapflow": "^2.12.2",
 		"luxon": "^3.7.2",

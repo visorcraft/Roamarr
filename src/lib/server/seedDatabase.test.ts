@@ -108,7 +108,7 @@ describe('DatabaseSeeder', () => {
 				.executeSync()
 				.find((t) => String(t.name).includes('Spring break'));
 			expect(futureTrip).toBeTruthy();
-			expect(String(futureTrip!.start_date).slice(0, 4)).toBe('2027');
+			expect(String(futureTrip!.start_date).slice(0, 4)).toBe(String(new Date().getUTCFullYear() + 1));
 		},
 		30_000
 	);

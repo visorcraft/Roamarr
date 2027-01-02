@@ -16,8 +16,9 @@ test('mobile user calendar generates and returns private feed URL', async () => 
 	const user = validateOAuthUser(Number(row.id));
 	const before = await GET({ locals: { user }, url: new URL('https://roamarr.test/api/mobile/calendar') } as any) as Response;
 	expect((await before.json()).feedUrl).toBeNull();
-	const created = await POST({ locals: { user }, url: new URL('https://roamarr.test/api/mobile/calendar'), request: new Request('https://roamarr.test/api/mobile/calendar', { method: 'POST', body: JSON.stringify({ expiresAt: '2027-01-01T00:00:00Z' }) }) } as any) as Response;
+	const futureExpiry = `${new Date().getUTCFullYear() + 1}-01-01T00:00:00Z`;
+	const created = await POST({ locals: { user }, url: new URL('https://roamarr.test/api/mobile/calendar'), request: new Request('https://roamarr.test/api/mobile/calendar', { method: 'POST', body: JSON.stringify({ expiresAt: futureExpiry }) }) } as any) as Response;
 	const body = await created.json();
 	expect(body.feedUrl).toMatch(/^https:\/\/roamarr\.test\/calendar\/feed\?token=/);
-	expect(body.expiresAt).toBe('2027-01-01T00:00:00Z');
+	expect(body.expiresAt).toBe(futureExpiry);
 });
